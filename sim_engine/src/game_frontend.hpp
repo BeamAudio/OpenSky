@@ -7,6 +7,7 @@
 #include "pack_reader.hpp"
 #include "platform_window.hpp"
 #include "regional_atmosphere.hpp"
+#include "update_checker.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -47,6 +48,11 @@ public:
                                  bool playing, float speed_mult, int view_mode,
                                  double *out_seek_t = nullptr);
     void set_replay_available(bool available) { replay_available_ = available; }
+    // Automatic startup check; empty notice means up-to-date or offline.
+    void set_update_notice(const UpdateNotice &notice) {
+        update_notice_ = notice;
+        update_dismissed_ = false;
+    }
     void draw_loading_screen(AircraftAndHud &aircraft, int w, int h,
                              const char *title, const char *stage, float progress01);
     void toggle_tutorial() { tutorial_open_ = !tutorial_open_; }
@@ -82,6 +88,7 @@ private:
     void draw_settings(AircraftAndHud &aircraft, int &time_of_day, RegionalAtmosphere *reg_atmo);
     void draw_controls(AircraftAndHud &aircraft);
     void draw_credits(AircraftAndHud &aircraft);
+    void draw_update_banner(AircraftAndHud &ui, float x, float y, bool compact);
     void draw_first_flight_tutorial(AircraftAndHud &aircraft);
     void finish_first_flight_tutorial();
     void load_profile();
@@ -141,6 +148,8 @@ private:
     bool kneeboard_open_ = false;
     int kneeboard_tab_ = 0; // 0=Engine & Lights, 1=Avionics & AP, 2=Breakers
     bool replay_available_ = false;
+    UpdateNotice update_notice_{};
+    bool update_dismissed_ = false;
     Location walker_{};
     std::string status_;
     std::string walk_notice_;

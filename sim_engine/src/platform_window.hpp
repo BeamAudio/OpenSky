@@ -8,7 +8,7 @@ namespace nsim {
 enum KeyCode : uint16_t {
     KEY_NONE = 0,
     KEY_W, KEY_A, KEY_S, KEY_D,
-    KEY_Q, KEY_E, KEY_R, KEY_T, KEY_F, KEY_V, KEY_C, KEY_L, KEY_K, KEY_O, KEY_B, KEY_P, KEY_M, KEY_Y, KEY_H, KEY_N, KEY_U, KEY_J,
+    KEY_Q, KEY_E, KEY_R, KEY_T, KEY_F, KEY_V, KEY_C, KEY_L, KEY_K, KEY_O, KEY_B, KEY_P, KEY_M, KEY_Y, KEY_H, KEY_N, KEY_U, KEY_J, KEY_Z,
     KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
     KEY_SPACE, KEY_TAB, KEY_ESC, KEY_SHIFT, KEY_ENTER, KEY_X,
     KEY_HOME, KEY_END, KEY_PAGEUP, KEY_PAGEDOWN, KEY_BACKSPACE,
@@ -51,6 +51,8 @@ public:
     int mouse_y() const { return mouse_y_; }
     float mouse_dx() const { return mouse_dx_; }
     float mouse_dy() const { return mouse_dy_; }
+    // Accumulated wheel notches in 120-unit steps; positive zooms in (narrower FOV).
+    int wheel_delta() const { return wheel_delta_; }
 
     PixelRect presentation_rect(int output_w, int output_h) const;
     static double now_sec();
@@ -76,6 +78,7 @@ private:
     int mouse_y_ = 0;
     float mouse_dx_ = 0.0f;
     float mouse_dy_ = 0.0f;
+    int wheel_delta_ = 0;
 };
 
 } // namespace nsim

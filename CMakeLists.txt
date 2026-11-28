@@ -1,5 +1,12 @@
 cmake_minimum_required(VERSION 3.18)
-project(OpenSky VERSION 0.3.0 LANGUAGES C CXX)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/sim_engine/src/opensky_version.hpp" _opensky_version_line
+     REGEX "OPENSKY_VERSION_STRING")
+string(REGEX MATCH "\"([0-9]+\\.[0-9]+\\.[0-9]+)\"" _opensky_version_match "${_opensky_version_line}")
+if(NOT _opensky_version_match)
+    message(FATAL_ERROR "Could not read OPENSKY_VERSION_STRING from sim_engine/src/opensky_version.hpp")
+endif()
+set(OPENSKY_VERSION "${CMAKE_MATCH_1}")
+project(OpenSky VERSION ${OPENSKY_VERSION} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,6 +40,7 @@ set(SIM_SOURCES
     sim_engine/src/debug_overlays.cpp
     sim_engine/src/flight_replay.cpp
     sim_engine/src/runtime_checks.cpp
+    sim_engine/src/update_checker.cpp
     sim_engine/src/main.cpp
     engine/src/c172_systems.cpp
     engine/src/flight_model_jsb.cpp

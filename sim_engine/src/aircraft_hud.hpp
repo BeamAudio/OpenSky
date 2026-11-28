@@ -19,6 +19,7 @@
 #include "volumetric_clouds.hpp"
 #include "world_objects.hpp"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -74,6 +75,10 @@ struct FlightSimState {
     double vel_north_mps = -49.0;
     double vsi_mps = 0.0;
     double aileron = 0.0, elevator = 0.0, rudder = 0.0, trim = 0.0;
+    // Hands-off attitude hold. -1 zoom FOV means "follow Settings"; the wheel overrides it in cockpit.
+    bool autotrim = false;
+    double autotrim_bank_deg = 0.0, autotrim_pitch_deg = 3.0;
+    float cockpit_fov_zoom_deg = -1.0f;
     double throttle = 0.65, mixture = 1.0;
     bool paused = true;
     bool parking_brake = false;
@@ -128,6 +133,12 @@ struct FlightSimState {
     double hobbs_hours = 1482.6;
 };
 
+// Bounded first-order follow used for autopilot command smoothing: never steps more
+// than max_delta toward target, so a changed bug/mode eases in instead of snapping.
+inline double approach_bounded(double current, double target, double max_delta) {
+    return current + std::clamp(target - current, -max_delta, max_delta);
+}
+
 struct FlightAssistOut {
     double aileron = 0.0;
     double elevator = 0.0;
@@ -142,6 +153,12 @@ struct FlightAssistOut {
 FlightAssistOut compute_flight_and_taxi_assist(
     double roll_cmd, double pitch_cmd, double manual_rudder,
     bool manual_rudder_active, double taxi_hold_hdg_deg,
+    const nspain::FlightState &fs);
+
+// Autotrim inner loop: holds the captured bank/pitch instead of returning to wings-level.
+FlightAssistOut compute_trim_hold_assist(
+    double target_bank_deg, double target_pitch_deg,
+    double manual_rudder, bool manual_rudder_active,
     const nspain::FlightState &fs);
 
 class AircraftAndHud {
@@ -378,6 +395,8 @@ private:
     double weather_flow_last_time_s_ = -1.0;
     double weather_flow_origin_e_ = 0.0, weather_flow_origin_n_ = 0.0;
     double ap_cmd_bank_deg_ = 0.0;
+    double ap_cmd_ail_ = 0.0, ap_cmd_elv_ = 0.0, ap_cmd_rud_ = 0.0;
+    double ap_cmd_vsi_fpm_ = 0.0;
     GLuint avionics_tex_ = 0;
     int avionics_tex_w_ = 0, avionics_tex_h_ = 0;
     std::vector<uint8_t> avionics_base_rgba_;

@@ -16,6 +16,7 @@
 #endif
 #include <windows.h>
 #include <winhttp.h>
+#include <shellapi.h>
 #else
 #include <cerrno>
 #include <fcntl.h>
@@ -391,6 +392,25 @@ void launch_world_editor() {
 #else
     const int rc = std::system("bash ./run_builder.sh >/dev/null 2>&1 &");
     (void)rc;
+#endif
+}
+
+void open_url(const std::string &url) {
+    if (url.empty()) return;
+#ifdef _WIN32
+    const std::wstring wurl = utf8_to_wide(url);
+    if (wurl.empty()) return;
+    const HINSTANCE rc = ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<intptr_t>(rc) <= 32)
+        std::fprintf(stderr, "[UPDATE] Could not open release page (ShellExecute error %d)\n",
+                     static_cast<int>(reinterpret_cast<intptr_t>(rc)));
+#else
+    const pid_t pid = fork();
+    if (pid == 0) {
+        execlp("xdg-open", "xdg-open", url.c_str(), static_cast<char *>(nullptr));
+        execlp("python3", "python3", "-m", "webbrowser", url.c_str(), static_cast<char *>(nullptr));
+        _exit(127);
+    }
 #endif
 }
 

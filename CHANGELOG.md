@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.4 (2026-11-28)
+
+- Added mouse-wheel cockpit zoom: scroll in the cockpit to inspect instruments at a narrower FOV or widen the view again, without changing the saved **Cockpit FOV** setting. `R` and view changes restore the configured FOV.
+- Added attitude autotrim: releasing the mouse yoke airborne now captures the current bank and pitch as a hands-off hold target instead of instantly rolling level. `Z` toggles it, and while autotrim is engaged `Up`/`Down` trim pitch and `A`/`D` trim bank. The yoke rockers and 3D trim wheel still move the elevator trim tab directly.
+- Smoothed autopilot responses: heading/NAV bank targets, vertical-speed requests, and roll/pitch/yaw surface commands are now rate-limited so mode or bug changes ease in instead of snapping the aircraft.
+- Updated the in-game Controls page and flight-assist runtime checks for the new zoom, trim and autopilot smoothing behavior.
+- Added an automatic, once-per-day GitHub Releases check in interactive runs. When a newer tag is published, the World screen shows its version and a short note with **Open release page** and **Dismiss** buttons; a compact notice also appears in flight. Nothing is downloaded or installed automatically, and the check runs on a background thread without blocking startup.
+
 ## 0.3.3 (2026-11-28)
 
 - Tripled the default terrain mesh distance (`terrain_lod_percent` `100%` → `300%` for Balanced/High, `75%` → `225%` for Laptop, `225%` → `450%` for Max) and widened the Settings range to `50–450%`, so new terrain is built well before the aircraft reaches it.

@@ -117,6 +117,7 @@ KeyCode map_vk(WPARAM vk) {
         case 'U': return KEY_U;
         case 'J': return KEY_J;
         case 'X': return KEY_X;
+        case 'Z': return KEY_Z;
         case VK_RETURN: return KEY_ENTER;
         case VK_HOME: return KEY_HOME;
         case VK_END: return KEY_END;
@@ -277,6 +278,11 @@ struct PlatformWindow::Impl {
             case WM_RBUTTONUP:
                 owner->mouse_right_ = false;
                 if (!owner->mouse_left_) ReleaseCapture();
+                return 0;
+            case WM_MOUSEWHEEL:
+                owner->wheel_delta_ += GET_WHEEL_DELTA_WPARAM(wparam);
+                owner->mouse_x_ = GET_X_LPARAM(lparam);
+                owner->mouse_y_ = GET_Y_LPARAM(lparam);
                 return 0;
             case WM_MOUSEMOVE: {
                 const int nx = GET_X_LPARAM(lparam);
@@ -537,6 +543,7 @@ void PlatformWindow::poll_events() {
     mouse_left_clicked_ = false;
     mouse_dx_ = 0.0f;
     mouse_dy_ = 0.0f;
+    wheel_delta_ = 0;
     if (!impl_ || !impl_->hwnd) return;
 
     MSG msg{};
@@ -634,6 +641,7 @@ KeyCode map_keysym(KeySym ks) {
         case XK_u: case XK_U: return KEY_U;
         case XK_j: case XK_J: return KEY_J;
         case XK_x: case XK_X: return KEY_X;
+        case XK_z: case XK_Z: return KEY_Z;
         case XK_Return: case XK_KP_Enter: return KEY_ENTER;
         case XK_Home: case XK_KP_Home: return KEY_HOME;
         case XK_End: case XK_KP_End: return KEY_END;
@@ -980,6 +988,7 @@ void PlatformWindow::poll_events() {
     mouse_left_clicked_ = false;
     mouse_dx_ = 0.0f;
     mouse_dy_ = 0.0f;
+    wheel_delta_ = 0;
     if (!impl_ || !impl_->dpy) return;
 
     while (XPending(impl_->dpy) > 0) {
@@ -1034,6 +1043,10 @@ void PlatformWindow::poll_events() {
                     mouse_right_ = true;
                     mouse_x_ = ev.xbutton.x;
                     mouse_y_ = ev.xbutton.y;
+                } else if (ev.xbutton.button == Button4) {
+                    wheel_delta_ += 120; // X11 wheel up
+                } else if (ev.xbutton.button == Button5) {
+                    wheel_delta_ -= 120; // X11 wheel down
                 }
                 break;
             case ButtonRelease:

@@ -313,6 +313,13 @@ void AircraftAndHud::reset_flight(double lat, double lon, double alt_m, double h
     yoke_anchor_valid_ = false;
     kb_bank_cmd_ = kb_pitch_cmd_ = 0.0;
     st_.aileron = st_.elevator = st_.rudder = st_.trim = 0.0;
+    st_.autotrim = false;
+    st_.autotrim_bank_deg = 0.0;
+    st_.autotrim_pitch_deg = 3.0;
+    st_.cockpit_fov_zoom_deg = -1.0f;
+    ap_cmd_ail_ = ap_cmd_elv_ = ap_cmd_rud_ = 0.0;
+    ap_cmd_bank_deg_ = 0.0;
+    ap_cmd_vsi_fpm_ = 0.0;
     throttle_hw_active_ = mixture_hw_active_ = false;
     throttle_hw_last_ = mixture_hw_last_ = -1.0;
     st_.ap_master = false;
@@ -420,6 +427,9 @@ void AircraftAndHud::reset_flight(double lat, double lon, double alt_m, double h
     st_.speed_mps = fs.ground_speed_mps; st_.vel_east_mps = fs.vel_east_mps;
     st_.vel_north_mps = fs.vel_north_mps; st_.vsi_mps = fs.vsi_mps;
     st_.trim = fdm_.controls().elevator_trim;
+    st_.autotrim_bank_deg = std::clamp(fs.roll_deg, -25.0, 25.0);
+    st_.autotrim_pitch_deg = std::clamp(fs.pitch_deg, -6.0, 14.0);
+    ap_cmd_vsi_fpm_ = fs.vsi_mps * 196.85;
 }
 
 void AircraftAndHud::teleport_to_airport(const AirportInfo &ap, double approach_dist_m, double agl_m) {
@@ -510,6 +520,24 @@ FlightAssistOut compute_flight_and_taxi_assist(
     return out;
 }
 
+FlightAssistOut compute_trim_hold_assist(
+    double target_bank_deg, double target_pitch_deg,
+    double manual_rudder, bool manual_rudder_active,
+    const nspain::FlightState &fs
+) {
+    FlightAssistOut out{};
+    out.target_bank_deg = std::clamp(target_bank_deg, -25.0, 25.0);
+    out.target_pitch_deg = std::clamp(target_pitch_deg, -6.0, 14.0);
+    const double q_scale = std::clamp(92.0 / std::max(50.0, fs.ias_kt), 0.65, 1.45);
+    const double pitch_ff = std::clamp((out.target_pitch_deg - 1.5) * 0.022, -0.20, 0.28);
+    out.aileron = std::clamp((out.target_bank_deg - fs.roll_deg) * 0.044 * q_scale - fs.p_rps * 0.72, -0.70, 0.70);
+    out.elevator = std::clamp(pitch_ff + ((out.target_pitch_deg - fs.pitch_deg) * 0.088 - fs.q_rps * 0.92) * q_scale, -0.70, 0.70);
+    out.rudder = manual_rudder_active
+        ? std::clamp(manual_rudder, -1.0, 1.0)
+        : std::clamp(out.aileron * 0.38 - fs.beta_deg * 0.050 - fs.r_rps * 0.36, -0.55, 0.55);
+    return out;
+}
+
 void AircraftAndHud::apply_autopilot(
     const nspain::FlightState &fs_cur, double dt, double &eff_roll, double &eff_pitch,
     double &ap_ail_out, double &ap_elv_out, double &ap_rud_out) {
@@ -525,15 +553,20 @@ void AircraftAndHud::apply_autopilot(
                         std::abs(fs_cur.roll_deg) <= 45.0 && std::abs(fs_cur.pitch_deg) <= 26.0;
     const bool manual_override = (std::abs(eff_roll) > 0.35 || std::abs(eff_pitch) > 0.35);
 
-    if (!st_.ap_master) {
+    const auto release_ap_commands = [&]() {
         st_.ap_trim_annunc = 0;
         ap_cmd_bank_deg_ = std::clamp(fs_cur.roll_deg, -22.0, 22.0);
+        ap_cmd_ail_ = ap_cmd_elv_ = ap_cmd_rud_ = 0.0;
+        ap_cmd_vsi_fpm_ = fs_cur.vsi_mps * 196.85;
+    };
+    if (!st_.ap_master) {
+        release_ap_commands();
         return;
     }
     if (!elec_ok || !gyro_ok || !env_ok || manual_override) {
         st_.ap_master = false;
-        st_.ap_trim_annunc = 0;
         st_.ap_disconnect_warn_s = 3.5f;
+        release_ap_commands();
         return;
     }
 
@@ -562,8 +595,13 @@ void AircraftAndHud::apply_autopilot(
     const double q_scale = std::clamp(92.0 / std::max(50.0, fs_cur.ias_kt), 0.65, 1.45);
     const double bank_err = ap_cmd_bank_deg_ - fs_cur.roll_deg;
     const double p_cmd = std::clamp(bank_err * 0.045, -0.35, 0.35);
-    ap_ail_out = std::clamp(((p_cmd - fs_cur.p_rps) * 0.72 + bank_err * 0.024) * q_scale, -0.60, 0.60);
-    ap_rud_out = std::clamp(ap_ail_out * 0.38 - fs_cur.beta_deg * 0.055 - fs_cur.r_rps * 0.38, -0.55, 0.55);
+    const double raw_ail = std::clamp(((p_cmd - fs_cur.p_rps) * 0.72 + bank_err * 0.024) * q_scale, -0.60, 0.60);
+    const double raw_rud = std::clamp(raw_ail * 0.38 - fs_cur.beta_deg * 0.055 - fs_cur.r_rps * 0.38, -0.55, 0.55);
+    // Rate-limit the solved commands: a new heading/altitude bug eases the surfaces in.
+    ap_ail_out = approach_bounded(ap_cmd_ail_, raw_ail, 1.8 * dt);
+    ap_rud_out = approach_bounded(ap_cmd_rud_, raw_rud, 1.6 * dt);
+    ap_cmd_ail_ = ap_ail_out;
+    ap_cmd_rud_ = ap_rud_out;
 
     // 2. Vertical axis: ALT ARM capture, Kollsman Baro ALT hold, VS hold, or PIT hold
     const double alt_true_ft = fs_cur.alt_msl_m * 3.28084;
@@ -594,13 +632,18 @@ void AircraftAndHud::apply_autopilot(
         const double fade = std::clamp((fs_cur.ias_kt - 56.0) / 10.0, 0.0, 1.0);
         tgt_vsi_fpm = std::lerp(-220.0, tgt_vsi_fpm, fade);
     }
+    // Smooth the vertical speed request before it becomes a pitch target.
+    tgt_vsi_fpm = approach_bounded(ap_cmd_vsi_fpm_, tgt_vsi_fpm, 320.0 * dt);
+    ap_cmd_vsi_fpm_ = tgt_vsi_fpm;
 
     const double tgt_vsi_mps = tgt_vsi_fpm / 196.85;
     const double vsi_err_mps = tgt_vsi_mps - fs_cur.vsi_mps;
     const double turn_comp = std::min(2.4, std::abs(fs_cur.roll_deg) * 0.065);
     const double tgt_pitch_deg = std::clamp(2.2 + turn_comp + tgt_vsi_mps * 2.1 + vsi_err_mps * 1.45, -13.0, 14.5);
     const double pitch_ff = std::clamp((tgt_pitch_deg - 1.5) * 0.022, -0.20, 0.28);
-    ap_elv_out = std::clamp(pitch_ff + ((tgt_pitch_deg - fs_cur.pitch_deg) * 0.088 - fs_cur.q_rps * 0.92) * q_scale, -0.68, 0.68);
+    const double raw_elv = std::clamp(pitch_ff + ((tgt_pitch_deg - fs_cur.pitch_deg) * 0.088 - fs_cur.q_rps * 0.92) * q_scale, -0.68, 0.68);
+    ap_elv_out = approach_bounded(ap_cmd_elv_, raw_elv, 1.5 * dt);
+    ap_cmd_elv_ = ap_elv_out;
 
     // Electric trim servo relieves sustained AP pitch deflection
     if (ap_elv_out > 0.055) {
@@ -670,8 +713,18 @@ void AircraftAndHud::step_inputs_and_physics(const PlatformWindow &win, double d
         return;
     }
     if (st_.menu_open) return;
+    const nspain::FlightState &fs_cur = fdm_.state();
+    // Releasing the mouse yoke after takeoff must hold the direction the pilot set,
+    // not snap back to wings-level. Capture that attitude as the autotrim target.
+    const auto engage_autotrim = [&]() {
+        st_.autotrim = true;
+        st_.autotrim_bank_deg = std::clamp(fs_cur.roll_deg, -25.0, 25.0);
+        st_.autotrim_pitch_deg = std::clamp(fs_cur.pitch_deg, -6.0, 14.0);
+        kb_bank_cmd_ = kb_pitch_cmd_ = 0.0;
+    };
 
     if (win.key_pressed(KEY_Y)) {
+        const bool was_enabled = st_.mouse_yoke_enabled;
         st_.mouse_yoke_enabled = !st_.mouse_yoke_enabled;
         mouse_yoke_roll_ = mouse_yoke_pitch_ = 0.0;
         raw_yoke_x_ = raw_yoke_y_ = 0.0;
@@ -679,7 +732,15 @@ void AircraftAndHud::step_inputs_and_physics(const PlatformWindow &win, double d
         anchor_mx_ = static_cast<double>(win.mouse_x());
         anchor_my_ = static_cast<double>(win.mouse_y());
         yoke_anchor_valid_ = true;
+        if (!st_.mouse_yoke_enabled && was_enabled && !fs_cur.on_ground && fs_cur.ias_kt > 45.0) engage_autotrim();
+        else if (st_.mouse_yoke_enabled) st_.autotrim = false;
     }
+    if (win.key_pressed(KEY_Z)) {
+        if (st_.autotrim) st_.autotrim = false;
+        else if (!fs_cur.on_ground) engage_autotrim();
+    }
+    const bool yoke_deflected = yk.has_yoke && (std::abs(yk.roll) > 0.02 || std::abs(yk.pitch) > 0.02);
+    if (st_.autotrim && (fs_cur.on_ground || fs_cur.ias_kt < 40.0 || yoke_deflected || st_.ap_master)) st_.autotrim = false;
     const bool mouse_yoke = st_.mouse_yoke_enabled && st_.view_mode != 2;
     const bool hovering_ckpt_ctrl = (st_.view_mode == 0 && cockpit_hotspot_hovered_);
     if (win.mouse_right_down() || (win.mouse_left_down() && !mouse_yoke && !hovering_ckpt_ctrl)) {
@@ -687,6 +748,8 @@ void AircraftAndHud::step_inputs_and_physics(const PlatformWindow &win, double d
         st_.look_pitch_deg = std::clamp(st_.look_pitch_deg - win.mouse_dy() * 0.18f, -75.0f,  75.0f);
     }
     if (win.key_pressed(KEY_R) || yk.recenter_pressed) {
+        st_.cockpit_fov_zoom_deg = -1.0f; // wheel zoom returns to the Settings FOV
+        if (st_.autotrim) engage_autotrim(); // re-capture the current direction
         st_.look_yaw_deg = 0.0f;
         st_.look_pitch_deg = 0.0f;
         st_.free_cam_off_m = {0.0f, 3.0f, 12.0f};
@@ -703,7 +766,10 @@ void AircraftAndHud::step_inputs_and_physics(const PlatformWindow &win, double d
         st_.look_yaw_deg = std::clamp(st_.look_yaw_deg - static_cast<float>(yk.hat_x * dt * 110.0), -165.0f, 165.0f);
         st_.look_pitch_deg = std::clamp(st_.look_pitch_deg - static_cast<float>(yk.hat_y * dt * 85.0), -75.0f, 75.0f);
     }
-    if (win.key_pressed(KEY_C)) st_.view_mode = (st_.view_mode + 1) % 3;
+    if (win.key_pressed(KEY_C)) {
+        st_.view_mode = (st_.view_mode + 1) % 3;
+        st_.cockpit_fov_zoom_deg = -1.0f;
+    }
     if (st_.view_mode == 0) {
         st_.seat_height_m = std::clamp(st_.seat_height_m + float(dt) * 0.18f *
             (int(win.key_down(KEY_PAGEUP)) - int(win.key_down(KEY_PAGEDOWN))), -0.22f, 0.22f);
@@ -770,7 +836,6 @@ void AircraftAndHud::step_inputs_and_physics(const PlatformWindow &win, double d
     // Cursor-Anchored Trackpad/Mouse Yoke (zero XWarpPointer -> zero XWayland runaway!):
     // Anchors seamlessly around current cursor with compact trackpad travel, magnetic center detent,
     // sliding boundary clamp, and Left-Click / R instant level+recenter.
-    const nspain::FlightState &fs_cur = fdm_.state();
     if (!taxi_hold_valid_) {
         taxi_hold_hdg_deg_ = fs_cur.heading_deg;
         taxi_hold_valid_ = true;
@@ -830,16 +895,24 @@ void AircraftAndHud::step_inputs_and_physics(const PlatformWindow &win, double d
     // Keyboard A/D & Up/Down smoothly drive the SAME attitude/taxi assist so keyboard flying is effortless too!
     const double key_roll_in = (win.key_down(KEY_D) ? 1.0 : 0.0) - (win.key_down(KEY_A) ? 1.0 : 0.0);
     const double key_pitch_in = (win.key_down(KEY_DOWN) ? 1.0 : 0.0) - (win.key_down(KEY_UP) ? 1.0 : 0.0);
-    if (key_roll_in != 0.0) kb_bank_cmd_ = std::clamp(kb_bank_cmd_ + key_roll_in * dt * 1.35, -1.0, 1.0);
-    else kb_bank_cmd_ *= std::exp(-dt * (fs_cur.on_ground ? 4.5 : 2.2));
-    if (key_pitch_in != 0.0) kb_pitch_cmd_ = std::clamp(kb_pitch_cmd_ + key_pitch_in * dt * 1.15, -1.0, 1.0);
-    else if ((fs_cur.on_ground && fs_cur.ias_kt < 38.0) || std::abs(kb_pitch_cmd_) < 0.09) kb_pitch_cmd_ *= std::exp(-dt * 3.5);
+    const bool hw_yoke_active = yk.has_yoke && (!mouse_yoke || std::abs(yk.roll) > 0.02 || std::abs(yk.pitch) > 0.02);
+    const bool trim_keys = st_.autotrim && !mouse_yoke && !hw_yoke_active && !st_.paused;
+    if (trim_keys) {
+        // Manual trim: nudge the held attitude instead of flying a temporary stick command.
+        st_.autotrim_bank_deg = std::clamp(st_.autotrim_bank_deg + key_roll_in * dt * 6.0, -25.0, 25.0);
+        st_.autotrim_pitch_deg = std::clamp(st_.autotrim_pitch_deg - key_pitch_in * dt * 2.8, -6.0, 14.0);
+        kb_bank_cmd_ = kb_pitch_cmd_ = 0.0;
+    } else {
+        if (key_roll_in != 0.0) kb_bank_cmd_ = std::clamp(kb_bank_cmd_ + key_roll_in * dt * 1.35, -1.0, 1.0);
+        else kb_bank_cmd_ *= std::exp(-dt * (fs_cur.on_ground ? 4.5 : 2.2));
+        if (key_pitch_in != 0.0) kb_pitch_cmd_ = std::clamp(kb_pitch_cmd_ + key_pitch_in * dt * 1.15, -1.0, 1.0);
+        else if ((fs_cur.on_ground && fs_cur.ias_kt < 38.0) || std::abs(kb_pitch_cmd_) < 0.09) kb_pitch_cmd_ *= std::exp(-dt * 3.5);
+    }
 
     const bool key_rud = win.key_down(KEY_E) || win.key_down(KEY_Q);
     const double kb_rud = (win.key_down(KEY_E) ? 0.65 : 0.0) - (win.key_down(KEY_Q) ? 0.65 : 0.0);
     const bool manual_rud = key_rud || yk.has_rudder;
     const double man_rud = key_rud ? kb_rud : (yk.has_rudder ? yk.rudder : 0.0);
-    const bool hw_yoke_active = yk.has_yoke && (!mouse_yoke || std::abs(yk.roll) > 0.02 || std::abs(yk.pitch) > 0.02);
     const double roll_cmd = std::clamp((hw_yoke_active ? yk.roll : (mouse_yoke ? mouse_yoke_roll_ : 0.0)) + kb_bank_cmd_, -1.0, 1.0);
     const double pitch_cmd = std::clamp((hw_yoke_active ? yk.pitch : (mouse_yoke ? mouse_yoke_pitch_ : 0.0)) + kb_pitch_cmd_, -1.0, 1.0);
     if (fs_cur.on_ground && (std::abs(roll_cmd) > 0.05 || manual_rud)) {
@@ -860,6 +933,14 @@ void AircraftAndHud::step_inputs_and_physics(const PlatformWindow &win, double d
             ail_tgt = ap_ail;
             elv_tgt = ap_elv;
             rud_tgt = manual_rud ? man_rud : ap_rud;
+        } else if (st_.autotrim && !fs_cur.on_ground && !(hw_yoke_active && graphics_settings_.yoke_direct)) {
+            // Hands-off hold of the direction captured when the mouse yoke was released.
+            const FlightAssistOut hold = compute_trim_hold_assist(
+                st_.autotrim_bank_deg, st_.autotrim_pitch_deg, man_rud, manual_rud, fs_cur);
+            ail_tgt = hold.aileron;
+            elv_tgt = hold.elevator;
+            rud_tgt = hold.rudder;
+            taxi_hold_hdg_deg_ = fs_cur.heading_deg;
         } else if (hw_yoke_active && graphics_settings_.yoke_direct) {
             // Direct physical yoke authority: bypasses bank/VSI assist envelope for true manual flight feel.
             ail_tgt = eff_roll;

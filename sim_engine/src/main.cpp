@@ -18,6 +18,7 @@
 #include "regional_atmosphere.hpp"
 #include "runtime_checks.hpp"
 #include "simulation_clock.hpp"
+#include "update_checker.hpp"
 #include "volumetric_clouds.hpp"
 #include "world_objects.hpp"
 
@@ -572,6 +573,7 @@ int main(int argc, char **argv) {
         packs_dirs.push_back(packs_dir);
     }
     const bool interactive_run = autotest_dir.empty() && topdown_dir.empty() && !quick_profile && airport_qa_dir.empty() && region_test_dir.empty() && world_qa_png.empty() && replay_flight_path.empty();
+    const bool update_check_enabled = interactive_run && !runtime_check && !selftest_only && !promo_only;
     // The profiler owns GL queries, so it must be destroyed before the window.
     PlatformWindow win;
     FlightProfiler profiler;
@@ -747,6 +749,8 @@ int main(int argc, char **argv) {
     AudioEngine audio;
     AircraftAndHud ac_hud;
     GameFrontend frontend;
+    UpdateChecker update_checker;
+    if (update_check_enabled) update_checker.start();
 
     const unsigned cpu_threads = std::thread::hardware_concurrency();
     const int terrain_workers = promo_only ? std::clamp(static_cast<int>(cpu_threads / 2), 3, 8)
@@ -1182,7 +1186,10 @@ int main(int argc, char **argv) {
                 const float spd_breath = (!st.paused && render_settings.head_motion_mode > 0)
                     ? static_cast<float>(std::clamp((st.speed_mps - 25.0) / 45.0, 0.0, 1.0)) * 1.4f
                     : 0.0f;
-                fov_deg = static_cast<float>(render_settings.cockpit_fov_deg) + spd_breath;
+                // Mouse wheel can zoom the cockpit view without touching the saved Settings FOV.
+                const float base_fov = st.cockpit_fov_zoom_deg >= 0.0f
+                    ? st.cockpit_fov_zoom_deg : static_cast<float>(render_settings.cockpit_fov_deg);
+                fov_deg = std::clamp(base_fov + spd_breath, 16.0f, 74.0f);
             }
             const Vec3 shk = st.paused ? Vec3{0.0f, 0.0f, 0.0f} : ac_hud.cockpit_shake_pos();
             Vec4 co = ac_rot.mul({st.seat_lat_m + shk.x, COCKPIT_EYE_HEIGHT_M + st.seat_height_m + shk.y, -st.seat_fore_m + shk.z, 0.0f});
@@ -3803,6 +3810,7 @@ int main(int argc, char **argv) {
     };
 
     SimulationClock clock;
+    bool update_delivered = false;
     while (!win.should_close()) {
         double now = PlatformWindow::now_sec();
         const double frame_sec = now - last_t;
@@ -3821,6 +3829,20 @@ int main(int argc, char **argv) {
         // mouse yoke uses zero-warp cursor-anchored deflection relative to the last center/click position.
         win.set_relative_mouse(false);
         win.poll_events();
+        if (!update_delivered && update_checker.finished()) {
+            frontend.set_update_notice(update_checker.notice());
+            update_delivered = true;
+        }
+        // Mouse wheel zoom only in the cockpit: narrower FOV inspects instruments,
+        // wider FOV restores situational awareness. R or a view change resets it.
+        if (win.wheel_delta() != 0 && !frontend.walking() && !route_play.active &&
+            !ac_hud.state().menu_open && ac_hud.state().view_mode == 0) {
+            const float notches = std::clamp(static_cast<float>(win.wheel_delta()) / 120.0f, -6.0f, 6.0f);
+            const float base = ac_hud.state().cockpit_fov_zoom_deg >= 0.0f
+                ? ac_hud.state().cockpit_fov_zoom_deg
+                : static_cast<float>(ac_hud.graphics_settings().cockpit_fov_deg);
+            ac_hud.state().cockpit_fov_zoom_deg = std::clamp(base - notches * 3.0f, 16.0f, 72.0f);
+        }
         const auto request = frontend.take_request();
         switch (request) {
             case GameFrontend::Request::Walk:
@@ -3839,6 +3861,7 @@ int main(int argc, char **argv) {
                 const LocalAirSample park_wx = reg_atmo.sample_at(ps.lat, ps.lon, ps.alt,
                                                                   sky_clouds.atmo().sun_dir, sim_time, wx_est);
                 frontend.board(ac_hud, park_wx.oat_c);
+                ac_hud.state().cockpit_fov_zoom_deg = -1.0f;
                 recorded_route = {};
                 if (const auto *ap = frontend.parked_airport()) recorded_route.title = ap->id + " Flight";
                 else recorded_route.title = "OpenSky Flight";

@@ -2,6 +2,7 @@
 
 #include "aircraft_hud.hpp"
 #include "frontend_font_metrics.hpp"
+#include "platform_io.hpp"
 #include "../third_party/stb_image.h"
 
 #include <algorithm>
@@ -585,6 +586,21 @@ void GameFrontend::draw_globe(const RegionalAtmosphere *reg_atmo, double sim_tim
     glBindVertexArray(0);
 }
 
+void GameFrontend::draw_update_banner(AircraftAndHud &ui, float x, float y, bool compact) {
+    if (!update_notice_.available || update_dismissed_) return;
+    const int bw = compact ? 520 : 590;
+    const int bh = compact ? 70 : 98;
+    panel(ui, {int(x), int(y), bw, bh});
+    char line[192];
+    std::snprintf(line, sizeof(line), "Update available: %s", update_notice_.version.c_str());
+    label(ui, x + 14, y + 9, compact ? 16 : 18, line);
+    if (!compact && !update_notice_.notes.empty())
+        label(ui, x + 14, y + 35, 14, update_notice_.notes.c_str(), true);
+    const float by = y + (compact ? 36 : 65);
+    if (button(ui, {int(x + 14), int(by), 170, 26}, "Open release page")) open_url(update_notice_.url);
+    if (button(ui, {int(x + 192), int(by), 110, 26}, "Dismiss")) update_dismissed_ = true;
+}
+
 void GameFrontend::draw_menu(AircraftAndHud &aircraft, SkyAndClouds &sky, const PlatformWindow &win,
                              bool preparing_airfield, int &time_of_day,
                              RegionalAtmosphere *reg_atmo, double sim_time_sec) {
@@ -644,6 +660,7 @@ void GameFrontend::draw_menu(AircraftAndHud &aircraft, SkyAndClouds &sky, const 
     else if (page_ == Page::Settings) draw_settings(aircraft, time_of_day, reg_atmo);
     else if (page_ == Page::Controls) draw_controls(aircraft);
     else draw_credits(aircraft);
+    draw_update_banner(aircraft, 1260, 105, false);
     glViewport(0, 0, w, h);
     aircraft.flush_hud(w, h, font_);
 }
@@ -1443,7 +1460,7 @@ void GameFrontend::draw_settings(AircraftAndHud &ui, int &time_of_day, RegionalA
     };
     static const char *head_modes[] = {"Off", "Subtle", "Realistic"};
     std::snprintf(value, sizeof(value), "%d deg", s.cockpit_fov_deg);
-    s.cockpit_fov_deg = std::clamp(s.cockpit_fov_deg + 2 * rsetting(0, "Cockpit vertical FOV", value), 42, 64);
+    s.cockpit_fov_deg = std::clamp(s.cockpit_fov_deg + 2 * rsetting(0, "Cockpit FOV (wheel zoom in flight)", value), 42, 64);
     s.head_motion_mode = (s.head_motion_mode + rsetting(1, "Head G-feel & turn look", head_modes[s.head_motion_mode]) + 3) % 3;
     std::snprintf(value, sizeof(value), "%d%%", s.audio_volume_percent);
     s.audio_volume_percent = std::clamp(s.audio_volume_percent + 5 * rsetting(2, "Master audio volume", value), 0, 100);
@@ -1636,8 +1653,10 @@ void GameFrontend::draw_controls(AircraftAndHud &ui) {
     label(ui, 968, 734, 19, "Home / End             Seat fore/aft (or Free Cam forward/back)");
     label(ui, 968, 774, 19, "Left / Right             Seat left/right (or Free Cam / Chase orbit)");
     label(ui, 968, 814, 19, "Backspace / Esc     Reset seat/cam   |   Pause & Menu");
-    label(ui, 968, 870, 18, "Tip: Lean mixture (5) above 1,500 m MSL for full Pyrenean climb.", true);
-    label(ui, 968, 902, 18, "Warm oil past 110 F before full power to preserve cylinder health.", true);
+    label(ui, 968, 850, 19, "Mouse wheel            Zoom cockpit view (R resets; Settings sets base FOV)");
+    label(ui, 968, 886, 19, "Z                                Autotrim: hold current direction (Y off)");
+    label(ui, 968, 920, 18, "Autotrim on: Up/Down trim pitch, A/D trim bank - hands off stays on course.", true);
+    label(ui, 968, 952, 18, "Tip: Lean mixture (5) above 1,500 m MSL for full Pyrenean climb.", true);
 
     panel(ui, {64, 988, 1792, 56});
     const auto &yk = ui.yoke_state();
@@ -2031,7 +2050,9 @@ void GameFrontend::draw_navigation(AircraftAndHud &ui, const PlatformWindow &win
 
     const bool show_yoke = ui.state().mouse_yoke_enabled && ui.state().view_mode != 2;
     const bool on_gnd = ui.jsb_state().on_ground;
-    panel(ui, {28, 28, 768, ui.state().runway_tracking || show_yoke ? 128 : 96});
+    const bool show_update = update_notice_.available && !update_dismissed_;
+    const int nav_h = (ui.state().runway_tracking || show_yoke ? 128 : 96) + (show_update ? 30 : 0);
+    panel(ui, {28, 28, 768, nav_h});
     label(ui, 48, 44, 17, "Click 3D cockpit switches  |  K: Quick Start/Stop  |  T: Controls  |  C: View  |  Esc: Menu", true);
     label(ui, 48, 76, 17, on_gnd
         ? (show_yoke
@@ -2042,6 +2063,11 @@ void GameFrontend::draw_navigation(AircraftAndHud &ui, const PlatformWindow &win
             : "FLIGHT ASSIST ON | A/D: bank  Up/Dn: VSI pitch  Y: cursor yoke  R: level"), true);
     if (ui.state().runway_tracking)
         label(ui, 48, 108, 17, "Runway centreline assist ON   /   A-D, Q-E or trackpad: manual steer", true);
+    if (show_update) {
+        std::snprintf(line, sizeof(line), "Update available: %s  |  Open the World page to view release details.",
+                      update_notice_.version.c_str());
+        label(ui, 48, 28 + nav_h - 22, 16, line, true);
+    }
     if (show_yoke) {
         constexpr float x = 740, y = 92, radius = 38;
         const bool at_limit = std::abs(ui.mouse_yoke_roll_) > 0.94 || std::abs(ui.mouse_yoke_pitch_) > 0.94;

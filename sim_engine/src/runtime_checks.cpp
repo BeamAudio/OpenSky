@@ -6,6 +6,7 @@
 #include "flight_replay.hpp"
 #include "platform_io.hpp"
 #include "simulation_clock.hpp"
+#include "update_checker.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -317,6 +318,29 @@ bool replay_and_assist_checks() {
     if (ap_sys.get_nav_ident(1) != "BLB" || !ap_sys.is_circuit_powered(nspain::CB_TURN_COORD)) return false;
     ap_sys.set_breaker_pulled(nspain::CB_TURN_COORD, true);
     if (ap_sys.is_circuit_powered(nspain::CB_TURN_COORD)) return false;
+
+    // 4. Autotrim holds the captured direction instead of returning to wings-level.
+    nspain::FlightState hs{};
+    hs.on_ground = false;
+    hs.ias_kt = 90.0;
+    hs.roll_deg = 12.0;
+    hs.pitch_deg = 7.0;
+    const auto hold0 = compute_trim_hold_assist(12.0, 7.0, 0.0, false, hs);
+    if (std::abs(hold0.aileron) > 0.08 || hold0.elevator < 0.0) return false;
+    hs.roll_deg = 0.0;
+    hs.pitch_deg = 0.0;
+    const auto hold1 = compute_trim_hold_assist(12.0, 7.0, 0.0, false, hs);
+    if (hold1.aileron < 0.10 || hold1.elevator < 0.10) return false;
+
+    // 5. Autopilot commands are rate-limited, so a changed bug eases in instead of snapping.
+    if (std::abs(approach_bounded(0.0, 0.5, 0.1) - 0.1) > 1e-9) return false;
+    double cmd = 0.0;
+    for (int i = 0; i < 10; ++i) cmd = approach_bounded(cmd, 1.0, 0.1);
+    if (std::abs(cmd - 1.0) > 1e-9) return false;
+
+    // 6. Release tags compare numerically ("0.3.9" < "0.4.0"), with an optional v prefix.
+    if (!version_newer("v0.3.5", "0.3.4") || !version_newer("0.4.0", "0.3.9")) return false;
+    if (version_newer("0.3.4", "0.3.4") || version_newer("0.3.3", "0.3.4")) return false;
     return true;
 }
 

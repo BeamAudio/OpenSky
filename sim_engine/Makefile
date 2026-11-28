@@ -50,6 +50,7 @@ SRCS := \
 	src/debug_overlays.cpp \
 	src/flight_replay.cpp \
 	src/runtime_checks.cpp \
+	src/update_checker.cpp \
 	src/main.cpp \
 	../engine/src/c172_systems.cpp \
 	../engine/src/flight_model_jsb.cpp \

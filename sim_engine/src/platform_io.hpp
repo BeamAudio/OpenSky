@@ -30,6 +30,8 @@ bool http_download_to_file(const std::string &url, const char *user_agent,
                            const std::string &dest_path);
 
 void launch_world_editor();
+// Open a URL in the user's default browser without a shell (safe for URLs with & and ?).
+void open_url(const std::string &url);
 void resolve_windows_working_root();
 void show_fatal_error(const std::string &title, const std::string &message);
 

@@ -292,6 +292,6 @@ void main() {
 
     float cos_th = max(0.0, dot(rd_world, sdir));
     vec3 haze_c = mix(u_haze_cool * 0.88, u_haze_warm * 1.15, clamp(pow(cos_th, 4.0) * 0.55 * day, 0.0, 0.72));
-    float haze = clamp(1.0 - exp(-t_world * max(u_haze_density, 0.000018) * 1.15), 0.0, 0.88);
+    float haze = clamp(1.0 - exp(-t_world * max(u_haze_density, 0.000007) * 1.15), 0.0, 0.88);
     frag_color = vec4(mix(lit, haze_c, haze), 1.0);
 }

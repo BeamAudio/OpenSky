@@ -17,7 +17,7 @@ struct WeatherSnapshot {
     float cloud_cov = 0.30f;
     float precip = 0.0f;
     float precip_mm_hr = 0.0f;
-    float cloud_base_m = 2200.0f;
+    float cloud_base_m = 2200.0f; // Published cloud deck altitude MSL
     float cloud_thick_m = 1600.0f;
     float oat_sl_c = 15.0f;
     float dewpoint_sl_c = 8.0f;

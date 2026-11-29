@@ -35,7 +35,9 @@ uniform vec4 u_atmo_domain;       // xy = min_e, min_n; zw = 1/span_e, 1/span_n
 uniform vec4 u_atmo_local_domain; // zw=0 disables local patch
 uniform vec4 u_wx_fx;             // x = valley_fog01, y = snow_factor01, z = lightning_flash01, w = storm_int01
 uniform vec2 u_cloud_advect;      // Integrated rigid upwind offset (mid-cloud steering wind)
-uniform vec2 u_field_advect;      // 60 Hz sub-step advection offset since last weather field publish
+layout(binding = 10) uniform sampler2DArray u_prev_field;
+layout(binding = 11) uniform sampler2DArray u_prev_local_field;
+uniform float u_field_blend;
 uniform float u_frame_phase;      // Monotonic golden-ratio sub-step phase [0..1)
 
 const float R_EARTH = 6378137.0;
@@ -91,58 +93,24 @@ float sample_regional_ground(vec2 p_en) {
     return mix(coarse, textureLod(u_atmo_local_terrain, local_uv, 0.0).r, weight);
 }
 
+vec4 sample_field(sampler2DArray current, sampler2DArray previous, vec3 uv) {
+    vec4 value = textureLod(current, uv, 0.0);
+    if (u_field_blend >= 1.0) return value;
+    return mix(textureLod(previous, uv, 0.0), value, u_field_blend);
+}
+
 vec4 sample_regional_layer_fast(vec2 p_en, float layer, vec2 local_uv, float weight) {
     if (u_atmo_domain.z <= 0.0 || u_atmo_domain.w <= 0.0) return vec4(0.0);
-    if (weight >= 0.999) return textureLod(u_atmo_local_field, vec3(local_uv, layer), 0.0);
-    vec4 coarse = textureLod(u_atmo_field, vec3(weather_uv(p_en), layer), 0.0);
+    if (weight >= 0.999) return sample_field(u_atmo_local_field, u_prev_local_field, vec3(local_uv, layer));
+    vec4 coarse = sample_field(u_atmo_field, u_prev_field, vec3(weather_uv(p_en), layer));
     if (weight <= 0.0) return coarse;
-    return mix(coarse, textureLod(u_atmo_local_field, vec3(local_uv, layer), 0.0), weight);
+    return mix(coarse, sample_field(u_atmo_local_field, u_prev_local_field, vec3(local_uv, layer)), weight);
 }
 
 vec4 sample_regional_layer(vec2 p_en, float layer) {
     vec2 local_uv;
     float weight = local_weather_weight(p_en, local_uv);
     return sample_regional_layer_fast(p_en, layer, local_uv, weight);
-}
-
-void sample_regional_column_hint(vec2 p_en, float altitude_msl, vec2 local_uv, float weight,
-                                 out vec4 out_mf, out float out_rain, out vec4 out_sim, out vec4 out_dyn) {
-    out_mf = vec4(0.0);
-    out_rain = 0.0;
-    out_sim = vec4(u_coverage, 0.68, 0.0, 0.0);
-    out_dyn = vec4(0.0, 0.0, 0.0, 0.25);
-    if (u_atmo_domain.z <= 0.0 || u_atmo_domain.w <= 0.0) return;
-
-    vec4 fine = vec4(0.0), fine_sim = out_sim, fine_dyn = out_dyn;
-    float fine_rain = 0.0;
-    if (weight > 0.0) {
-        float local_ground = textureLod(u_atmo_local_terrain, local_uv, 0.0).r;
-        float lvl = weather_level(altitude_msl - local_ground);
-        int li = clamp(int(floor(lvl + 0.5)), 0, 3);
-        fine = textureLod(u_atmo_local_field, vec3(local_uv, float(li)), 0.0);
-        fine_rain = textureLod(u_atmo_local_field, vec3(local_uv, 4.0), 0.0)[min(li, 3)];
-        fine_sim = textureLod(u_atmo_local_field, vec3(local_uv, 5.0), 0.0);
-        fine_dyn = textureLod(u_atmo_local_field, vec3(local_uv, 6.0), 0.0);
-        if (weight >= 0.999) {
-            out_mf = fine;
-            out_rain = fine_rain;
-            out_sim = fine_sim;
-            out_dyn = fine_dyn;
-            return;
-        }
-    }
-    vec2 global_uv = weather_uv(p_en);
-    float coarse_ground = textureLod(u_atmo_terrain, global_uv, 0.0).r;
-    float clvl = weather_level(altitude_msl - coarse_ground);
-    int ci = clamp(int(floor(clvl + 0.5)), 0, 3);
-    vec4 coarse = textureLod(u_atmo_field, vec3(global_uv, float(ci)), 0.0);
-    float coarse_rain = textureLod(u_atmo_field, vec3(global_uv, 4.0), 0.0)[min(ci, 3)];
-    vec4 coarse_sim = textureLod(u_atmo_field, vec3(global_uv, 5.0), 0.0);
-    vec4 coarse_dyn = textureLod(u_atmo_field, vec3(global_uv, 6.0), 0.0);
-    out_mf   = (weight <= 0.0) ? coarse      : mix(coarse,      fine,      weight);
-    out_rain = (weight <= 0.0) ? coarse_rain : mix(coarse_rain, fine_rain, weight);
-    out_sim  = (weight <= 0.0) ? coarse_sim  : mix(coarse_sim,  fine_sim,  weight);
-    out_dyn  = (weight <= 0.0) ? coarse_dyn  : mix(coarse_dyn,  fine_dyn,  weight);
 }
 
 float rain_extinction(vec2 p_en, float altitude, float depth_below_base) {
@@ -152,7 +120,7 @@ float rain_extinction(vec2 p_en, float altitude, float depth_below_base) {
     float local_ground = 0.0, local_rate = 0.0;
     if (local_weight > 0.0) {
         local_ground = textureLod(u_atmo_local_terrain, local_uv, 0.0).r;
-        vec4 local_rain = textureLod(u_atmo_local_field, vec3(local_uv, 4.0), 0.0);
+        vec4 local_rain = sample_field(u_atmo_local_field, u_prev_local_field, vec3(local_uv, 4.0));
         float local_level = weather_level(altitude - local_ground);
         int local_low = min(int(local_level), 2);
         local_rate = mix(local_rain[local_low], local_rain[local_low + 1], local_level - float(local_low));
@@ -161,7 +129,7 @@ float rain_extinction(vec2 p_en, float altitude, float depth_below_base) {
     if (local_weight < 0.999) {
         vec2 uv = weather_uv(p_en);
         float coarse_ground = textureLod(u_atmo_terrain, uv, 0.0).r;
-        vec4 coarse_rain = textureLod(u_atmo_field, vec3(uv, 4.0), 0.0);
+        vec4 coarse_rain = sample_field(u_atmo_field, u_prev_field, vec3(uv, 4.0));
         float coarse_level = weather_level(altitude - coarse_ground);
         int coarse_low = min(int(coarse_level), 2);
         float coarse_rate = mix(coarse_rain[coarse_low], coarse_rain[coarse_low + 1], coarse_level - float(coarse_low));
@@ -245,6 +213,7 @@ float eval_cloud_density(
     float cov_hi = clamp(cov_lo + mix(0.20, 0.28, eff_cov), cov_lo + 0.08, 1.0);
     float weather_cov = remap01(macro_n, cov_lo, cov_hi);
     weather_cov = max(weather_cov, smoothstep(0.80, 0.96, eff_cov) * (0.45 + 0.55 * m0.b));
+    weather_cov *= smoothstep(0.0, 0.16, eff_cov);
     out_wcov = weather_cov;
     if (weather_cov <= 0.004) return 0.0;
 
@@ -266,6 +235,11 @@ float eval_cloud_density(
     float shaped = remap01(perlin_worley, 1.0 - weather_cov * h_grad * 0.84, 1.0);
 
     float density = shaped;
+    // Continuous IMC weight. Dense cores stay opaque and fade out gradually out to
+    // ~900 m so entering or leaving a cloud never flips on a hard distance cutoff.
+    float imc_w = (1.0 - smoothstep(240.0, 900.0, dist_m))
+                * smoothstep(0.06, 0.30, weather_cov * h_grad)
+                * smoothstep(0.03, 0.14, h_eff);
     float det_max_dist = (u_steps >= 37) ? 14000.0 : ((u_steps >= 27) ? 10000.0 : 7500.0);
     if (shaped > 0.003 && with_detail && dist_m < det_max_dist) {
         // 4. Crisp 3D Worley cauliflower erosion with distance-matched mip LOD (zero quarter-res stipple!).
@@ -274,19 +248,16 @@ float eval_cloud_density(
         vec3 det_uv = vec3((p_adv + curl) * 0.00095, (alt_msl - u_cloud_base_m) * 0.00105);
         vec4 dw = textureLod(u_cloud_detail, det_uv, det_lod);
         float detail_fbm = dw.a * 0.48 + dw.b * 0.32 + dw.g * 0.20;
-        float det_weight = (1.0 - smoothstep(det_max_dist * 0.55, det_max_dist, dist_m)) * 0.56 * (1.0 - 0.30 * shaped);
+        // Erosion carves billows on the outside but must not punch holes in a dense interior.
+        float det_weight = (1.0 - smoothstep(det_max_dist * 0.55, det_max_dist, dist_m))
+                         * 0.56 * (1.0 - 0.30 * shaped) * (1.0 - 0.75 * imc_w);
         float height_erode = mix(0.55, 1.20, smoothstep(0.08, 0.68, h_eff));
         density = remap01(shaped, (1.0 - detail_fbm) * det_weight * height_erode, 1.0);
     }
 
-    // Localized near-camera IMC core fill (<200m only): guarantees zero-visibility whiteout inside dense clouds
-    // without inflating external cloud silhouette or removing distant blue sky corridors.
-    if (dist_m < 200.0) {
-        float inside_fill = (1.0 - smoothstep(60.0, 200.0, dist_m))
-                          * smoothstep(0.08, 0.38, weather_cov * h_grad)
-                          * smoothstep(0.03, 0.14, h_eff);
-        density = max(density, inside_fill * 0.90);
-    }
+    // IMC core fill: opaquer than before and continuous with distance. The weather-
+    // model cov/liquid gates keep low-coverage corridors and distant silhouettes intact.
+    density = max(density, imc_w * 0.97);
 
     if (density <= 0.003) return 0.0;
     // Smooth vertical density ramp: lighter wisps at base, rich solid convective water content in mid/upper domes.
@@ -537,7 +508,7 @@ void main() {
             float sample_alt = u_cam_alt_m + rp.y + curv_rise;
             vec2 p_en = u_cam_en + ray_en * t;
 
-            // Sample solved cloud_sim field (layer 5) at 60 Hz continuously-advected p_field (zero 5 Hz stepping!).
+            // Interpolate the solver's transported cloud column at its geographic position.
             float rain01 = 0.0;
             float eff_cov = u_coverage;
             float storm_amt = clamp(u_precip * 0.75, 0.0, 1.0);
@@ -545,12 +516,11 @@ void main() {
             float sim_base_off = 0.0;
             vec2 local_shear = cam_shear;
             if (have_atmo) {
-                vec2 p_field = p_en + u_field_advect;
+
                 vec2 luv;
-                float lw = local_weather_weight(p_field, luv);
-                vec4 step_sim = sample_regional_layer_fast(p_field, 5.0, luv, lw);
-                float sim_cov = clamp(step_sim.r, 0.0, 1.0);
-                eff_cov = clamp(mix(u_coverage, sim_cov, 0.78), 0.04, 0.99);
+                float lw = local_weather_weight(p_en, luv);
+                vec4 step_sim = sample_regional_layer_fast(p_en, 5.0, luv, lw);
+                eff_cov = step_sim.r;
                 rain01 = clamp(step_sim.a * 1.15, 0.0, 1.0);
                 storm_amt = clamp(max(u_precip * 0.75, step_sim.a * 0.92), 0.0, 1.0);
                 sim_top = clamp(step_sim.g, 0.30, 1.0);
@@ -606,9 +576,9 @@ void main() {
             step_col = mix(step_col, hcol, aerial);
 
             // Dual-regime physical extinction: dense zero-vis IMC inside clouds (<180m) + soft ridge/crest fusion!
-            float near_fade = smoothstep(1.5, 10.0, t);
+            float near_fade = smoothstep(0.0, 3.0, t);
             float terrain_fade = smoothstep(0.0, max(90.0, dt_cur * 0.95), max_ray_t - t);
-            float sigma_t = mix(0.055, 0.0095, smoothstep(110.0, 320.0, t)) * near_fade * terrain_fade;
+            float sigma_t = mix(0.058, 0.0095, smoothstep(200.0, 650.0, t)) * near_fade * terrain_fade;
             float seg_tau = d * dt_cur * sigma_t * (1.0 + storm_amt * 0.35);
             float seg_trans = exp(-seg_tau);
 
@@ -646,7 +616,10 @@ void main() {
     vec4 cur_col = vec4(0.0);
     if (final_a > 0.001) {
         float far_fade = 1.0 - smoothstep(32000.0, 62000.0, avg_d);
-        if (trans <= 0.025 && avg_d < 26000.0) final_a = 1.0;
+        // Smooth asymptote to fully opaque interiors instead of a binary alpha snap.
+        float opaque = (1.0 - smoothstep(0.02, 0.10, trans)) *
+                       (1.0 - smoothstep(16000.0, 26000.0, avg_d));
+        final_a = max(final_a, opaque);
         cur_col = vec4(accum * far_fade, final_a * far_fade);
     }
 
@@ -655,14 +628,14 @@ void main() {
         ? (u_prev_vp * vec4(view_dir * avg_d + u_camera_delta, 1.0))
         : (u_prev_vp * vec4(view_dir, 0.0));
     vec2 prev_uv = (prev_clip.xy / max(1e-5, prev_clip.w)) * 0.5 + 0.5;
-    float near_tb = mix(0.62, 1.0, smoothstep(60.0, 1200.0, avg_d));
+    float near_tb = mix(0.82, 1.0, smoothstep(40.0, 600.0, avg_d));
     if (u_temporal_blend * near_tb > 0.01 && prev_clip.w > 0.0 &&
         prev_uv.x > 0.003 && prev_uv.x < 0.997 && prev_uv.y > 0.003 && prev_uv.y < 0.997) {
         vec4 hist = textureLod(u_prev_cloud, prev_uv, 0.0);
         // Motion-compensated history should converge full blue-noise jitter on high-contrast crests;
         // only reject large silhouette disocclusions so neither ghosting nor jitter grain appears.
         float alpha_diff = abs(hist.a - cur_col.a);
-        float gate = 1.0 - smoothstep(0.55, 0.92, alpha_diff);
+        float gate = 1.0 - smoothstep(0.75, 0.98, alpha_diff);
         out_cloud = mix(cur_col, hist, u_temporal_blend * near_tb * gate);
     } else {
         out_cloud = cur_col;

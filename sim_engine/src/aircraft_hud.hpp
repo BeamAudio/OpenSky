@@ -6,6 +6,7 @@
 #include "../../engine/src/c172_systems.hpp"
 #include "../../engine/src/opentrack_udp.hpp"
 #include "../../engine/src/flight_yoke.hpp"
+#include "../../engine/src/saitek_panels.hpp"
 #include "../../engine/src/flight_model_jsb.hpp"
 #include "async_streamer.hpp"
 #include "cdlod_terrain.hpp"
@@ -82,6 +83,7 @@ struct FlightSimState {
     double throttle = 0.65, mixture = 1.0;
     bool paused = true;
     bool parking_brake = false;
+    bool service_brake = false; // momentary wheel-brake input (keyboard or yoke trigger)
     bool runway_tracking = false;
     bool menu_open = true;
     bool slew_fast = false; // 350 kt speed-stress test mode!
@@ -210,9 +212,10 @@ public:
     const GraphicsSettings &graphics_settings() const { return graphics_settings_; }
     void set_graphics_settings(const GraphicsSettings &settings) { graphics_settings_ = settings; }
     void poll_yoke();
+    void poll_saitek_panels(double sim_time_sec);
     void calibrate_yoke() { yoke_.calibrate_center(); }
     void reset_yoke_calibration() { yoke_.reset_calibration(); }
-    void rescan_yokes() { yoke_.rescan(); }
+    void rescan_yokes() { yoke_.rescan(); saitek_panels_.rescan(); }
     const nspain::YokeState &yoke_state() const { return yoke_.state(); }
     void render_parked_aircraft(const Mat4 &vp, Vec3 offset, float heading,
                                const AtmosphereState &atmo, GLuint reflection, GLuint lut = 0);
@@ -222,6 +225,12 @@ public:
     void sync_walkaround_damage(const AircraftCareSnapshot &care);
     void quick_start_or_shutdown();
     bool is_chocked_or_tied() const { return chocks_on_ || tie_downs_on_; }
+    // Idempotent SET/OFF commands; SET is only valid on the ground with no chocks/tie-downs.
+    void set_parking_brake(bool set) {
+        if (set && (!fdm_.state().on_ground || is_chocked_or_tied())) return;
+        st_.parking_brake = set;
+        if (!set) st_.service_brake = false;
+    }
     const nspain::PistonAircraftSystems &systems() const { return systems_; }
     nspain::PistonAircraftSystems &systems() { return systems_; }
     Vec3 cockpit_shake_pos() const { return cockpit_shake_pos_; }
@@ -242,7 +251,9 @@ private:
     void init_avionics_display_texture();
     void init_wiper_mesh();
     void update_wipers(float rdt, float rain_mm);
-    void step_windshield_sim(float rdt, float rain_mm, float relative_airspeed, float sim_time_sec, float defrost_clear);
+    void step_windshield_sim(int pane, float rdt, float rain_mm, float relative_airspeed,
+                             float sim_time_sec, float defrost_clear,
+                             const Vec2 &flow_vel, float cross_mps, float propwash);
     void draw_wipers(const Mat4 &vp, const Mat4 &root_world, const Mat4 &root_cam_rel) const;
     void update_avionics_display_texture(float sim_time_sec, const AtmosphereState &atmo);
     void update_davtron_and_steam_textures(float sim_time_sec, const AtmosphereState &atmo);
@@ -292,6 +303,13 @@ private:
     nspain::PistonAircraftSystems systems_;
     nspain::OpenTrackUDP opentrack_;
     nspain::FlightYokeInput yoke_;
+    nspain::SaitekPanels saitek_panels_;
+    double last_saitek_display_s_ = -1.0;
+    int saitek_multi_mode_ = nspain::MODE_ALT;
+    bool saitek_autothrottle_ = false;
+    double saitek_target_ias_kt_ = 100.0;
+    int saitek_radio_top_mode_ = nspain::MODE_TOP_COM1;
+    int saitek_radio_bottom_mode_ = nspain::MODE_BOTTOM_COM1;
     bool throttle_hw_active_ = false;
     double throttle_hw_last_ = -1.0;
     bool mixture_hw_active_ = false;
@@ -306,7 +324,7 @@ private:
     float rain_speed01_ = 0.0f;
     float rain_airspeed_mps_ = 0.0f, rain_cross_mps_ = 0.0f, rain_propwash01_ = 0.0f;
     float wiper_phase_ = 0.0f, wiper_pos_ = 0.0f, wiper_prev_pos_ = 0.0f, wiper_park_age_s_ = 12.0f, wiper_freq_ = 0.0f;
-    float win_sim_dry_s_ = 10.0f;
+    float win_sim_dry_s_[3] = {10.0f, 10.0f, 10.0f};
     double mouse_yoke_roll_ = 0.0, mouse_yoke_pitch_ = 0.0;
     double anchor_mx_ = 0.0, anchor_my_ = 0.0;
     double raw_yoke_x_ = 0.0, raw_yoke_y_ = 0.0;
@@ -363,14 +381,17 @@ private:
     GLint u_ac_unlit_ = -1, u_ac_cabin_glass_ = -1, u_ac_glass_weather_ = -1;
     GLint u_ac_glass_flow_f_ = -1, u_ac_glass_flow_s_ = -1;
     GLint u_ac_rain_luts_ = -1;
-    GLint u_ac_glass_fx_ = -1, u_ac_plane_wx_ = -1, u_ac_glass_wiper_ = -1, u_ac_win_sim_ = -1, u_ac_dmg_zones_ = -1, u_ac_dmg_extra_ = -1;
+    GLint u_ac_glass_fx_ = -1, u_ac_plane_wx_ = -1, u_ac_glass_wiper_ = -1;
+    GLint u_ac_win_sim_ = -1, u_ac_win_sim_s_ = -1, u_ac_win_sim_r_ = -1;
+    GLint u_ac_dmg_zones_ = -1, u_ac_dmg_extra_ = -1;
     GLint u_ac_baked_reflection_ = -1, u_ac_detail_ = -1;
     GLint u_ac_native_output_ = -1, u_ac_output_exposure_ = -1, u_ac_output_lut_ = -1;
     GLuint win_sim_prog_ = 0, win_sim_vao_ = 0;
-    GLuint windshield_sim_fbo_[2]{}, windshield_sim_tex_[2]{};
-    int win_sim_ping_ = 0;
-    bool win_sim_valid_ = false;
-    GLint u_ws_flow_ = -1, u_ws_wiper_ = -1, u_ws_env_ = -1;
+    // 0 = windshield, 1 = side glass, 2 = rear glass: same PDE model, independent flows.
+    GLuint windshield_sim_fbo_[3][2]{}, windshield_sim_tex_[3][2]{};
+    int win_sim_ping_[3]{};
+    bool win_sim_valid_[3]{};
+    GLint u_ws_flow_ = -1, u_ws_wiper_ = -1, u_ws_env_ = -1, u_ws_pane_ = -1;
     GlbMeshData ext_mesh_{};
     GlbMeshData ckpt_mesh_{};
     struct WiperSurfaceTri {
@@ -396,7 +417,8 @@ private:
     double weather_flow_origin_e_ = 0.0, weather_flow_origin_n_ = 0.0;
     double ap_cmd_bank_deg_ = 0.0;
     double ap_cmd_ail_ = 0.0, ap_cmd_elv_ = 0.0, ap_cmd_rud_ = 0.0;
-    double ap_cmd_vsi_fpm_ = 0.0;
+    double ap_cmd_vsi_fpm_ = 0.0, ap_cmd_pitch_deg_ = 2.2;
+    double ap_key_last_s_ = -1e9; // debounces repeated AP softkey clicks
     GLuint avionics_tex_ = 0;
     int avionics_tex_w_ = 0, avionics_tex_h_ = 0;
     std::vector<uint8_t> avionics_base_rgba_;

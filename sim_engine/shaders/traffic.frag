@@ -74,6 +74,6 @@ void main() {
     vec3 F = f0 + (1.0 - f0) * pow(1.0 - ndv, 4.0);
     vec3 lit = base * (1.0 - metal * 0.65) * (amb_c + sun_c * ndl) + sun_c * (F * spec * ndl) + u_haze_cool * (F * (1.0 - rough) * day_t * 0.65);
 
-    float mist = clamp(1.0 - exp(-v_dist * max(u_haze_density, 0.000018) * 1.15), 0.0, 0.78);
+    float mist = clamp(1.0 - exp(-v_dist * max(u_haze_density, 0.000007) * 1.15), 0.0, 0.78);
     frag_color = vec4(mix(lit, u_haze_cool * 0.82, mist * 0.84) + emiss * (1.0 - mist * 0.4), 1.0);
 }

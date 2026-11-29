@@ -506,7 +506,7 @@ void main() {
         float h_cam_af = max(0.0, u_cam_alt_m);
         float d_ov_haf = dy_f / 2800.0;
         float int_af = exp(-h_cam_af / 2800.0) * ((abs(d_ov_haf) < 0.02) ? (1.0 - 0.5 * d_ov_haf) : ((1.0 - exp(-d_ov_haf)) / d_ov_haf));
-        float rho_f = max(u_haze_density, 0.000012);
+        float rho_f = max(u_haze_density, 0.000006);
         float tau_f = v_dist * rho_f * (0.58 * clamp(int_vf, 0.0, 1.45) + 0.55 * clamp(int_af, 0.0, 1.35));
         float fog_fast = clamp(1.0 - exp(-tau_f), 0.0, 0.76);
         float cos_th_f = max(0.0, dot(view_dir, sdir));
@@ -972,7 +972,7 @@ void main() {
     float int_a = exp(-h_cam_a / H_a) * ((abs(d_ov_ha) < 0.02) ? (1.0 - 0.5 * d_ov_ha) : ((1.0 - exp(-d_ov_ha)) / d_ov_ha));
 
     float basin_hum = 1.0 + 0.45 * smoothstep(0.02, 0.35, surf.b) + 0.35 * smoothstep(0.0, 0.55, 1.0 - nao.b);
-    float rho = max(u_haze_density, 0.000018);
+    float rho = max(u_haze_density, 0.000007);
     float tau_valley = v_dist * (rho * 1.45) * clamp(int_v, 0.0, 1.85) * basin_hum;
     float tau_atmo   = v_dist * (rho * 0.92) * clamp(int_a, 0.0, 1.50);
 

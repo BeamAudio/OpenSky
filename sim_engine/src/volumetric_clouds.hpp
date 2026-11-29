@@ -2,6 +2,7 @@
 
 #include "gl_loader.hpp"
 #include "math3d.hpp"
+#include "regional_atmosphere.hpp"
 #include "weather_library.hpp"
 
 #include <ctime>
@@ -44,18 +45,24 @@ public:
     void shutdown();
     void resize_if_needed(int win_w, int win_h, int quality, int pixel_percent = 60, int aa_mode = 2,
                           int weather_detail = 0, int cloud_res_percent = 0);
+    // Reconfigure only scene/post targets when the adaptive frame budget changes
+    // internal resolution; cloud temporal history stays intact and never pops.
+    void resize_scene_only(int pixel_percent, int aa_mode);
 
     void update_solar_and_weather(
         double lat_deg, double lon_deg, double ground_m,
         int tod_slot, double sim_time_sec, float fog_regime_mult = 1.0f, float wx_advance01 = 0.28f,
         const WeatherSnapshot *baked = nullptr, int season_override = -1,
         double day_cycle_elapsed_sec = -1.0,
-        const Vec2 *cloud_steer_wind_en_mps = nullptr
+        const Vec2 *cloud_steer_wind_en_mps = nullptr,
+        const LocalAirSample *local_air = nullptr
     );
     void reset_temporal_history() {
         history_valid_ = post_history_valid_ = prev_camera_valid_ = false;
         cloud_filter_time_ = -1.0;
     }
+    // A season change must re-seed the accelerated solar declination and day length.
+    void reset_cycle_clock() { cycle_clock_seeded_ = false; cycle_seed_tod_slot_ = -2; }
     void update_reflection_map_if_needed(double sim_time_sec);
 
     void begin_scene_pass();
@@ -75,7 +82,7 @@ public:
         float time_sec,
         const Vec4 &wx_fx = {0.0f, 0.0f, 0.0f, 0.0f},
         float step_scale = 1.0f,
-        uint64_t atmo_field_gen = 0
+        GLuint previous_field = 0, GLuint previous_local_field = 0, float field_blend = 1.0f
     );
     // Draw a native-resolution cockpit over the reconstructed world image.
     void begin_native_cockpit_pass();
@@ -108,7 +115,7 @@ private:
     GLint u_cld_tblend_ = -1, u_cld_steps_ = -1;
     GLint u_cld_lit_ = -1, u_cld_sh_ = -1, u_cld_cool_ = -1, u_cld_warm_ = -1, u_cld_dom_ = -1, u_cld_local_dom_ = -1, u_cld_wx_fx_ = -1;
     GLint u_cld_advect_ = -1;
-    GLint u_cld_field_advect_ = -1;
+    GLint u_cld_field_blend_ = -1;
     GLint u_cld_fphase_ = -1;
     uint32_t cloud_frame_idx_ = 0;
     GLint u_post_exp_ = -1, u_post_sun_uv_ = -1, u_post_warm_ = -1;
@@ -140,8 +147,6 @@ private:
     double prev_cam_east_m_ = 0.0, prev_cam_north_m_ = 0.0, prev_cam_alt_m_ = 0.0;
     Vec2 cloud_advect_en_{0.0f, 0.0f};
     Vec2 prev_cloud_advect_en_{0.0f, 0.0f};
-    Vec2 field_pub_advect_en_{0.0f, 0.0f};
-    uint64_t last_atmo_field_gen_ = 0;
     Vec2 cloud_steer_wind_en_{0.0f, 0.0f};
     bool cloud_steer_wind_init_ = false;
     double cloud_advect_time_ = -1.0;
@@ -150,6 +155,7 @@ private:
     Vec3 prev_camera_forward_{0.0f, 0.0f, -1.0f};
     bool prev_camera_valid_ = false;
     bool cycle_clock_seeded_ = false;
+    int cycle_seed_tod_slot_ = -2;
     double cycle_seed_phase_ = 0.0;
     double cycle_seed_lon_ = 0.0;
     int cycle_seed_doy_ = 1;

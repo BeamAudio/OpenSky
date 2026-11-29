@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.5 (2026-11-30)
+
+- The regional model uses the selected season, solar phase, wind, terrain elevation and slope to resolve windward uplift and lee drying. Open-Meteo supplies boundary conditions when live input is available.
+- The World map displays the same cloud columns and surface precipitation that drive flight weather. Select a completed Outlook card to view the regional forecast at +1, +3 or +5 simulation minutes. The map shows the input source and season and leaves uncovered areas unshaded.
+- Flight clouds interpolate between successive regional and local model fields. Routine location checks preserve cloud systems, and live cloud bases use a consistent altitude above mean sea level in flight physics and rendering.
+- Season selection persists in Settings. Time presets jump to the selected solar phase during a session, and selecting Auto restores the advancing UTC solar cycle.
+- **Weather simulation level:** the Settings slider now has five levels: regional only, local 192², local 384², dense 512×384 regional, and very dense 576×432 regional.
+- **Time advancement:** presets jump to a time and the 5-hour day/night cycle keeps running in interactive play; QA/capture paths keep fixed, repeatable sun angles.
+- **Clouds:** continuous IMC fill out to ~900 m, softer near extinction and higher dense-core opacity, detail erosion suppressed inside cloud cores, smoother temporal accumulation and opacity asymptotes, and wider bilateral upscale. Weather-parameter filtering no longer snaps after a hitch.
+- **Autopilot:** smaller VS/ALT/HDG button steps with a softkey debounce, slower bank/VSI/pitch/surface rate limits, a pitch-target rate limiter, and hysteretic slow trim.
+- **Online ortho:** PNOA imagery is requested out to 90 km with a coarse far tier, protected queue priority, and a shorter far-page rebuild retry.
+- **Brakes:** explicit parking brake SET (`Shift+X` or 3D handle) / OFF (`X`), and a separate service brake (`B` hold or yoke trigger). Toe axes remain differential.
+- **Cockpit rain:** side and rear panes now run their own 128×80 fluid PDE using the same model as the 256×160 windshield, with crosswind/gravity flow, no wipe holes, and the same bead/rivulet gating. The windshield's detail and wiper/defroster behaviour are preserved.
+- **Post-process framebuffer fix:** post color and history attachments always share the same dimensions when the adaptive budget changes scene resolution, removing the top/right artefacts seen in some quality tiers.
+- **Saitek/Logitech panel support:** new `saitek_panels.*` detects Pro Flight Switch, Multi and Radio panels over HID (SetupAPI/hid.dll on Windows, hidraw on Linux) and decodes their switch, button, mode and encoder reports. Verified against a physically connected Pro Flight Multi Panel (VID `06a3`, PID `0d06`, 4-byte input report with a constant trailing ID byte, 13-byte feature report) and Pro Flight Yoke (PID `0bac`).
+- The Multi Panel display feature report is refreshed every 0.5 s. Windows uses overlapped HID input so an idle panel cannot block rendering.
+- **Multi Panel display fix:** the 13-byte display feature report now starts with a zero report ID and writes the documented offsets. The readout follows the mode dial like the physical panel: ALT/V/S bugs with a signed V/S on the lower line, IAS target, heading bug or OBS on the upper line, plus the AP annunciator LEDs.
+- **Yoke A1/A2 zoom and flap polarity:** the Saitek/Logitech yoke's A1/A2 triggers (raw buttons 8/9) now zoom the cockpit FOV like mouse-wheel notches, and the Pro Flight flap rocker is decoded with the correct polarity on both the yoke and the Multi Panel lever.
+- **Multi Panel mapping:** the mode dial's ALT, VS, IAS, HDG and CRS positions drive the altitude bug, vertical-speed bug, IAS autothrottle target, heading bug and VOR OBS respectively. AP/HDG/NAV/ALT/VS/APR/REV buttons and the flaps/trim levers are mapped, and the panel shows live ALT, VSI and AP annunciators on its 13-byte display feature report. Switch panel toggles drive the aircraft electrical, fuel, de-ice, lighting, magneto/starter and systems; Multi panel buttons drive the autopilot and flaps/trim; Radio panel knobs tune COM/NAV actives and standbys. Decoders are covered by the runtime self-test. Dedicated instrument/backlit panels are detected but not yet driven.
+- **Haze coupled to weather:** atmospheric extinction now derives from the published visibility, cloud cover, precipitation and the local solver's humidity/cloud/precipitation sample, instead of a fixed floor. Clear VFR is genuinely clear; fog thickens only when the weather model says it should.
+- **Debug keys removed:** the runtime `N` season, `M`/`I` weather preview and `F6` weather-level debug shortcuts are gone; season and weather are configured from Settings.
+- **Four quality presets with native-resolution cockpit instruments.** F1 targets low GPU load, F2 adapts toward 60 FPS, and F3 and F4 offer uncapped High and supersampled Ultra settings.
+- **Adaptive Balanced:** the frame budget now reacts to both frame time and CPU package temperature, starting to shed cloud steps, terrain LOD, city distance, vegetation and internal resolution before 90 °C, with a hard clamp at 90 °C, and restores quality when headroom returns.
+- **Cloud flicker fixed:** adaptive resolution steps no longer reallocate cloud targets, and the post-TAA history is now blitted into the resized buffers instead of being discarded. The raymarch step count is held constant so pressure changes cannot rewrite the integration and jitter pattern. Cloud buffers are sized from output resolution and their own quality tier, so the field evolves continuously while the thermal budget steps scene resolution.
+
 ## 0.3.4 (2026-11-28)
 
 - Added mouse-wheel cockpit zoom: scroll in the cockpit to inspect instruments at a narrower FOV or widen the view again, without changing the saved **Cockpit FOV** setting. `R` and view changes restore the configured FOV.

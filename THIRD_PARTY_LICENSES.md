@@ -22,6 +22,9 @@ Full bundled third-party license texts live under `LICENSES/`
   No FlightGear GPL flight models, configs or textures are used.
 - Project-generated architecture, vegetation, cockpit geometry and supporting atlases are produced by the checked-in `tools/export_glb_models.py`, `tools/build_c172s_cockpit.py` and related scripts. These project-authored source and generated assets use the repository MIT license unless a source is listed separately below.
 
+## Hardware protocol references
+The Saitek/Logitech Pro Flight Switch, Multi and Radio panel HID report layouts decoded in `engine/src/saitek_panels.cpp` were cross-checked against the public documentation and MIT/BSD-licensed drivers in [flightgear-saitek-pro-flight-switch-panel-hid-controller](https://github.com/Umleitungen/flightgear-saitek-pro-flight-switch-panel-hid-controller) (MIT) and [saitek-plugin-xplane](https://github.com/saitek-xplane/saitek-plugin-xplane) (BSD-3-Clause), plus [SaitekRadio](https://github.com/daibach142/SaitekRadio) (MIT). No source code from those projects is vendored here; only documented bit/report assignments are reproduced.
+
 ## Libraries
 | Component | License | Notes |
 |---|---|---|

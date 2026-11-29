@@ -6,10 +6,8 @@ OpenSky weather is a regional in-game model. The World screen's “now” and hi
 
 ```mermaid
 flowchart LR
-    ERA5[ERA5 archive inputs] --> Bake[builder/bake_weather.py]
-    Bake --> Library[.nswx weather library]
+    Climate[Season and solar phase] --> Model[RegionalAtmosphere CPU worker]
     OpenMeteo[Open-Meteo current conditions] --> Boundary[Live boundary conditions]
-    Library --> Model[RegionalAtmosphere CPU worker]
     Boundary --> Model
     Manual[Manual weather regime] --> Model
     Terrain[Region terrain and exposure] --> Model
@@ -19,15 +17,13 @@ flowchart LR
     Snapshot --> UI[World map, briefing, history and outlook]
 ```
 
-### Baked library
+### Seasonal boundary input
 
-`builder/bake_weather.py` converts licensed historical climate input into a compact regional `.nswx` library. The current Aragón library is based on ERA5 archive data from 2024 and samples five corridor locations into 220 baked states. It provides a local fallback and source metadata; it is not a live forecast and does not have observation-level resolution.
-
-`protocol/weather_format.h` defines the C++ representation and `protocol/weather_format.py` writes the matching format. `WeatherLibrary` reads those records and exposes provenance to the model and UI. Keep both implementations compatible when changing the format.
+The runtime derives background temperature, moisture, wind and precipitation from season, solar phase, latitude and the selected regime. Wind projected onto the smoothed terrain slope increases lift and cloud on windward slopes and dries the lee. The legacy weather library reader remains available for installed .nswx data.
 
 ### Live boundary input
 
-When live mode is enabled, the weather client requests current conditions from Open-Meteo near the aircraft. The fetched conditions initialize or refresh the model's regional boundary input; they are not copied directly into every airport cell. A successful fetch is refreshed periodically; on failure or stale data the simulator falls back to installed baked weather. Disable the live feed at launch with `./run_sim.sh --no-live-weather`. See [Open-Meteo documentation](https://open-meteo.com/en/docs) for current feed and attribution terms; the [third-party notices](../THIRD_PARTY_LICENSES.md) describe the separate data and API service terms.
+When live mode is enabled, the weather client requests current conditions from Open-Meteo near the aircraft. The fetched conditions initialize or refresh the model's regional boundary input; they are not copied directly into every airport cell. A successful fetch is refreshed periodically; on failure or stale data the simulator falls back to the seasonal climate. Disable the live feed at launch with `./run_sim.sh --no-live-weather`. See [Open-Meteo documentation](https://open-meteo.com/en/docs) for current feed and attribution terms; the [third-party notices](../THIRD_PARTY_LICENSES.md) describe the separate data and API service terms.
 
 ### CPU model and snapshots
 
@@ -42,11 +38,11 @@ The worker writes private solve buffers. Consumers read a published snapshot tha
 ## Player-facing weather
 
 - **Airport briefing:** samples the active model at the selected airport and reports local wind, temperature, pressure, cloud and precipitation when that point is covered.
-- **Map flowmap overlay:** renders animated, zoom-adaptive GPU wind streamlines, cloud cover, and precipitation across all installed `.nswx` regions with dividing-streamline terrain flow deflection.
-- **History & outlook:** displays previously published states and +1/+3/+5 min projections under fixed boundary inputs.
+- **Map flowmap overlay:** maps surface wind, column cloud cover and surface precipitation in mm/h from the published regional field and any active local refinement.
+- **History & outlook:** displays previous publications. Select a +1, +3 or +5 simulation-minute outlook card to map the regional solver projection under fixed inputs. Select **Map now** to return to the live field.
 - **Coverage:** an airport outside the active regional model domain is labelled as uncovered (`Airfield is outside the active regional model grid.`). Do not silently extrapolate a precise briefing beyond the active domain.
 
-When live conditions are not available, UI labels identify the baked, manual or default source. Attribution and provider terms are in [third-party licenses](../THIRD_PARTY_LICENSES.md).
+When live conditions are not available, UI labels identify the seasonal climate or manual source. Attribution and provider terms are in [third-party licenses](../THIRD_PARTY_LICENSES.md).
 
 ### 3D model debug visualization
 

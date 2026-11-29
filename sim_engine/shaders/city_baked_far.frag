@@ -96,7 +96,7 @@ void main() {
     float h_cam_a = max(0.0, u_cam_alt_m);
     float d_ov_ha = dy / 2800.0;
     float int_a = exp(-h_cam_a / 2800.0) * ((abs(d_ov_ha) < 0.02) ? (1.0 - 0.5 * d_ov_ha) : ((1.0 - exp(-d_ov_ha)) / d_ov_ha));
-    float rho = max(u_haze_density, 0.000018);
+    float rho = max(u_haze_density, 0.000007);
     float tau = v_dist * rho * (1.28 * clamp(int_v, 0.0, 1.75) + 0.86 * clamp(int_a, 0.0, 1.45));
     float mist = clamp(1.0 - exp(-tau), 0.0, 0.90);
     float c2 = cos_th * cos_th;

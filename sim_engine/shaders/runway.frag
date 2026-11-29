@@ -134,6 +134,6 @@ void main() {
     float sun_vis = clamp((sdir.y + 0.08) / 0.24, 0.0, 1.0);
     float hg_w = (1.0 - 0.3844) / (4.0 * 3.14159 * pow(max(0.04, 1.3844 - 1.24 * cos_th), 1.5));
     vec3 insc = mix(u_haze_cool * 0.80, u_haze_warm * 1.30, clamp(hg_w * 0.55 * sun_vis, 0.0, 0.88));
-    float mist = clamp(1.0 - exp(-v_dist * max(u_haze_density, 0.000018) * 1.35), 0.0, 0.82);
+    float mist = clamp(1.0 - exp(-v_dist * max(u_haze_density, 0.000007) * 1.35), 0.0, 0.82);
     frag_color = vec4(mix(lit, insc, mist * 0.86) + emiss * (1.0 - mist * 0.5), shoulder_alpha);
 }

@@ -8,6 +8,7 @@ layout(binding = 0) uniform sampler2D u_prev_sim;
 uniform vec4 u_flow_params;   // xy = aero+gravity flow vel (u/s, v/s), z = dt (s), w = rain_mm_hr
 uniform vec4 u_wiper_params;  // x = prev_pos [0..1], y = cur_pos [0..1], z = park_age_s, w = sim_time_s
 uniform vec4 u_env_params;    // x = airspeed_mps, y = defrost_clear [0..1], z = crosswind_mps (rightward +), w = propwash01 [0..1]
+uniform int u_sim_pane;       // 0 = windshield, 1 = side, 2 = rear
 
 float hash12(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -80,8 +81,9 @@ void main() {
     float cross_mps    = u_env_params.z;
     float prop01       = clamp(u_env_params.w, 0.0, 1.0);
 
-    float cowl_push_u  = (v_uv.x - 0.5) * (0.34 * clamp(-u_flow_params.y, 0.0, 1.6) + 0.08 * airspeed01);
-    float prop_zone    = prop01 * exp(-((v_uv.x - 0.44) * (v_uv.x - 0.44)) / 0.085);
+    float front_only   = (u_sim_pane == 0) ? 1.0 : 0.0;
+    float cowl_push_u  = front_only * (v_uv.x - 0.5) * (0.34 * clamp(-u_flow_params.y, 0.0, 1.6) + 0.08 * airspeed01);
+    float prop_zone    = front_only * prop01 * exp(-((v_uv.x - 0.44) * (v_uv.x - 0.44)) / 0.085);
     vec2  prop_swirl   = vec2(0.065 * (0.55 - v_uv.y), -0.14) * prop_zone;
     float top_accel    = 1.0 + 0.30 * (1.0 - v_uv.y) * clamp(airspeed01, 0.0, 1.2);
     vec2  env_flow     = vec2(u_flow_params.x + cowl_push_u, u_flow_params.y * top_accel) + prop_swirl;

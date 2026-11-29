@@ -289,7 +289,7 @@ void main() {
     float h_cam_a = max(0.0, u_cam_alt_m);
     float d_ov_ha = dy / H_a;
     float int_a = exp(-h_cam_a / H_a) * ((abs(d_ov_ha) < 0.02) ? (1.0 - 0.5 * d_ov_ha) : ((1.0 - exp(-d_ov_ha)) / d_ov_ha));
-    float rho = max(u_haze_density, 0.000018);
+    float rho = max(u_haze_density, 0.000007);
     float tau_v = v_dist * (rho * 1.45) * clamp(int_v, 0.0, 1.85);
     float tau_a = v_dist * (rho * 0.92) * clamp(int_a, 0.0, 1.50);
     float peak_band = smoothstep(1150.0, 2150.0, v_elev_m) * smoothstep(850.0, 4800.0, v_dist);

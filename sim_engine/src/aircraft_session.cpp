@@ -367,7 +367,8 @@ void AircraftSession::step_flight(AircraftAndHud &aircraft, double dt) {
         if (spd > 2.0) {
             const double surf_mult = on_rwy ? (0.4 + rough * 3.0) : 2.2;
             profile_.care_.tire_wear = std::min(1.0, profile_.care_.tire_wear + spd * surf_mult * 0.000018 * dt);
-            if ((aircraft.state().parking_brake || aircraft.fdm_.controls().brake_left > 0.2) && spd > 3.0)
+            if ((aircraft.state().parking_brake ||
+                 std::max(aircraft.fdm_.controls().brake_left, aircraft.fdm_.controls().brake_right) > 0.2) && spd > 3.0)
                 profile_.care_.brake_wear = std::min(1.0, profile_.care_.brake_wear + spd * 0.00012 * dt);
             if (flight.rpm > 1800.0 && (rough > 0.14 || !on_rwy))
                 profile_.care_.prop_nicks = std::min(1.0, profile_.care_.prop_nicks + 0.00035 * dt);

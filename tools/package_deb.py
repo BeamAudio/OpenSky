@@ -309,6 +309,15 @@ def copy_region_addon(stage: Path, pkg_name: str, packs_dir: Path, filenames: tu
     copy_license_bundle(doc, pkg_name, is_base=False)
 
 
+def dpkg_deb_supports_threads_max() -> bool:
+    # --threads-max arrived in dpkg 1.21.9; older hosts (Ubuntu 22.04) reject it.
+    try:
+        res = subprocess.run(["dpkg-deb", "--help"], check=False, text=True, capture_output=True)
+    except OSError:
+        return False
+    return "--threads-max" in (res.stdout + res.stderr)
+
+
 def build_deb_package(
     stage: Path,
     control_text: str,
@@ -319,7 +328,15 @@ def build_deb_package(
     control = stage / "DEBIAN/control"
     control.parent.mkdir(parents=True, exist_ok=True)
     control.write_text(control_text, encoding="utf-8")
+    # WSL drvfs mounts report 0777 for new directories; dpkg-deb rejects a
+    # control directory broader than 0775.
+    try:
+        control.parent.chmod(0o755)
+        control.chmod(0o644)
+    except OSError:
+        pass
     staged_deb = temp_dir / output_path.name
+    thread_args = [f"--threads-max={threads}"] if dpkg_deb_supports_threads_max() else []
     run(
         [
             "dpkg-deb",
@@ -327,7 +344,7 @@ def build_deb_package(
             "--uniform-compression",
             "-Zxz",
             "-z1",
-            f"--threads-max={threads}",
+            *thread_args,
             "--build",
             str(stage),
             str(staged_deb),

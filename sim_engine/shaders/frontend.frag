@@ -3,13 +3,14 @@ in vec2 v_uv;
 layout(location = 0) out vec4 frag_color;
 layout(binding = 0) uniform sampler2D u_land;
 layout(binding = 1) uniform sampler2DArray u_relief;
-layout(binding = 2) uniform sampler2DArray u_wx_field;
-layout(binding = 3) uniform sampler2DArray u_region_wx;
+layout(binding = 2) uniform sampler2D u_wx_field;
+layout(binding = 3) uniform sampler2D u_local_wx_field;
 layout(std430, binding = 0) readonly buffer InstalledBounds { vec4 bounds[]; };
 uniform vec3 u_globe; // centre latitude, longitude, and radius / viewport height
 uniform float u_aspect;
 uniform int u_region_count;
 uniform vec4 u_wx_geo; // lon_min, lat_min, inv_lon_span, inv_lat_span of the published model
+uniform vec4 u_local_wx_geo;
 uniform bool u_wx_wind;
 uniform bool u_wx_cloud_rain;
 uniform float u_wx_time;
@@ -24,47 +25,23 @@ vec2 grid_uv(vec2 uv, ivec2 size) {
     return (uv * vec2(size - 1) + 0.5) / vec2(size);
 }
 
-float model_edge_km(vec2 uv, vec2 km_per_deg) {
-    vec2 edge = min(uv, 1.0 - uv) * (km_per_deg / u_wx_geo.zw);
-    return min(edge.x, edge.y);
+bool sample_model(vec2 deg, out vec4 wx) {
+    vec2 uv = (deg - u_wx_geo.xy) * u_wx_geo.zw;
+    if (u_wx_geo.z <= 0.0 || any(lessThan(uv, vec2(0))) || any(greaterThan(uv, vec2(1)))) return false;
+    wx = textureLod(u_wx_field, grid_uv(uv, textureSize(u_wx_field, 0)), 0.0);
+    vec2 local = (deg - u_local_wx_geo.xy) * u_local_wx_geo.zw;
+    vec2 edge = min(local, 1.0 - local);
+    float weight = smoothstep(0.0, 0.16, min(edge.x, edge.y));
+    if (weight > 0.0)
+        wx = mix(wx, textureLod(u_local_wx_field, grid_uv(local, textureSize(u_local_wx_field, 0)), 0.0), weight);
+    return true;
 }
 
-bool sample_wind(vec2 deg, vec2 km_per_deg, out vec2 wind) {
-    const float feather_km = 8.0;
-    bool has_model = all(greaterThan(u_wx_geo.zw, vec2(0.0)));
-    vec2 model_uv = (deg - u_wx_geo.xy) * u_wx_geo.zw;
-    float model_edge = has_model ? model_edge_km(model_uv, km_per_deg) : -1.0;
-    if (model_edge >= feather_km) {
-        wind = textureLod(u_wx_field, vec3(grid_uv(model_uv, textureSize(u_wx_field, 0).xy), 0.0), 0.0).xy;
-        return true;
-    }
-
-    vec2 preview = vec2(0.0);
-    float total = 0.0;
-    bool preview_covers = false;
-    for (int i = 0; i < u_region_count; ++i) {
-        vec4 b = bounds[2 * i];
-        int wlayer = int(bounds[2 * i + 1].y);
-        if (wlayer < 0) continue;
-        vec2 edge = min(deg - b.xy, b.zw - deg) * km_per_deg;
-        float inside = min(edge.x, edge.y);
-        float distance = length(min(edge, vec2(0.0)));
-        if (distance >= feather_km) continue;
-        // Extend the edge vectors into the feather area so even touching packs share a wind field.
-        preview_covers = preview_covers || inside >= 0.0;
-        float weight = 1.0 - smoothstep(0.0, feather_km, distance);
-        vec2 uv = clamp((deg - b.xy) / (b.zw - b.xy), 0.0, 1.0);
-        preview += weight * textureLod(u_region_wx, vec3(grid_uv(uv, textureSize(u_region_wx, 0).xy), float(wlayer)), 0.0).xy;
-        total += weight;
-    }
-    wind = preview / max(total, 0.001);
-    if (model_edge >= 0.0) {
-        vec2 model = textureLod(u_wx_field, vec3(grid_uv(model_uv, textureSize(u_wx_field, 0).xy), 0.0), 0.0).xy;
-        float preview_weight = (1.0 - smoothstep(0.0, feather_km, model_edge)) * min(total, 1.0);
-        wind = mix(model, wind, preview_weight);
-        return true;
-    }
-    return preview_covers;
+bool sample_wind(vec2 deg, out vec2 wind) {
+    vec4 wx;
+    if (!sample_model(deg, wx)) return false;
+    wind = wx.xy;
+    return true;
 }
 
 vec3 wind_palette(float spd) {
@@ -78,7 +55,7 @@ vec3 wind_palette(float spd) {
 }
 
 // One zoom-octave of animated multi-segment curved streamlines wrapping around ridges and valleys.
-float flow_streaks(vec2 mpos, float cos_lat, vec2 km_per_deg, float cell_size, float time_s) {
+float flow_streaks(vec2 mpos, float cos_lat, float cell_size, float time_s) {
     vec2 base_id = floor(mpos / cell_size);
     float best = 0.0;
     for (int oy = -1; oy <= 1; ++oy) {
@@ -87,7 +64,7 @@ float flow_streaks(vec2 mpos, float cos_lat, vec2 km_per_deg, float cell_size, f
             vec2 h = hash22(cid);
             vec2 p0 = (cid + 0.14 + 0.72 * h) * cell_size;
             vec2 cw;
-            if (!sample_wind(vec2(p0.x / cos_lat, p0.y), km_per_deg, cw)) continue;
+            if (!sample_wind(vec2(p0.x / cos_lat, p0.y), cw)) continue;
             float spd = length(cw);
             if (spd < 0.25) continue;
             vec2 d0 = cw / spd;
@@ -103,7 +80,7 @@ float flow_streaks(vec2 mpos, float cos_lat, vec2 km_per_deg, float cell_size, f
             float best_s = 0.0;
             for (int s = 0; s < 3; ++s) {
                 vec2 sw;
-                if (sample_wind(vec2(cur.x / cos_lat, cur.y), km_per_deg, sw) && length(sw) > 0.25)
+                if (sample_wind(vec2(cur.x / cos_lat, cur.y), sw) && length(sw) > 0.25)
                     dir = normalize(sw);
                 vec2 prev = cur - dir * seg_len;
                 vec2 ba = prev - cur;
@@ -165,24 +142,18 @@ void main() {
             }
             // Use one coordinate scale for the whole view so seeds don't slide sideways with latitude.
             float cos_lat = max(0.25, cos(u_globe.x));
-            vec2 km_per_deg = 111.1 * vec2(cos_lat, 1.0);
             if (u_wx_cloud_rain) {
-                vec2 uv = (degrees - u_wx_geo.xy) * u_wx_geo.zw;
-                float edge = model_edge_km(uv, km_per_deg);
-                if (edge > 0.0) {
-                    float coverage = smoothstep(0.0, 4.0, edge);
-                    vec2 tc = grid_uv(uv, textureSize(u_wx_field, 0).xy);
-                    float cloud = textureLod(u_wx_field, vec3(tc, 1.0), 0.0).a;
-                    float rain = textureLod(u_wx_field, vec3(tc, 4.0), 0.0).r;
-                    color = mix(color, vec3(0.84, 0.90, 0.96), smoothstep(0.22, 0.94, cloud) * 0.28 * coverage);
-                    vec3 rad = mix(vec3(0.14, 0.78, 0.42), vec3(0.95, 0.76, 0.15), smoothstep(0.4, 6.0, rain));
-                    rad = mix(rad, vec3(0.92, 0.18, 0.28), smoothstep(8.0, 22.0, rain));
-                    color = mix(color, rad, smoothstep(0.25, 3.5, rain) * 0.58 * coverage);
+                vec4 wx;
+                if (sample_model(degrees, wx)) {
+                    color = mix(color, vec3(.89, .93, .97), .65 * clamp(wx.z, 0.0, 1.0));
+                    vec3 precip = mix(vec3(.17,.71,.56), vec3(.98,.76,.20), smoothstep(.2, 3.0, wx.w));
+                    precip = mix(precip, vec3(.94,.24,.28), smoothstep(3.0, 12.0, wx.w));
+                    color = mix(color, precip, .82 * smoothstep(.02, .25, wx.w));
                 }
             }
             if (u_wx_wind) {
                 vec2 wind;
-                if (sample_wind(degrees, km_per_deg, wind)) {
+                if (sample_wind(degrees, wind)) {
                     // Dual-octave zoom-adaptive flowmap streamlines stay crisp from globe to valley zoom.
                     vec2 mpos = vec2(degrees.x * cos_lat, degrees.y);
                     float target_cell = clamp(2.2 / max(0.45, u_globe.z), 0.018, 0.48);
@@ -190,8 +161,8 @@ void main() {
                     float oct0 = floor(oct_f);
                     float blend = fract(oct_f);
                     float cell0 = exp2(oct0);
-                    float f0 = flow_streaks(mpos, cos_lat, km_per_deg, cell0, u_wx_time);
-                    float f1 = flow_streaks(mpos, cos_lat, km_per_deg, cell0 * 2.0, u_wx_time * 0.72);
+                    float f0 = flow_streaks(mpos, cos_lat, cell0, u_wx_time);
+                    float f1 = flow_streaks(mpos, cos_lat, cell0 * 2.0, u_wx_time * 0.72);
                     float flow = mix(f0, f1, blend);
                     vec3 streak_col = mix(wind_palette(length(wind)), vec3(0.96, 0.99, 1.0), 0.40);
                     color = mix(color, streak_col, clamp(flow * 0.94, 0.0, 0.96));

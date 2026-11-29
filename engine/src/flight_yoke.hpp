@@ -45,6 +45,8 @@ struct YokeState {
     bool flaps_up_pressed = false;
     bool recenter_pressed = false;
     bool ap_disc_pressed = false;
+    bool zoom_in_pressed = false;  // A1 trigger (raw button 8)
+    bool zoom_out_pressed = false; // A2 trigger (raw button 9)
 };
 
 enum class YokeDeviceRole : uint8_t {
@@ -64,11 +66,12 @@ struct YokeAxisCalib {
 
 struct YokeDeviceState {
     static constexpr int kMaxAbs = 64;
-    static constexpr int kMaxBtns = 16;
+    static constexpr int kMaxBtns = 32; // Saitek/Logitech HOTAS panels expose more than 16 buttons
 
     std::string path;
     std::string name;
     YokeDeviceRole role = YokeDeviceRole::YokeOrStick;
+    bool invert_flaps = false; // Saitek/Logitech yokes wire the flap rocker opposite to the generic map
     std::array<YokeAxisCalib, kMaxAbs> axes{};
     std::array<bool, kMaxBtns> buttons{};
     std::array<bool, kMaxBtns> prev_buttons{};

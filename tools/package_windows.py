@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import zipfile
 from pathlib import Path
@@ -280,7 +281,9 @@ def build_region_addon_zip(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Package OpenSky VFR Windows x64 release.")
-    ap.add_argument("--version", default="0.3.4")
+    header = (ROOT / "sim_engine/src/opensky_version.hpp").read_text(encoding="utf-8")
+    version = re.search(r'^#define OPENSKY_VERSION_STRING "([^"]+)"', header, re.MULTILINE).group(1)
+    ap.add_argument("--version", default=version)
     ap.add_argument("--output-dir", type=Path, default=ROOT / "dist")
     ap.add_argument("--packs-dir", type=Path, default=ROOT / "packs")
     ap.add_argument("--no-packs", action="store_true", help="Create lightweight binary-only archive without scenery packs.")

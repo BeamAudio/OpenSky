@@ -51,10 +51,12 @@ SRCS := \
 	src/flight_replay.cpp \
 	src/runtime_checks.cpp \
 	src/update_checker.cpp \
+	src/weather_dynamics.cpp \
 	src/main.cpp \
 	../engine/src/c172_systems.cpp \
 	../engine/src/flight_model_jsb.cpp \
 	../engine/src/flight_yoke.cpp \
+	../engine/src/saitek_panels.cpp \
 	../engine/src/opentrack_udp.cpp
 
 CSRCS := third_party/miniz_tinfl.c

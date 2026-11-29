@@ -7,6 +7,7 @@
 #include "platform_io.hpp"
 #include "simulation_clock.hpp"
 #include "update_checker.hpp"
+#include "../../engine/src/saitek_panels.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -171,6 +172,13 @@ bool world_check(PackReader &pack, bool gpu, bool full_outlook) {
     RegionalAtmosphere weather;
     weather.set_solver_seed(20261125);
     if (!weather.init(&pack, gpu, "", false)) return false;
+    const auto initial_generation = weather.model_generation();
+    weather.sync_region(home->lat, home->lon);
+    weather.update_field(check_sun, 0.0);
+    if (!weather.has_model() || weather.model_generation() != initial_generation) {
+        std::fprintf(stderr, "[RUNTIME] Unchanged world frame restarted the weather model\n");
+        return false;
+    }
     const auto original = pack.world_frame();
     const auto terrain_stamp = [&](const std::shared_ptr<const PackReader::WorldFrame> &frame) {
         std::vector<float> heights;
@@ -269,6 +277,10 @@ bool world_check(PackReader &pack, bool gpu, bool full_outlook) {
             if (result.predictions.size() != 3) return false;
             for (size_t i = 0; i < 3; ++i) {
                 const auto &entry = result.predictions[i];
+                if (!entry.map || entry.map->width != weather.grid_width() ||
+                    entry.map->height != weather.grid_height() ||
+                    entry.map->pixels.size() != size_t(entry.map->width) * entry.map->height * 4 ||
+                    entry.map->geo.z <= 0.0f || entry.map->geo.w <= 0.0f) return false;
                 if (std::abs(entry.sim_time_sec - result.issue_sim_time - (i * 2 + 1) * 60) > tol ||
                     entry.region_id != region_id || !std::isfinite(entry.temperature_c)) return false;
             }
@@ -341,6 +353,9 @@ bool replay_and_assist_checks() {
     // 6. Release tags compare numerically ("0.3.9" < "0.4.0"), with an optional v prefix.
     if (!version_newer("v0.3.5", "0.3.4") || !version_newer("0.4.0", "0.3.9")) return false;
     if (version_newer("0.3.4", "0.3.4") || version_newer("0.3.3", "0.3.4")) return false;
+
+    // 7. Saitek panel report decoders (switch/multi/radio edges and encoders).
+    if (!nspain::SaitekPanels::run_selftest()) return false;
     return true;
 }
 

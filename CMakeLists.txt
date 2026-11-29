@@ -41,10 +41,12 @@ set(SIM_SOURCES
     sim_engine/src/flight_replay.cpp
     sim_engine/src/runtime_checks.cpp
     sim_engine/src/update_checker.cpp
+    sim_engine/src/weather_dynamics.cpp
     sim_engine/src/main.cpp
     engine/src/c172_systems.cpp
     engine/src/flight_model_jsb.cpp
     engine/src/flight_yoke.cpp
+    engine/src/saitek_panels.cpp
     engine/src/opentrack_udp.cpp
     sim_engine/third_party/bc7enc.cpp
     sim_engine/third_party/miniz_tinfl.c
@@ -52,6 +54,9 @@ set(SIM_SOURCES
 
 function(opensky_apply_compile_options target_name)
     if(MSVC)
+        # windows.h defines min/max macros that otherwise collide with std::min/std::max
+        # in the scene and weather headers.
+        target_compile_definitions(${target_name} PRIVATE NOMINMAX)
         target_compile_options(${target_name} PRIVATE /W3 /O2 /fp:fast /wd4100 /wd4244 /wd4267)
     else()
         target_compile_options(${target_name} PRIVATE -O3 -fno-math-errno -Wall -Wextra -Wno-unused-parameter)
@@ -92,6 +97,8 @@ if(WIN32)
         winhttp
         dinput8
         dxguid
+        hid
+        setupapi
         ws2_32
         psapi
         shell32

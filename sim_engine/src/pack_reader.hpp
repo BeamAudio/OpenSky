@@ -37,6 +37,9 @@ inline int online_zoom_for_distance_m(double dist_m) {
     if (dist_m <= 12000.0) return 15;
     if (dist_m <= 28000.0) return 14;
     if (dist_m <= 48000.0) return 13;
+    // Keep a coarse online tier across the whole world frame. Beyond this the
+    // baked pack is used, but 48-90 km pages previously never requested PNOA at all.
+    if (dist_m <= 90000.0) return 13;
     return 0;
 }
 

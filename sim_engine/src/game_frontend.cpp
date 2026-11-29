@@ -105,7 +105,8 @@ GameFrontend::~GameFrontend() {
     if (land_) glDeleteTextures(1, &land_);
     if (font_) glDeleteTextures(1, &font_);
     if (relief_) glDeleteTextures(1, &relief_);
-    if (region_wx_) glDeleteTextures(1, &region_wx_);
+    if (map_weather_.id) glDeleteTextures(1, &map_weather_.id);
+    if (local_map_weather_.id) glDeleteTextures(1, &local_map_weather_.id);
     if (backdrop_) glDeleteProgram(backdrop_);
 }
 
@@ -131,6 +132,7 @@ bool GameFrontend::init(const PackReader &pack, const std::string &shader_root, 
     wx_wind_uniform_ = glGetUniformLocation(backdrop_, "u_wx_wind");
     wx_cloud_rain_uniform_ = glGetUniformLocation(backdrop_, "u_wx_cloud_rain");
     wx_time_uniform_ = glGetUniformLocation(backdrop_, "u_wx_time");
+    wx_local_geo_uniform_ = glGetUniformLocation(backdrop_, "u_local_wx_geo");
     int tw, th, channels;
     unsigned char *pixels = stbi_load((asset_root + "/ui/globe_land.png").c_str(), &tw, &th, &channels, 1);
     if (!pixels) {
@@ -159,42 +161,15 @@ bool GameFrontend::init(const PackReader &pack, const std::string &shader_root, 
     constexpr int relief_width = 1536, relief_height = 1024, mip_levels = 11;
     std::vector<Vec4> bounds;
     int layer_count = 0;
-    int wx_layer_count = 0;
-    region_wx_previews_.clear();
-    wx_preview_state_key_ = -1;
     for (const auto &region : pack.regions()) {
         const auto &b = region.hdr;
         auto path = std::filesystem::path(region.pack_path).replace_extension(".relief.png");
         bounds.emplace_back(b.lon_min, b.lat_min, b.lon_max, b.lat_max);
         std::error_code ec;
         const int layer = std::filesystem::is_regular_file(path, ec) ? layer_count++ : -1;
-        int wx_layer = -1;
-        if (!region.weather_path.empty()) {
-            auto lib = std::make_unique<WeatherLibrary>();
-            if (lib->load(region.weather_path)) {
-                wx_layer = wx_layer_count++;
-                RegionWeatherPreview preview;
-                preview.layer = wx_layer;
-                preview.lon_min = b.lon_min;
-                preview.lat_min = b.lat_min;
-                preview.lon_max = b.lon_max;
-                preview.lat_max = b.lat_max;
-                preview.lib = std::move(lib);
-                region_wx_previews_.push_back(std::move(preview));
-            }
-        }
-        bounds.emplace_back(static_cast<float>(layer), static_cast<float>(wx_layer), 0, 0);
+        bounds.emplace_back(static_cast<float>(layer), 0, 0, 0);
     }
     region_count_ = static_cast<int>(pack.regions().size());
-    if (wx_layer_count > 0) {
-        glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &region_wx_);
-        glTextureStorage3D(region_wx_, 1, GL_RG16F, 256, 192, wx_layer_count);
-        glTextureParameteri(region_wx_, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTextureParameteri(region_wx_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTextureParameteri(region_wx_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTextureParameteri(region_wx_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTextureParameteri(region_wx_, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-    }
     if (layer_count > 0) {
         glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &relief_);
         glTextureStorage3D(relief_, mip_levels, GL_RGBA8, relief_width, relief_height, layer_count);
@@ -446,117 +421,24 @@ bool GameFrontend::button(AircraftAndHud &ui, PixelRect a, const char *value, bo
     return true;
 }
 
-void GameFrontend::sync_region_weather_previews(const RegionalAtmosphere *reg_atmo) {
-    if (!region_wx_ || region_wx_previews_.empty() || !pack_) return;
-    int season = 1, slot = 2, wtype = 0, sev_bucket = 1;
-    float solar = 0.45f;
-    if (reg_atmo) {
-        const auto &w = reg_atmo->weather();
-        const auto &lib = reg_atmo->library();
-        season = std::clamp(lib.valid() ? lib.snapshot().season : w.season, 0, nspain::NSWX_SEASONS - 1);
-        slot = std::clamp(lib.valid() ? lib.snapshot().slot : w.slot, 0, nspain::NSWX_SLOTS - 1);
-        wtype = reg_atmo->manual_weather_override()
-            ? std::clamp(static_cast<int>(reg_atmo->regime()), 0, nspain::NSWX_TYPES - 1)
-            : std::clamp(lib.valid() ? lib.snapshot().wtype : static_cast<int>(reg_atmo->regime()), 0, nspain::NSWX_TYPES - 1);
-        sev_bucket = std::clamp(static_cast<int>(std::round(std::max(w.precip, w.storm_int) * 4.0f)), 0, 4);
-        solar = (slot == nspain::NSWX_NIGHT_SLOT) ? 0.0f : std::sin(std::clamp((slot + 0.5f) / 10.0f, 0.0f, 1.0f) * 3.14159265f) * 0.72f;
+void GameFrontend::MapTexture::upload(const WeatherMapGrid &grid) {
+    if (grid.pixels.empty()) return;
+    if (!id || grid.width != width || grid.height != height) {
+        if (id) glDeleteTextures(1, &id);
+        glCreateTextures(GL_TEXTURE_2D, 1, &id);
+        width = grid.width;
+        height = grid.height;
+        glTextureStorage2D(id, 1, GL_RGBA16F, width, height);
+        glTextureParameteri(id, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTextureParameteri(id, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTextureParameteri(id, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTextureParameteri(id, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
-    const int key = (((season * 16 + slot) * 8 + wtype) * 8) + sev_bucket;
-    if (key == wx_preview_state_key_) return;
-    wx_preview_state_key_ = key;
-    const float severity = sev_bucket * 0.25f;
-    constexpr int kW = 256, kH = 192;
-    constexpr size_t kCells = static_cast<size_t>(kW) * kH;
-    constexpr int kSrcW = nspain::NSWX_GRID_W, kSrcH = nspain::NSWX_GRID_H;
-    constexpr size_t kSrcCells = static_cast<size_t>(kSrcW) * kSrcH;
-    std::vector<float> wind(kCells * 2);
-    auto smooth01 = [](float e0, float e1, float x) {
-        float t = std::clamp((x - e0) / std::max(1e-5f, e1 - e0), 0.0f, 1.0f);
-        return t * t * (3.0f - 2.0f * t);
-    };
-    for (auto &preview : region_wx_previews_) {
-        if (!preview.lib || !preview.lib->valid()) continue;
-        // Lazily bake terrain gradients once per region for realistic valley/ridge flow deflection.
-        if (!preview.terrain_ready) {
-            std::vector<float> elev(kCells, 0.0f), horiz(kCells, 0.0f), sm(kCells, 0.0f);
-            double mlat = 111320.0, mlon = 82000.0;
-            nspain::meters_per_degree(0.5 * (preview.lat_min + preview.lat_max), mlat, mlon);
-            const float dx = static_cast<float>(std::max(50.0, (preview.lon_max - preview.lon_min) * mlon / (kW - 1)));
-            const float dy = static_cast<float>(std::max(50.0, (preview.lat_max - preview.lat_min) * mlat / (kH - 1)));
-            for (int y = 0; y < kH; ++y) {
-                const double lat = preview.lat_min + (preview.lat_max - preview.lat_min) * (static_cast<double>(y) / (kH - 1));
-                for (int x = 0; x < kW; ++x) {
-                    const double lon = preview.lon_min + (preview.lon_max - preview.lon_min) * (static_cast<double>(x) / (kW - 1));
-                    elev[static_cast<size_t>(y) * kW + x] = static_cast<float>(pack_->sample_elevation(lat, lon));
-                }
-            }
-            for (int y = 0; y < kH; ++y) {
-                const size_t row = static_cast<size_t>(y) * kW;
-                for (int x = 0; x < kW; ++x) {
-                    float s = 0.0f;
-                    for (int ox = -2; ox <= 2; ++ox) s += elev[row + static_cast<size_t>(std::clamp(x + ox, 0, kW - 1))];
-                    horiz[row + x] = s * 0.2f;
-                }
-            }
-            for (int y = 0; y < kH; ++y) {
-                for (int x = 0; x < kW; ++x) {
-                    float s = 0.0f;
-                    for (int oy = -2; oy <= 2; ++oy)
-                        s += horiz[static_cast<size_t>(std::clamp(y + oy, 0, kH - 1)) * kW + x];
-                    sm[static_cast<size_t>(y) * kW + x] = s * 0.2f;
-                }
-            }
-            preview.slope_e.assign(kCells, 0.0f);
-            preview.slope_n.assign(kCells, 0.0f);
-            preview.ridge.assign(kCells, 0.0f);
-            preview.basin.assign(kCells, 0.0f);
-            for (int y = 0; y < kH; ++y) {
-                const int yd = std::max(0, y - 1), yu = std::min(kH - 1, y + 1);
-                for (int x = 0; x < kW; ++x) {
-                    const int xl = std::max(0, x - 1), xr = std::min(kW - 1, x + 1);
-                    const size_t i = static_cast<size_t>(y) * kW + x;
-                    const float ge = (sm[static_cast<size_t>(y) * kW + xr] - sm[static_cast<size_t>(y) * kW + xl]) / std::max(1.0f, dx * (xr - xl));
-                    const float gn = (sm[static_cast<size_t>(yu) * kW + x] - sm[static_cast<size_t>(yd) * kW + x]) / std::max(1.0f, dy * (yu - yd));
-                    preview.slope_e[i] = ge;
-                    preview.slope_n[i] = gn;
-                    const float sl = std::hypot(ge, gn);
-                    const float rh = elev[i] - sm[i];
-                    preview.ridge[i] = std::clamp(std::max(smooth01(0.025f, 0.20f, sl) * 0.72f, smooth01(35.0f, 220.0f, rh) * 0.62f), 0.0f, 1.0f);
-                    preview.basin[i] = std::clamp(smooth01(25.0f, 180.0f, -rh) * (1.0f - smooth01(0.035f, 0.16f, sl)), 0.0f, 1.0f);
-                }
-            }
-            preview.terrain_ready = true;
-        }
-        preview.lib->select(season, static_cast<float>(slot), wtype, severity);
-        const auto &src = preview.lib->field_rgba();
-        if (src.size() != kSrcCells * 4) continue;
-        for (int y = 0; y < kH; ++y) {
-            const float sy = static_cast<float>(y) / (kH - 1) * (kSrcH - 1);
-            const int y0 = std::min(kSrcH - 2, static_cast<int>(sy));
-            const float ty = sy - y0;
-            for (int x = 0; x < kW; ++x) {
-                const float sx = static_cast<float>(x) / (kW - 1) * (kSrcW - 1);
-                const int x0 = std::min(kSrcW - 2, static_cast<int>(sx));
-                const float tx = sx - x0;
-                const size_t a = (static_cast<size_t>(y0) * kSrcW + x0) * 4;
-                const size_t b = a + 4, c = a + static_cast<size_t>(kSrcW) * 4, d = c + 4;
-                auto bilerp = [&](int ch) {
-                    return std::lerp(std::lerp(src[a + ch], src[b + ch], tx),
-                                     std::lerp(src[c + ch], src[d + ch], tx), ty);
-                };
-                const size_t i = static_cast<size_t>(y) * kW + x;
-                float u = 0.0f, v = 0.0f;
-                orographic_deflect_wind(bilerp(0), bilerp(1), preview.slope_e[i], preview.slope_n[i],
-                                        preview.ridge[i], preview.basin[i], 0.9926f, solar, u, v);
-                wind[i * 2] = u;
-                wind[i * 2 + 1] = v;
-            }
-        }
-        glTextureSubImage3D(region_wx_, 0, 0, 0, preview.layer, kW, kH, 1, GL_RG, GL_FLOAT, wind.data());
-    }
+    glTextureSubImage2D(id, 0, 0, 0, width, height, GL_RGBA, GL_HALF_FLOAT, grid.pixels.data());
 }
 
-void GameFrontend::draw_globe(const RegionalAtmosphere *reg_atmo, double sim_time_sec) {
+void GameFrontend::draw_globe(const RegionalAtmosphere *reg_atmo,
+                              const std::shared_ptr<const WeatherMapGrid> &forecast, double sim_time_sec) {
     const PixelRect a = map_area;
     glViewport(a.x, h - a.y - a.h, a.w, a.h);
     glDisable(GL_DEPTH_TEST);
@@ -568,17 +450,28 @@ void GameFrontend::draw_globe(const RegionalAtmosphere *reg_atmo, double sim_tim
     glUniform3f(globe_uniform_, float(globe_lat_ * DEG2RAD_D), float(globe_lon_ * DEG2RAD_D), globe_radius * globe_zoom_);
     glBindTextureUnit(0, land_);
     glBindTextureUnit(1, relief_);
-    const Vec4 wx_geo = reg_atmo ? reg_atmo->map_domain_bounds() : Vec4{};
-    const bool has_wx = wx_geo.z > 0.0f;
-    if (wind_overlay_) sync_region_weather_previews(reg_atmo);
-    glBindTextureUnit(2, has_wx ? reg_atmo->field_tex() : 0);
-    if (region_wx_) glBindTextureUnit(3, region_wx_);
-    static const double anim_t0 = PlatformWindow::now_sec();
-    const float flow_time = (sim_time_sec > 0.01) ? static_cast<float>(sim_time_sec)
-                                                  : static_cast<float>(PlatformWindow::now_sec() - anim_t0);
-    if (wx_geo_uniform_ >= 0) glUniform4f(wx_geo_uniform_, wx_geo.x, wx_geo.y, wx_geo.z, wx_geo.w);
-    glUniform1i(wx_wind_uniform_, wind_overlay_ && (has_wx || region_wx_ != 0));
-    glUniform1i(wx_cloud_rain_uniform_, cloud_rain_overlay_ && has_wx);
+    Vec4 geo{}, local_geo{};
+    if ((wind_overlay_ || cloud_rain_overlay_) && reg_atmo && reg_atmo->has_model()) {
+        const auto &grid = forecast ? *forecast : reg_atmo->map_grid();
+        const auto &local = reg_atmo->local_map_grid();
+        if (!grid.pixels.empty()) {
+            geo = grid.geo;
+            if (!forecast) local_geo = local.geo;
+            if (forecast != displayed_forecast_ || (!forecast && map_generation_ != reg_atmo->model_generation())) {
+                map_weather_.upload(grid);
+                if (!forecast) local_map_weather_.upload(local);
+                displayed_forecast_ = forecast;
+                map_generation_ = reg_atmo->model_generation();
+            }
+        }
+    }
+    glBindTextureUnit(2, map_weather_.id);
+    glBindTextureUnit(3, local_map_weather_.id);
+    glUniform4f(wx_geo_uniform_, geo.x, geo.y, geo.z, geo.w);
+    glUniform4f(wx_local_geo_uniform_, local_geo.x, local_geo.y, local_geo.z, local_geo.w);
+    glUniform1i(wx_wind_uniform_, wind_overlay_ && geo.z > 0.0f);
+    glUniform1i(wx_cloud_rain_uniform_, cloud_rain_overlay_ && geo.z > 0.0f);
+    const float flow_time = static_cast<float>(std::fmod(PlatformWindow::now_sec(), 3600.0));
     if (wx_time_uniform_ >= 0) glUniform1f(wx_time_uniform_, flow_time);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, bounds_);
     glBindVertexArray(vao_);
@@ -708,7 +601,7 @@ void GameFrontend::draw_first_flight_tutorial(AircraftAndHud &ui) {
         {"Choose Walk to aircraft | Walkaround from the World screen.",
          "W/A/S/D move, E inspects a nearby part, and Enter boards.",
          "Remove chocks, tie-downs and the pitot cover before taxiing.", ""},
-        {"K runs the quick-start helper. X releases the brakes; W adds power.",
+        {"K runs the quick-start helper. X releases parking brake, Shift+X sets it, B holds wheel brakes; W adds power.",
          "Q/E steer while taxiing. A/D roll; Up/Down control pitch.",
          "Taxi onto a clear runway and rotate at about 55 kt.", ""},
         {"Land at a suitable airfield, taxi fully clear, shut down with K,",
@@ -790,6 +683,7 @@ void GameFrontend::draw_first_flight_tutorial(AircraftAndHud &ui) {
 
 bool GameFrontend::capture_world(AircraftAndHud &aircraft, SkyAndClouds &sky, const PlatformWindow &win,
                                  int &time_of_day, RegionalAtmosphere *weather, const std::string &path) {
+    cloud_rain_overlay_ = true;
     draw_menu(aircraft, sky, win, false, time_of_day, weather);
     return PlatformWindow::save_framebuffer_png(path, GAME_OUTPUT_W, GAME_OUTPUT_H);
 }
@@ -802,7 +696,7 @@ void GameFrontend::set_demo_view(int page_idx, double lat, double lon, float zoo
     globe_lon_ = lon;
     globe_zoom_ = std::clamp(zoom, 0.7f, 64.0f);
     wind_overlay_ = show_weather;
-    cloud_rain_overlay_ = false;
+    cloud_rain_overlay_ = show_weather;
     if (!selected_ap.empty()) selected_id_ = selected_ap;
 }
 
@@ -881,10 +775,14 @@ void GameFrontend::draw_world(AircraftAndHud &ui, const PlatformWindow &win,
     }
 
     GlobeProjection projection(globe_lat_, globe_lon_, globe_zoom_);
-    draw_globe(reg_atmo, sim_time_sec);
+    const auto outlook = show_outlook_ && reg_atmo ? reg_atmo->outlook() : WeatherOutlook{};
+    if (forecast_lead_ >= static_cast<int>(outlook.predictions.size())) forecast_lead_ = -1;
+    const auto forecast = forecast_lead_ >= 0 ? outlook.predictions[forecast_lead_].map : nullptr;
+    const bool has_weather = reg_atmo && reg_atmo->has_model();
+    draw_globe(reg_atmo, forecast, sim_time_sec);
     ui.hud_border(map_area.x, map_area.y, map_area.w, map_area.h, 1, .29f, .42f, .50f, .8f);
 
-    if (wind_overlay_ && (reg_atmo != nullptr || region_wx_ != 0)) {
+    if (wind_overlay_ && has_weather) {
         ui.hud_rect(762, 238, 280, 34, .025f, .052f, .072f, .90f);
         ui.hud_border(762, 238, 280, 34, 1, .19f, .36f, .42f, .82f);
         label(ui, 774, 248, 13, "WIND", true);
@@ -899,15 +797,34 @@ void GameFrontend::draw_world(AircraftAndHud &ui, const PlatformWindow &win,
         }
     }
     if (button(ui, {1052, 238, 198, 34}, wind_overlay_ ? "Wind: ON" : "Wind: OFF",
-               reg_atmo != nullptr || region_wx_ != 0, wind_overlay_))
+               has_weather, wind_overlay_))
         wind_overlay_ = !wind_overlay_;
     if (button(ui, {553, 238, 199, 34}, cloud_rain_overlay_ ? "Cloud & rain: ON" : "Cloud & rain: OFF",
-               reg_atmo && reg_atmo->has_model(), cloud_rain_overlay_))
+               has_weather, cloud_rain_overlay_))
         cloud_rain_overlay_ = !cloud_rain_overlay_;
-    if (wind_overlay_ && region_wx_)
-        label(ui, 770, 279, 12, "Baked wind preview beyond model coverage", true);
-    if (cloud_rain_overlay_)
-        label(ui, 553, 279, 12, "Cloud veil / Precipitation tint", true);
+    if (has_weather && (cloud_rain_overlay_ || wind_overlay_)) {
+        const auto source = forecast ? outlook.source : reg_atmo->model_source();
+        const char *inputs = source == WeatherSource::Live ? "Open-Meteo" :
+            source == WeatherSource::Manual ? "Manual" : source == WeatherSource::Baked ? "Baked" : "Dynamic climate";
+        const int season = forecast ? outlook.season : reg_atmo->weather().season;
+        if (forecast) std::snprintf(line, sizeof(line), "OUTLOOK +%.0f min",
+            (outlook.predictions[forecast_lead_].sim_time_sec - outlook.issue_sim_time) / 60.0);
+        else std::snprintf(line, sizeof(line), "NOW");
+        const std::string legend = std::string(line) + "  |  " + WeatherLibrary::season_name(season) + "  |  " + inputs;
+        ui.hud_rect(67, 238, 475, 34, .025f, .052f, .072f, .90f);
+        label(ui, 80, 247, 16, legend.c_str());
+        if (cloud_rain_overlay_) {
+            ui.hud_rect(553, 276, 486, 24, .025f, .052f, .072f, .90f);
+            label(ui, 562, 281, 13, "White: cloud cover    Surface precip (mm/h)", true);
+            const Vec3 colors[] = {{.17f,.71f,.56f}, {.98f,.76f,.20f}, {.94f,.24f,.28f}};
+            const char *rates[] = {"0.2", "3", "12+"};
+            for (int i = 0; i < 3; ++i) {
+                const int x = 877 + 49 * i;
+                ui.hud_rect(x, 283, 10, 9, colors[i].x, colors[i].y, colors[i].z, 1);
+                label(ui, x + 13, 281, 12, rates[i], true);
+            }
+        }
+    }
 
     if (parked) {
         Vec3 from = globe_xyz(parked->lat, parked->lon);
@@ -1146,12 +1063,12 @@ void GameFrontend::draw_world(AircraftAndHud &ui, const PlatformWindow &win,
     const auto source = reg_atmo ? reg_atmo->model_source() : WeatherSource::Default;
     const char *input_label = source == WeatherSource::Live ? "Open-Meteo input"
         : source == WeatherSource::Baked ? "Baked climate" : source == WeatherSource::Manual
-        ? "Manual weather" : "Default weather";
+        ? "Manual weather" : source == WeatherSource::Dynamic ? "Dynamic climate"
+        : "Default weather";
     if (button(ui, {1598,770,130,30}, show_outlook_ ? "History" : "Outlook", reg_atmo != nullptr)) {
         show_outlook_ = !show_outlook_;
         if (show_outlook_ && reg_atmo->outlook().status == WeatherOutlook::Status::Idle) reg_atmo->request_outlook();
     }
-    const auto outlook = show_outlook_ && reg_atmo ? reg_atmo->outlook() : WeatherOutlook{};
     if (show_outlook_) {
         label(ui, 1318, 778, 18, "REGIONAL MODEL OUTLOOK");
         if (outlook.status == WeatherOutlook::Status::Running) {
@@ -1160,7 +1077,7 @@ void GameFrontend::draw_world(AircraftAndHud &ui, const PlatformWindow &win,
             reg_atmo->request_outlook();
         }
         if (outlook.status != WeatherOutlook::Status::Idle) {
-            std::snprintf(line, sizeof(line), "Fixed inputs | issued at T+%.2fm", outlook.issue_sim_time / 60.0);
+            std::snprintf(line, sizeof(line), "Fixed inputs | issued at T+%.2fm | Select a lead to map", outlook.issue_sim_time / 60.0);
             label(ui, 1318, 803, 12, line, true);
         }
         if (outlook.predictions.empty())
@@ -1175,13 +1092,21 @@ void GameFrontend::draw_world(AircraftAndHud &ui, const PlatformWindow &win,
             label(ui, 1318, 842, 15, "History appears as the weather model advances.", true);
     }
 
+    if (show_outlook_ && !outlook.predictions.empty() &&
+        button(ui, {1702, 821, 128, 32}, "Map now", true, forecast_lead_ < 0))
+        forecast_lead_ = -1;
     for (int card = 0; card < 4; ++card) {
         const size_t idx = static_cast<size_t>(model_history_page_ * 4 + card);
         if (show_outlook_ ? size_t(card) >= outlook.predictions.size() : idx >= history_count) break;
         const auto &entry = show_outlook_ ? outlook.predictions[card] : (*history)[history_count - 1 - idx];
         const float x = 1318.0f + card * 128.0f;
         ui.hud_rect(x, 818, 120, 74, .065f, .105f, .133f, 1.0f);
-        ui.hud_border(x, 818, 120, 74, 1, .20f, .31f, .38f, .78f);
+        if (show_outlook_) {
+            if (button(ui, {int(x), 818, 120, 74}, "", true, forecast_lead_ == card)) {
+                forecast_lead_ = card;
+                cloud_rain_overlay_ = true;
+            }
+        } else ui.hud_border(x, 818, 120, 74, 1, .20f, .31f, .38f, .78f);
         if (show_outlook_) {
             std::snprintf(line, sizeof(line), "+%.0fm | T+%.2fm",
                           (entry.sim_time_sec - outlook.issue_sim_time) / 60.0, entry.sim_time_sec / 60.0);
@@ -1366,10 +1291,10 @@ void GameFrontend::draw_settings(AircraftAndHud &ui, int &time_of_day, RegionalA
     bool changed = false;
 
     // One-click hardware profile bar (adapts all tuning sliders for laptops/iGPUs vs dedicated GPUs)
-    if (button(ui, {91,  274, 248, 34}, "Laptop / Battery",   true, s.quality_preset == 0)) { apply_graphics_profile(s, 0); changed = true; }
+    if (button(ui, {91,  274, 248, 34}, "iGPU Power Saving",  true, s.quality_preset == 0)) { apply_graphics_profile(s, 0); changed = true; }
     if (button(ui, {356, 274, 248, 34}, "Balanced 60 FPS",    true, s.quality_preset == 1)) { apply_graphics_profile(s, 1); changed = true; }
-    if (button(ui, {621, 274, 248, 34}, "High Quality",       true, s.quality_preset == 2)) { apply_graphics_profile(s, 2); changed = true; }
-    if (button(ui, {886, 274, 251, 34}, "Max Dedicated GPU",  true, s.quality_preset == 3)) { apply_graphics_profile(s, 3); changed = true; }
+    if (button(ui, {621, 274, 248, 34}, "High",               true, s.quality_preset == 2)) { apply_graphics_profile(s, 2); changed = true; }
+    if (button(ui, {886, 274, 248, 34}, "Ultra",              true, s.quality_preset == 3)) { apply_graphics_profile(s, 3); changed = true; }
 
     auto setting = [&](int row, const char *name, const char *value) {
         const int y = 320 + row * 36;
@@ -1380,7 +1305,7 @@ void GameFrontend::draw_settings(AircraftAndHud &ui, int &time_of_day, RegionalA
         if (button(ui, {1095,y,42,29}, ">")) { changed = true; return 1; }
         return 0;
     };
-    static const char *presets[] = {"Laptop / Battery (F1)", "Balanced 60 FPS (F2)", "High Quality (F3)", "Max Dedicated GPU (F4)"};
+    static const char *presets[] = {"iGPU Power Saving (F1)", "Balanced 60 FPS (F2)", "High (F3)", "Ultra (F4)"};
     static const char *weather[] = {
         "Follow preset", "Very Low", "Low", "Medium",
         "Medium-High", "High", "Very High", "Ultra (Max Clouds)"
@@ -1479,13 +1404,27 @@ void GameFrontend::draw_settings(AircraftAndHud &ui, int &time_of_day, RegionalA
     }
     time_of_day = time_index == 0 ? -1 : (time_index == 11 ? 10 : time_index - 1);
     ui.graphics_settings_.time_of_day = time_of_day;
-    const char *time_label = time_of_day < 0 ? "Advancing 5-hour day / night cycle"
-        : (time_of_day == 10 ? "Fixed night" : kTodLabels[time_of_day]);
+    const char *time_label = time_of_day < 0 ? "Current UTC, advancing"
+        : (time_of_day == 10 ? "Start at night" : kTodLabels[time_of_day]);
     label(ui, 1284, 570, 17, time_label);
-    label(ui, 1218, 624, 16, "Cycle mode runs dawn through a short night every 5 hours.", true);
+    label(ui, 1218, 624, 16, "Presets jump to a time; the 5-hour day/night cycle keeps advancing.", true);
+    static constexpr const char *kSeasons[5] = {
+        "AUTO (UTC month)", "Winter", "Spring", "Summer", "Autumn"
+    };
+    int season_idx = s.weather_season < 0 ? 0 : s.weather_season + 1;
+    int season_delta = 0;
+    if (button(ui, {1218, 658, 44, 34}, "<")) season_delta = -1;
+    if (button(ui, {1786, 658, 44, 34}, ">")) season_delta = +1;
+    if (season_delta != 0) {
+        season_idx = (season_idx + season_delta + 5) % 5;
+        s.weather_season = season_idx == 0 ? -1 : season_idx - 1;
+        if (reg_atmo) reg_atmo->set_season(s.weather_season);
+        changed = true;
+    }
+    label(ui, 1274, 666, 16, kSeasons[season_idx]);
     if (reg_atmo) {
-        ui.hud_rect(1218, 668, 612, 1, .21f, .32f, .39f, .85f);
-        label(ui, 1218, 690, 24, "Weather scenario");
+        ui.hud_rect(1218, 700, 612, 1, .21f, .32f, .39f, .85f);
+        label(ui, 1218, 716, 22, "Weather scenario");
         static constexpr const char *kWxModes[7] = {
             "Live / Auto Dynamic VFR",
             "Pyrenean Thermals (Fair VFR)",
@@ -1498,8 +1437,8 @@ void GameFrontend::draw_settings(AircraftAndHud &ui, int &time_of_day, RegionalA
         int mode_idx = reg_atmo->manual_weather_override() ? (1 + static_cast<int>(reg_atmo->regime())) : 0;
         mode_idx = std::clamp(mode_idx, 0, 6);
         int delta = 0;
-        if (button(ui, {1218, 738, 48, 44}, "<")) delta = -1;
-        if (button(ui, {1782, 738, 48, 44}, ">")) delta = +1;
+        if (button(ui, {1218, 754, 48, 40}, "<")) delta = -1;
+        if (button(ui, {1782, 754, 48, 40}, ">")) delta = +1;
         if (delta != 0) {
             mode_idx = (mode_idx + delta + 7) % 7;
             if (mode_idx == 0) {
@@ -1510,26 +1449,27 @@ void GameFrontend::draw_settings(AircraftAndHud &ui, int &time_of_day, RegionalA
                 reg_atmo->set_regime(static_cast<WindRegime>(mode_idx - 1));
             }
         }
-        label(ui, 1284, 750, 17, kWxModes[mode_idx]);
-        label(ui, 1218, 792, 20, "Weather grid resolution");
-        static constexpr const char *kGridModes[3] = {
-            "Regional only",
-            "Local 192 x 192 | 42 m cells",
-            "Local 384 x 384 | 21 m cells"
+        label(ui, 1284, 764, 17, kWxModes[mode_idx]);
+        label(ui, 1218, 804, 18, "Weather simulation level");
+        static constexpr const char *kGridModes[5] = {
+            "Regional only (baseline)",
+            "Standard | local 192² (42 m)",
+            "Fine | local 384² (21 m)",
+            "Dense | 512 x 384 regional + local",
+            "Very dense | 576 x 432 regional + local"
         };
         int grid_delta = 0;
-        if (button(ui, {1218, 824, 48, 44}, "<")) grid_delta = -1;
-        if (button(ui, {1782, 824, 48, 44}, ">")) grid_delta = +1;
+        if (button(ui, {1218, 838, 48, 40}, "<")) grid_delta = -1;
+        if (button(ui, {1782, 838, 48, 40}, ">")) grid_delta = +1;
         if (grid_delta != 0) {
-            s.weather_grid_detail = (s.weather_grid_detail + grid_delta + 3) % 3;
+            s.weather_grid_detail = (s.weather_grid_detail + grid_delta + 5) % 5;
             changed = true;
         }
         if (s.weather_grid_detail != old_grid)
             reg_atmo->set_grid_detail(s.weather_grid_detail, ui.state().lat_deg, ui.state().lon_deg);
-        label(ui, 1284, 837, 18, kGridModes[s.weather_grid_detail]);
-        label(ui, 1218, 884, 14, "8 km aircraft-following valley tile; regional coverage stays active.", true);
-        label(ui, 1218, 905, 14, "Added solver work: about 33% / 133% of regional mode.", true);
-        label(ui, 1218, 927, 14, "Press M to cycle weather; F1-F4 change graphics.", true);
+        label(ui, 1284, 849, 16, kGridModes[s.weather_grid_detail]);
+        label(ui, 1218, 884, 16, "Climate: DYNAMIC (analytic forcing, solved live)");
+        label(ui, 1218, 928, 14, "Live Open-Meteo still refines the dynamic boundary values when available.", true);
     }
 
     panel(ui, {64, 956, 1792, 88});
@@ -1641,29 +1581,29 @@ void GameFrontend::draw_controls(AircraftAndHud &ui) {
     label(ui, 968, 245, 28, "Flying & Camera");
     label(ui, 968, 294, 19, "Right-drag mouse     Look around (any camera view)");
     label(ui, 968, 334, 19, "C / R                          Cycle view (Cockpit/Chase/Free) / center");
-    label(ui, 968, 374, 19, "W / S                         Increase / reduce throttle");
+    label(ui, 968, 374, 19, "W / S                         Increase / reduce throttle (S at idle also brakes)");
     label(ui, 968, 414, 19, "A / D                         Roll left / right");
     label(ui, 968, 454, 19, "Up / Down               Pitch down / up");
     label(ui, 968, 494, 19, "Q / E                         Rudder left / right (nosewheel steering)");
-    label(ui, 968, 534, 19, "X                                Release parking brake / wheel brakes");
-    label(ui, 968, 574, 19, "F / V                          Flaps down / up");
-    label(ui, 968, 614, 19, "Y                                Toggle mouse yoke (holds position; R centers)");
-    label(ui, 968, 654, 19, "T                                Toggle in-flight controls tutorial");
-    label(ui, 968, 694, 19, "PgUp / PgDn           Seat height (or Free Cam up/down, Chase zoom)");
-    label(ui, 968, 734, 19, "Home / End             Seat fore/aft (or Free Cam forward/back)");
-    label(ui, 968, 774, 19, "Left / Right             Seat left/right (or Free Cam / Chase orbit)");
-    label(ui, 968, 814, 19, "Backspace / Esc     Reset seat/cam   |   Pause & Menu");
-    label(ui, 968, 850, 19, "Mouse wheel            Zoom cockpit view (R resets; Settings sets base FOV)");
-    label(ui, 968, 886, 19, "Z                                Autotrim: hold current direction (Y off)");
-    label(ui, 968, 920, 18, "Autotrim on: Up/Down trim pitch, A/D trim bank - hands off stays on course.", true);
-    label(ui, 968, 952, 18, "Tip: Lean mixture (5) above 1,500 m MSL for full Pyrenean climb.", true);
+    label(ui, 968, 534, 19, "X / Shift+X               Parking brake OFF / SET");
+    label(ui, 968, 574, 19, "B (hold)                      Service wheel brakes (toe axes: differential)");
+    label(ui, 968, 614, 19, "F / V                          Flaps down / up");
+    label(ui, 968, 654, 19, "Y                                Toggle mouse yoke (holds position; R centers)");
+    label(ui, 968, 694, 19, "T                                Toggle in-flight controls tutorial");
+    label(ui, 968, 734, 19, "PgUp / PgDn           Seat height (or Free Cam up/down, Chase zoom)");
+    label(ui, 968, 774, 19, "Home / End             Seat fore/aft (or Free Cam forward/back)");
+    label(ui, 968, 814, 19, "Left / Right             Seat left/right (or Free Cam / Chase orbit)");
+    label(ui, 968, 854, 19, "Backspace / Esc     Reset seat/cam   |   Pause & Menu");
+    label(ui, 968, 890, 19, "Mouse wheel / A1-A2 Zoom cockpit view (R resets; Settings sets base FOV)");
+    label(ui, 968, 924, 19, "Z                                Autotrim: hold current direction (Y off)");
+    label(ui, 968, 956, 18, "Autotrim on: Up/Down trim pitch, A/D trim bank - hands off stays on course.", true);
 
     panel(ui, {64, 988, 1792, 56});
     const auto &yk = ui.yoke_state();
     char yk_msg[224];
     if (yk.connected) {
         std::snprintf(yk_msg, sizeof(yk_msg),
-                      "USB Yoke Active: %.56s  |  Trigger: Brakes   Thumb: Park   Rockers: Trim/Flaps   Hat: Look",
+                      "USB Yoke Active: %.56s  |  Trigger: Brakes   Thumb: Parking   Rockers: Trim/Flaps   A1/A2: Zoom   Hat: Look",
                       yk.device_summary.c_str());
         label(ui, 90, 1007, 16, yk_msg);
         if (button(ui, {1628, 998, 202, 36}, "Center Yoke")) ui.calibrate_yoke();
@@ -2056,8 +1996,8 @@ void GameFrontend::draw_navigation(AircraftAndHud &ui, const PlatformWindow &win
     label(ui, 48, 44, 17, "Click 3D cockpit switches  |  K: Quick Start/Stop  |  T: Controls  |  C: View  |  Esc: Menu", true);
     label(ui, 48, 76, 17, on_gnd
         ? (show_yoke
-            ? "TAXI ASSIST ON | Trackpad/A-D: steer  W/S: gas/brake  Click/R: straight  Y: yoke"
-            : "TAXI ASSIST ON | A/D: steer  W/S: gas/brake  Y: trackpad yoke  R: straight")
+            ? "TAXI ASSIST ON | Trackpad/A-D: steer  W/S: gas  B: wheel brakes  Click/R: straight  Y: yoke"
+            : "TAXI ASSIST ON | A/D: steer  W: gas  B: wheel brakes  Y: trackpad yoke  R: straight")
         : (show_yoke
             ? "FLIGHT ASSIST ON | Cursor-yoke: drag around anchor  Click/R: level  Y: toggle"
             : "FLIGHT ASSIST ON | A/D: bank  Up/Dn: VSI pitch  Y: cursor yoke  R: level"), true);
@@ -2152,7 +2092,7 @@ void GameFrontend::draw_navigation(AircraftAndHud &ui, const PlatformWindow &win
         const bool on_ground = ui.jsb_state().on_ground;
         label(ui, 1368, 84, 16, !sys.is_engine_running()
             ? "1. STARTUP: Click 3D cockpit switches/knobs, or press K Quick Start"
-            : (on_ground ? "1. TAXI & TAKEOFF: X releases brake, W adds power, Q/E steer"
+            : (on_ground ? "1. TAXI & TAKEOFF: X releases parking brake (Shift+X sets), B brakes, W adds power, Q/E steer"
                          : "1. CRUISE: W/S throttle, 5/6 mixture, F/V flaps"), false);
         label(ui, 1368, 112, 16, on_ground
             ? "   Taxi onto the clear runway, rotate at 55 kt. Park off runway."
@@ -2175,7 +2115,7 @@ void GameFrontend::draw_navigation(AircraftAndHud &ui, const PlatformWindow &win
     if (ui.state().parking_brake && !ui.is_chocked_or_tied()) {
         panel(ui, {1240, 946, 652, 91});
         label(ui, 1261, 974, 19, sys.is_engine_running()
-            ? "Parking brake set. X releases it, W adds power."
+            ? "Parking brake SET. X releases it, Shift+X sets it, B holds wheel brakes, W adds power."
             : "Engine stopped (cold & dark). Click 3D cockpit switches or press K.");
     }
     if (session_.profile().route_.empty()) {

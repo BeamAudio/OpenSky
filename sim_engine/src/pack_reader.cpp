@@ -155,6 +155,9 @@ inline double online_tile_priority_score(uint64_t okey, double dist_m) {
     const int z = static_cast<int>((okey >> 48) & 0xFFu);
     // Finish nearby detail while retaining priority for midrange carrier imagery.
     if (z >= 19 && dist_m <= 500.0) return std::max(30.0, dist_m * 0.20);
+    // Coarse far tiles are few but keep the horizon from falling back to autogen;
+    // rank them ahead of distant fine tiles without starving close-up detail.
+    if (z <= 14 && dist_m >= 24000.0) return 2500.0 + std::min(dist_m, 90000.0) * 0.005;
     const double mult = (z <= 15 && dist_m < 24000.0) ? 0.20 : (1.0 + std::max(0, z - 16) * 0.12);
     return std::max(120.0, dist_m) * mult;
 }
@@ -289,7 +292,7 @@ void PackReader::online_dl_worker() const {
                     bits_double(online_ahead_lon_bits_.load(std::memory_order_relaxed)),
                     online_ahead_valid_.load(std::memory_order_relaxed));
                 std::erase_if(online_dl_queue_, [&](uint64_t key) {
-                    if (focus.distance_m(key) <= 55000.0) return false;
+                    if (focus.distance_m(key) <= 90000.0) return false;
                     online_dl_seen_.erase(key);
                     return true;
                 });

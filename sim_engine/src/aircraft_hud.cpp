@@ -33,6 +33,7 @@ bool AircraftAndHud::init(const PackReader *pack, const std::string &asset_root,
                           const std::string &shader_root) {
     pack_ = pack;
     aircraft_ = aircraft;
+    saitek_panels_.rescan();
     ac_prog_  = compile_program_files(shader_root + "/aircraft.vert", shader_root + "/aircraft.frag");
     hud_prog_ = compile_program_files(shader_root + "/hud.vert", shader_root + "/hud.frag");
     precip_prog_ = compile_program_files(shader_root + "/precip.vert", shader_root + "/precip.frag");
@@ -59,23 +60,31 @@ bool AircraftAndHud::init(const PackReader *pack, const std::string &asset_root,
     u_ac_plane_wx_ = glGetUniformLocation(ac_prog_, "u_plane_wx");
     u_ac_glass_wiper_ = glGetUniformLocation(ac_prog_, "u_glass_wiper");
     u_ac_win_sim_ = glGetUniformLocation(ac_prog_, "u_windshield_sim");
+    u_ac_win_sim_s_ = glGetUniformLocation(ac_prog_, "u_windshield_sim_side");
+    u_ac_win_sim_r_ = glGetUniformLocation(ac_prog_, "u_windshield_sim_rear");
     win_sim_prog_ = compile_program_files(shader_root + "/fullscreen.vert", shader_root + "/windshield_rain_sim.frag");
     if (win_sim_prog_) {
         u_ws_flow_ = glGetUniformLocation(win_sim_prog_, "u_flow_params");
         u_ws_wiper_ = glGetUniformLocation(win_sim_prog_, "u_wiper_params");
         u_ws_env_ = glGetUniformLocation(win_sim_prog_, "u_env_params");
+        u_ws_pane_ = glGetUniformLocation(win_sim_prog_, "u_sim_pane");
         glCreateVertexArrays(1, &win_sim_vao_);
-        glCreateTextures(GL_TEXTURE_2D, 2, windshield_sim_tex_);
-        glCreateFramebuffers(2, windshield_sim_fbo_);
         static const float kZero4[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        for (int i = 0; i < 2; ++i) {
-            glTextureStorage2D(windshield_sim_tex_[i], 1, GL_RGBA16F, 256, 160);
-            glTextureParameteri(windshield_sim_tex_[i], GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTextureParameteri(windshield_sim_tex_[i], GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTextureParameteri(windshield_sim_tex_[i], GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTextureParameteri(windshield_sim_tex_[i], GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glClearTexImage(windshield_sim_tex_[i], 0, GL_RGBA, GL_FLOAT, kZero4);
-            glNamedFramebufferTexture(windshield_sim_fbo_[i], GL_COLOR_ATTACHMENT0, windshield_sim_tex_[i], 0);
+        for (int pane = 0; pane < 3; ++pane) {
+            const int tw = pane == 0 ? 256 : 128;
+            const int th = pane == 0 ? 160 : 80;
+            glCreateTextures(GL_TEXTURE_2D, 2, windshield_sim_tex_[pane]);
+            glCreateFramebuffers(2, windshield_sim_fbo_[pane]);
+            for (int i = 0; i < 2; ++i) {
+                glTextureStorage2D(windshield_sim_tex_[pane][i], 1, GL_RGBA16F, tw, th);
+                glTextureParameteri(windshield_sim_tex_[pane][i], GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTextureParameteri(windshield_sim_tex_[pane][i], GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTextureParameteri(windshield_sim_tex_[pane][i], GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTextureParameteri(windshield_sim_tex_[pane][i], GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glClearTexImage(windshield_sim_tex_[pane][i], 0, GL_RGBA, GL_FLOAT, kZero4);
+                glNamedFramebufferTexture(windshield_sim_fbo_[pane][i], GL_COLOR_ATTACHMENT0,
+                                          windshield_sim_tex_[pane][i], 0);
+            }
         }
     }
     u_ac_dmg_zones_ = glGetUniformLocation(ac_prog_, "u_dmg_zones");
@@ -267,6 +276,7 @@ bool AircraftAndHud::init_physics(const PackReader *pack, const std::string &air
 void AircraftAndHud::shutdown() {
     opentrack_.stop_listening();
     yoke_.shutdown();
+    saitek_panels_.shutdown();
     auto del_g = [](GlbMeshData &m) {
         if (m.vao) { glDeleteVertexArrays(1, &m.vao); m.vao = 0; }
         if (m.vbo) { glDeleteBuffers(1, &m.vbo); m.vbo = 0; }
@@ -299,11 +309,19 @@ void AircraftAndHud::shutdown() {
     if (wiper_vbo_) { glDeleteBuffers(1, &wiper_vbo_); wiper_vbo_ = 0; }
     if (wiper_ebo_) { glDeleteBuffers(1, &wiper_ebo_); wiper_ebo_ = 0; }
     wiper_idx_count_ = 0;
-    if (windshield_sim_fbo_[0]) { glDeleteFramebuffers(2, windshield_sim_fbo_); windshield_sim_fbo_[0] = windshield_sim_fbo_[1] = 0; }
-    if (windshield_sim_tex_[0]) { glDeleteTextures(2, windshield_sim_tex_); windshield_sim_tex_[0] = windshield_sim_tex_[1] = 0; }
+    for (int pane = 0; pane < 3; ++pane) {
+        if (windshield_sim_fbo_[pane][0]) {
+            glDeleteFramebuffers(2, windshield_sim_fbo_[pane]);
+            windshield_sim_fbo_[pane][0] = windshield_sim_fbo_[pane][1] = 0;
+        }
+        if (windshield_sim_tex_[pane][0]) {
+            glDeleteTextures(2, windshield_sim_tex_[pane]);
+            windshield_sim_tex_[pane][0] = windshield_sim_tex_[pane][1] = 0;
+        }
+        win_sim_valid_[pane] = false;
+    }
     if (win_sim_vao_) { glDeleteVertexArrays(1, &win_sim_vao_); win_sim_vao_ = 0; }
     if (win_sim_prog_) { glDeleteProgram(win_sim_prog_); win_sim_prog_ = 0; }
-    win_sim_valid_ = false;
 }
 
 void AircraftAndHud::reset_flight(double lat, double lon, double alt_m, double hdg_deg, double ias_kt, bool on_ground) {
@@ -320,6 +338,7 @@ void AircraftAndHud::reset_flight(double lat, double lon, double alt_m, double h
     ap_cmd_ail_ = ap_cmd_elv_ = ap_cmd_rud_ = 0.0;
     ap_cmd_bank_deg_ = 0.0;
     ap_cmd_vsi_fpm_ = 0.0;
+    ap_cmd_pitch_deg_ = 2.2;
     throttle_hw_active_ = mixture_hw_active_ = false;
     throttle_hw_last_ = mixture_hw_last_ = -1.0;
     st_.ap_master = false;
@@ -336,12 +355,13 @@ void AircraftAndHud::reset_flight(double lat, double lon, double alt_m, double h
     wiper_prev_pos_ = 0.0f;
     wiper_park_age_s_ = 12.0f;
     wiper_freq_ = 0.0f;
-    win_sim_dry_s_ = 10.0f;
-    if (win_sim_valid_ && windshield_sim_tex_[0]) {
+    for (int pane = 0; pane < 3; ++pane) {
+        win_sim_dry_s_[pane] = 10.0f;
+        if (!win_sim_valid_[pane] || !windshield_sim_tex_[pane][0]) continue;
         static const float kZero4[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        glClearTexImage(windshield_sim_tex_[0], 0, GL_RGBA, GL_FLOAT, kZero4);
-        glClearTexImage(windshield_sim_tex_[1], 0, GL_RGBA, GL_FLOAT, kZero4);
-        win_sim_valid_ = false;
+        glClearTexImage(windshield_sim_tex_[pane][0], 0, GL_RGBA, GL_FLOAT, kZero4);
+        glClearTexImage(windshield_sim_tex_[pane][1], 0, GL_RGBA, GL_FLOAT, kZero4);
+        win_sim_valid_[pane] = false;
     }
     prev_ground_coll_ = on_ground;
     prev_vsi_coll_ = 0.0;
@@ -430,6 +450,7 @@ void AircraftAndHud::reset_flight(double lat, double lon, double alt_m, double h
     st_.autotrim_bank_deg = std::clamp(fs.roll_deg, -25.0, 25.0);
     st_.autotrim_pitch_deg = std::clamp(fs.pitch_deg, -6.0, 14.0);
     ap_cmd_vsi_fpm_ = fs.vsi_mps * 196.85;
+    ap_cmd_pitch_deg_ = std::clamp(fs.pitch_deg, -11.0, 12.5);
 }
 
 void AircraftAndHud::teleport_to_airport(const AirportInfo &ap, double approach_dist_m, double agl_m) {
@@ -558,6 +579,7 @@ void AircraftAndHud::apply_autopilot(
         ap_cmd_bank_deg_ = std::clamp(fs_cur.roll_deg, -22.0, 22.0);
         ap_cmd_ail_ = ap_cmd_elv_ = ap_cmd_rud_ = 0.0;
         ap_cmd_vsi_fpm_ = fs_cur.vsi_mps * 196.85;
+        ap_cmd_pitch_deg_ = std::clamp(fs_cur.pitch_deg, -11.0, 12.5);
     };
     if (!st_.ap_master) {
         release_ap_commands();
@@ -591,15 +613,15 @@ void AircraftAndHud::apply_autopilot(
         tgt_bank = std::clamp(err * 1.15, -22.0, 22.0);
     }
 
-    ap_cmd_bank_deg_ += std::clamp(tgt_bank - ap_cmd_bank_deg_, -14.0 * dt, 14.0 * dt);
+    ap_cmd_bank_deg_ += std::clamp(tgt_bank - ap_cmd_bank_deg_, -7.0 * dt, 7.0 * dt);
     const double q_scale = std::clamp(92.0 / std::max(50.0, fs_cur.ias_kt), 0.65, 1.45);
     const double bank_err = ap_cmd_bank_deg_ - fs_cur.roll_deg;
     const double p_cmd = std::clamp(bank_err * 0.045, -0.35, 0.35);
     const double raw_ail = std::clamp(((p_cmd - fs_cur.p_rps) * 0.72 + bank_err * 0.024) * q_scale, -0.60, 0.60);
     const double raw_rud = std::clamp(raw_ail * 0.38 - fs_cur.beta_deg * 0.055 - fs_cur.r_rps * 0.38, -0.55, 0.55);
     // Rate-limit the solved commands: a new heading/altitude bug eases the surfaces in.
-    ap_ail_out = approach_bounded(ap_cmd_ail_, raw_ail, 1.8 * dt);
-    ap_rud_out = approach_bounded(ap_cmd_rud_, raw_rud, 1.6 * dt);
+    ap_ail_out = approach_bounded(ap_cmd_ail_, raw_ail, 1.0 * dt);
+    ap_rud_out = approach_bounded(ap_cmd_rud_, raw_rud, 0.9 * dt);
     ap_cmd_ail_ = ap_ail_out;
     ap_cmd_rud_ = ap_rud_out;
 
@@ -633,25 +655,31 @@ void AircraftAndHud::apply_autopilot(
         tgt_vsi_fpm = std::lerp(-220.0, tgt_vsi_fpm, fade);
     }
     // Smooth the vertical speed request before it becomes a pitch target.
-    tgt_vsi_fpm = approach_bounded(ap_cmd_vsi_fpm_, tgt_vsi_fpm, 320.0 * dt);
+    tgt_vsi_fpm = approach_bounded(ap_cmd_vsi_fpm_, tgt_vsi_fpm, 180.0 * dt);
     ap_cmd_vsi_fpm_ = tgt_vsi_fpm;
 
     const double tgt_vsi_mps = tgt_vsi_fpm / 196.85;
     const double vsi_err_mps = tgt_vsi_mps - fs_cur.vsi_mps;
     const double turn_comp = std::min(2.4, std::abs(fs_cur.roll_deg) * 0.065);
-    const double tgt_pitch_deg = std::clamp(2.2 + turn_comp + tgt_vsi_mps * 2.1 + vsi_err_mps * 1.45, -13.0, 14.5);
+    const double raw_pitch = std::clamp(2.2 + turn_comp + tgt_vsi_mps * 1.8 + vsi_err_mps * 1.0, -11.0, 12.5);
+    // A second rate limiter on the pitch *target* removes the derivative kick a
+    // VS bug step otherwise delivers to the elevator in a single frame.
+    ap_cmd_pitch_deg_ = approach_bounded(ap_cmd_pitch_deg_, raw_pitch, 2.5 * dt);
+    const double tgt_pitch_deg = ap_cmd_pitch_deg_;
     const double pitch_ff = std::clamp((tgt_pitch_deg - 1.5) * 0.022, -0.20, 0.28);
     const double raw_elv = std::clamp(pitch_ff + ((tgt_pitch_deg - fs_cur.pitch_deg) * 0.088 - fs_cur.q_rps * 0.92) * q_scale, -0.68, 0.68);
-    ap_elv_out = approach_bounded(ap_cmd_elv_, raw_elv, 1.5 * dt);
+    ap_elv_out = approach_bounded(ap_cmd_elv_, raw_elv, 0.9 * dt);
     ap_cmd_elv_ = ap_elv_out;
 
-    // Electric trim servo relieves sustained AP pitch deflection
-    if (ap_elv_out > 0.055) {
+    // Electric trim servo: hysteresis prevents chatter and a slower rate stops
+    // the previously unrate-limited fast path into JSBSim's elevator trim.
+    const double trim_threshold = st_.ap_trim_annunc != 0 ? 0.035 : 0.09;
+    if (ap_elv_out > trim_threshold) {
         st_.ap_trim_annunc = +1;
-        st_.trim = std::clamp(st_.trim + dt * 0.075, -0.55, 0.55);
-    } else if (ap_elv_out < -0.055) {
+        st_.trim = std::clamp(st_.trim + dt * 0.03, -0.55, 0.55);
+    } else if (ap_elv_out < -trim_threshold) {
         st_.ap_trim_annunc = -1;
-        st_.trim = std::clamp(st_.trim - dt * 0.075, -0.55, 0.55);
+        st_.trim = std::clamp(st_.trim - dt * 0.03, -0.55, 0.55);
     } else {
         st_.ap_trim_annunc = 0;
     }
@@ -703,9 +731,161 @@ void AircraftAndHud::poll_yoke() {
     yoke_.poll(ycfg);
 }
 
+void AircraftAndHud::poll_saitek_panels(double sim_time_sec) {
+    std::vector<nspain::SaitekEvent> events;
+    saitek_panels_.poll(events);
+    auto set_light = [&](int idx, bool on) { systems_.set_light_switch(idx, on); };
+    // Multi Panel tuning knob follows the currently selected AP mode.
+    auto tune_multi = [&](int delta) {
+        switch (saitek_multi_mode_) {
+            case nspain::MODE_ALT:
+                st_.ap_alt_ft = std::clamp(st_.ap_alt_ft + delta * 100.0, 1000.0, 14500.0);
+                st_.ap_alt_hold = true;
+                st_.ap_vs_hold = false;
+                break;
+            case nspain::MODE_VS:
+                st_.ap_vs_fpm = std::clamp(st_.ap_vs_fpm + delta * 100.0, -1500.0, 1200.0);
+                st_.ap_vs_hold = true;
+                st_.ap_alt_hold = false;
+                break;
+            case nspain::MODE_HDG:
+                st_.ap_hdg_deg = std::fmod(st_.ap_hdg_deg + delta + 360.0, 360.0);
+                st_.ap_hdg_hold = true;
+                st_.ap_nav_hold = false;
+                break;
+            case nspain::MODE_CRS:
+                systems_.set_nav_obs_deg(0, std::clamp(systems_.get_nav_obs_deg(0) + delta, 0, 359));
+                break;
+            case nspain::MODE_IAS:
+                saitek_target_ias_kt_ = std::clamp(saitek_target_ias_kt_ + delta * 1.0, 50.0, 160.0);
+                saitek_autothrottle_ = true;
+                break;
+            default: break;
+        }
+    };
+    auto tune = [&](int mode, int delta, bool fine) {
+        const double step = fine ? 0.05 : 1.0;
+        switch (mode) {
+            case nspain::MODE_TOP_COM1: systems_.step_com_standby(0, delta * step); break;
+            case nspain::MODE_TOP_COM2: systems_.step_com_standby(1, delta * step); break;
+            case nspain::MODE_TOP_NAV1: systems_.step_nav_standby(0, delta * step); break;
+            case nspain::MODE_TOP_NAV2: systems_.step_nav_standby(1, delta * step); break;
+            case nspain::MODE_BOTTOM_COM1: systems_.step_com_standby(0, delta * step); break;
+            case nspain::MODE_BOTTOM_COM2: systems_.step_com_standby(1, delta * step); break;
+            case nspain::MODE_BOTTOM_NAV1: systems_.step_nav_standby(0, delta * step); break;
+            case nspain::MODE_BOTTOM_NAV2: systems_.step_nav_standby(1, delta * step); break;
+            default: break;
+        }
+    };
+    for (const auto &e : events) {
+        if (e.kind == nspain::SaitekEventKind::Switch) {
+            switch (e.code) {
+                case nspain::SW_MASTER_BAT: systems_.set_master_battery(e.press); break;
+                case nspain::SW_MASTER_ALT: systems_.set_master_alternator(e.press); break;
+                case nspain::SW_AVIONICS: systems_.set_avionics_master(e.press); break;
+                case nspain::SW_FUEL_PUMP: systems_.set_fuel_pump_switch(e.press); break;
+                case nspain::SW_DE_ICE: systems_.set_carb_heat(e.press ? 1.0 : 0.0); break;
+                case nspain::SW_PITOT: systems_.set_pitot_heat_switch(e.press); break;
+                case nspain::SW_COWL: break;
+                case nspain::SW_PANEL_LIGHT: set_light(4, e.press); break;
+                case nspain::SW_BEACON: set_light(0, e.press); break;
+                case nspain::SW_NAV_LIGHT: set_light(2, e.press); break;
+                case nspain::SW_STROBE: set_light(3, e.press); break;
+                case nspain::SW_TAXI_LIGHT: set_light(1, e.press); break;
+                case nspain::SW_LANDING_LIGHT: set_light(1, e.press); break;
+                case nspain::SW_MAG_OFF: if (e.press) systems_.set_magnetos(0); break;
+                case nspain::SW_MAG_RIGHT: if (e.press) systems_.set_magnetos(1); break;
+                case nspain::SW_MAG_LEFT: if (e.press) systems_.set_magnetos(2); break;
+                case nspain::SW_MAG_BOTH: if (e.press) systems_.set_magnetos(3); break;
+                case nspain::SW_STARTER: systems_.set_magnetos(e.press ? 4 : 3); break;
+                case nspain::SW_AUTOTHROTTLE: saitek_autothrottle_ = e.press; break;
+                default: break;
+            }
+        } else if (e.kind == nspain::SaitekEventKind::Button) {
+            switch (e.code) {
+                case nspain::BTN_AP:
+                    st_.ap_master = !st_.ap_master;
+                    st_.ap_disconnect_warn_s = 0.0f;
+                    if (st_.ap_master) {
+                        st_.ap_rol_bank_deg = std::clamp(st_.roll_deg, -22.0, 22.0);
+                        st_.ap_hdg_deg = std::round(st_.heading_deg);
+                        if (!st_.ap_vs_hold) st_.ap_alt_ft = std::round(st_.ind_alt_ft / 100.0) * 100.0;
+                    }
+                    break;
+                case nspain::BTN_HDG: st_.ap_hdg_hold = true; st_.ap_nav_hold = false; break;
+                case nspain::BTN_NAV: st_.ap_nav_hold = true; st_.ap_hdg_hold = false; break;
+                case nspain::BTN_ALT: st_.ap_alt_hold = !st_.ap_alt_hold; break;
+                case nspain::BTN_VS: st_.ap_vs_hold = true; st_.ap_alt_hold = false; break;
+                case nspain::BTN_IAS: saitek_autothrottle_ = !saitek_autothrottle_; break;
+                case nspain::BTN_APR: st_.ap_nav_source = 1; break;
+                case nspain::BTN_REV: st_.ap_nav_source = 0; break;
+                case nspain::BTN_TOP_ACT_STBY:
+                    if (saitek_radio_top_mode_ == nspain::MODE_TOP_COM1 ||
+                        saitek_radio_top_mode_ == nspain::MODE_BOTTOM_COM1) systems_.swap_com(0);
+                    else if (saitek_radio_top_mode_ == nspain::MODE_TOP_COM2 ||
+                             saitek_radio_top_mode_ == nspain::MODE_BOTTOM_COM2) systems_.swap_com(1);
+                    else if (saitek_radio_top_mode_ == nspain::MODE_TOP_NAV1 ||
+                             saitek_radio_top_mode_ == nspain::MODE_BOTTOM_NAV1) systems_.swap_nav(0);
+                    else if (saitek_radio_top_mode_ == nspain::MODE_TOP_NAV2 ||
+                             saitek_radio_top_mode_ == nspain::MODE_BOTTOM_NAV2) systems_.swap_nav(1);
+                    break;
+                case nspain::BTN_BOTTOM_ACT_STBY:
+                    if (saitek_radio_bottom_mode_ == nspain::MODE_BOTTOM_COM1) systems_.swap_com(0);
+                    else if (saitek_radio_bottom_mode_ == nspain::MODE_BOTTOM_COM2) systems_.swap_com(1);
+                    else if (saitek_radio_bottom_mode_ == nspain::MODE_BOTTOM_NAV1) systems_.swap_nav(0);
+                    else if (saitek_radio_bottom_mode_ == nspain::MODE_BOTTOM_NAV2) systems_.swap_nav(1);
+                    break;
+                default: break;
+            }
+        } else if (e.kind == nspain::SaitekEventKind::Mode) {
+            if (e.code >= nspain::MODE_ALT && e.code <= nspain::MODE_CRS)
+                saitek_multi_mode_ = e.code;
+            else if (e.code >= nspain::MODE_TOP_COM1 && e.code <= nspain::MODE_TOP_XPDR)
+                saitek_radio_top_mode_ = e.code;
+            else if (e.code >= nspain::MODE_BOTTOM_COM1 && e.code <= nspain::MODE_BOTTOM_XPDR)
+                saitek_radio_bottom_mode_ = e.code;
+        } else if (e.kind == nspain::SaitekEventKind::Encoder) {
+            if (e.code == nspain::ENC_FLAPS)
+                systems_.set_flaps_target_deg(systems_.get_flaps_target_deg() + e.delta * 10.0);
+            else if (e.code == nspain::ENC_TRIM)
+                st_.trim = std::clamp(st_.trim + e.delta * 0.05, -0.55, 0.55);
+            else if (e.code == nspain::ENC_TUNE)
+                tune_multi(e.delta);
+            else if (e.code >= nspain::ENC_TOP_SMALL && e.code <= nspain::ENC_BOTTOM_BIG) {
+                const bool top = e.code <= nspain::ENC_TOP_BIG;
+                const bool fine = (e.code == nspain::ENC_TOP_SMALL || e.code == nspain::ENC_BOTTOM_SMALL);
+                tune(top ? saitek_radio_top_mode_ : saitek_radio_bottom_mode_, e.delta, fine);
+            }
+        }
+    }
+
+    if (sim_time_sec < 0.0 || sim_time_sec - last_saitek_display_s_ >= 0.20 ||
+        sim_time_sec < last_saitek_display_s_) {
+        last_saitek_display_s_ = sim_time_sec;
+        uint8_t annunciators = 0;
+        if (st_.ap_master) annunciators |= 0x01;
+        if (st_.ap_hdg_hold && !st_.ap_nav_hold) annunciators |= 0x02;
+        if (st_.ap_nav_hold) annunciators |= 0x04;
+        if (st_.ap_alt_hold) annunciators |= 0x10;
+        if (st_.ap_vs_hold) annunciators |= 0x20;
+        if (saitek_autothrottle_) annunciators |= 0x08;
+        if (st_.ap_nav_source == 1) annunciators |= 0x40;
+        // Show the currently tuned autopilot bug, not raw flight data: turning
+        // the mode dial then gives immediate feedback on the panel's glass.
+        const int alt_bug = static_cast<int>(std::lround(st_.ap_alt_ft));
+        const int vs_bug = static_cast<int>(std::lround(st_.ap_vs_fpm));
+        const int ias_bug = static_cast<int>(std::lround(saitek_target_ias_kt_));
+        const int hdg_bug = static_cast<int>(std::lround(st_.ap_hdg_deg)) % 360;
+        const int crs_bug = static_cast<int>(std::lround(systems_.get_nav_obs_deg(0))) % 360;
+        saitek_panels_.set_multi_display(saitek_multi_mode_, alt_bug, vs_bug,
+                                         ias_bug, hdg_bug, crs_bug, annunciators);
+    }
+}
+
 void AircraftAndHud::step_inputs_and_physics(const PlatformWindow &win, double dt, const AtmosphereState &atmo, const RegionalAtmosphere &reg_atmo, double sim_time_sec) {
     opentrack_.poll(dt);
     poll_yoke();
+    poll_saitek_panels(sim_time_sec);
     const auto &yk = yoke_.state();
     const bool pause = win.key_pressed(KEY_ESC) || win.key_pressed(KEY_SPACE);
     if (!st_.menu_open && pause) {
@@ -761,6 +941,14 @@ void AircraftAndHud::step_inputs_and_physics(const PlatformWindow &win, double d
         yoke_anchor_valid_ = true;
         taxi_hold_hdg_deg_ = fdm_.state().heading_deg;
         taxi_hold_valid_ = true;
+    }
+    // Yoke A1/A2 triggers zoom the cockpit view exactly like mouse-wheel
+    // notches, without touching the saved Settings FOV.
+    if (st_.view_mode == 0 && (yk.zoom_in_pressed || yk.zoom_out_pressed)) {
+        const float base = st_.cockpit_fov_zoom_deg >= 0.0f
+            ? st_.cockpit_fov_zoom_deg : static_cast<float>(graphics_settings_.cockpit_fov_deg);
+        const int steps = int(yk.zoom_in_pressed) - int(yk.zoom_out_pressed);
+        st_.cockpit_fov_zoom_deg = std::clamp(base - static_cast<float>(steps) * 3.0f, 16.0f, 72.0f);
     }
     if (std::abs(yk.hat_x) > 0.2 || std::abs(yk.hat_y) > 0.2) {
         st_.look_yaw_deg = std::clamp(st_.look_yaw_deg - static_cast<float>(yk.hat_x * dt * 110.0), -165.0f, 165.0f);
@@ -830,7 +1018,7 @@ void AircraftAndHud::step_inputs_and_physics(const PlatformWindow &win, double d
     if (win.key_pressed(KEY_F) || yk.flaps_down_pressed) systems_.set_flaps_target_deg(std::min(aircraft_.max_flaps_deg, systems_.get_flaps_target_deg() + 10.0));
     if (win.key_pressed(KEY_V) || yk.flaps_up_pressed) systems_.set_flaps_target_deg(std::max(0.0, systems_.get_flaps_target_deg() - 10.0));
     if (win.key_pressed(KEY_J)) st_.wiper_mode = (st_.wiper_mode + 1) % 4;
-    if (yk.parking_brake_pressed && !chocks_on_ && !tie_downs_on_) st_.parking_brake = !st_.parking_brake;
+    if (yk.parking_brake_pressed) set_parking_brake(!st_.parking_brake);
     if (yk.ap_disc_pressed) st_.ap_master = false;
     if (std::abs(yk.trim_rate) > 0.1) st_.trim = std::clamp(st_.trim + yk.trim_rate * dt * 0.28, -0.55, 0.55);
     // Cursor-Anchored Trackpad/Mouse Yoke (zero XWarpPointer -> zero XWayland runaway!):
@@ -990,6 +1178,11 @@ void AircraftAndHud::step_inputs_and_physics(const PlatformWindow &win, double d
         else if (std::abs(yk.throttle - throttle_hw_last_) > 0.015) throttle_hw_active_ = true;
         if (throttle_hw_active_) { st_.throttle = yk.throttle; throttle_hw_last_ = yk.throttle; }
     }
+    if (saitek_autothrottle_ && !throttle_hw_active_ &&
+        !win.key_down(KEY_W) && !win.key_down(KEY_S)) {
+        const double err_kt = saitek_target_ias_kt_ - fs_cur.ias_kt;
+        st_.throttle = std::clamp(st_.throttle + std::clamp(err_kt * 0.0015, -dt * 0.25, dt * 0.25), 0.0, 1.0);
+    }
     // Convenience ground brake: holding S at idle smoothly slows the aircraft to a stop!
     const double idle_s_brake = (fs_cur.on_ground && st_.throttle <= 0.02 && win.key_down(KEY_S)) ? 0.65 : 0.0;
 
@@ -1024,13 +1217,18 @@ void AircraftAndHud::step_inputs_and_physics(const PlatformWindow &win, double d
 
     const auto &fs = fdm_.state();
     double brake_left = 0.0, brake_right = 0.0, rudder = st_.rudder;
-    if (st_.parking_brake && !chocks_on_ && !tie_downs_on_ && (win.key_pressed(KEY_X) || st_.throttle >= .08))
-        st_.parking_brake = false;
+    // X releases the parking brake; Shift+X sets it explicitly. Both are idempotent.
+    if (win.key_pressed(KEY_X)) {
+        if (win.key_down(KEY_SHIFT)) set_parking_brake(true);
+        else set_parking_brake(false);
+    }
+    if (st_.parking_brake && st_.throttle >= .08) set_parking_brake(false);
+    st_.service_brake = win.key_down(KEY_B) || yk.brake_held;
     const double brake_eff = std::clamp(1.0 - 0.55 * brake_wear_, 0.35, 1.0);
     if (chocks_on_ || tie_downs_on_) {
         brake_left = brake_right = 1.0;
     } else {
-        const double brk_btn = (win.key_down(KEY_X) || yk.brake_held) ? brake_eff : 0.0;
+        const double brk_btn = st_.service_brake ? brake_eff : 0.0;
         const double brk = st_.parking_brake ? 1.0 : std::max(brk_btn, idle_s_brake * brake_eff);
         brake_left = std::clamp(std::max(brk, yk.brake_left * brake_eff) + assist_brk_l * brake_eff, 0.0, 1.0);
         brake_right = std::clamp(std::max(brk, yk.brake_right * brake_eff) + assist_brk_r * brake_eff, 0.0, 1.0);
@@ -2818,20 +3016,22 @@ void AircraftAndHud::update_wipers(float rdt, float rain_mm) {
     wiper_idx_count_ = static_cast<GLsizei>(ibuf.size());
 }
 
-void AircraftAndHud::step_windshield_sim(float rdt, float rain_mm, float relative_airspeed,
-                                         float sim_time_sec, float defrost_clear) {
-    if (!win_sim_prog_ || !windshield_sim_fbo_[0] || !win_sim_vao_) return;
-    const bool was_valid = win_sim_valid_;
+void AircraftAndHud::step_windshield_sim(int pane, float rdt, float rain_mm, float relative_airspeed,
+                                        float sim_time_sec, float defrost_clear,
+                                        const Vec2 &flow_vel, float cross_mps, float propwash) {
+    const int p = std::clamp(pane, 0, 2);
+    if (!win_sim_prog_ || !windshield_sim_fbo_[p][0] || !win_sim_vao_) return;
+    const bool was_valid = win_sim_valid_[p];
     if (rain_mm >= 0.70f) {
-        win_sim_dry_s_ = 0.0f;
-        win_sim_valid_ = true;
-    } else if (win_sim_valid_) {
-        win_sim_dry_s_ += rdt;
-        if (win_sim_dry_s_ >= 8.0f) {
+        win_sim_dry_s_[p] = 0.0f;
+        win_sim_valid_[p] = true;
+    } else if (win_sim_valid_[p]) {
+        win_sim_dry_s_[p] += rdt;
+        if (win_sim_dry_s_[p] >= 8.0f) {
             static const float kZero4[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-            glClearTexImage(windshield_sim_tex_[0], 0, GL_RGBA, GL_FLOAT, kZero4);
-            glClearTexImage(windshield_sim_tex_[1], 0, GL_RGBA, GL_FLOAT, kZero4);
-            win_sim_valid_ = false;
+            glClearTexImage(windshield_sim_tex_[p][0], 0, GL_RGBA, GL_FLOAT, kZero4);
+            glClearTexImage(windshield_sim_tex_[p][1], 0, GL_RGBA, GL_FLOAT, kZero4);
+            win_sim_valid_[p] = false;
             wiper_prev_pos_ = wiper_pos_;
             return;
         }
@@ -2850,22 +3050,25 @@ void AircraftAndHud::step_windshield_sim(float rdt, float rain_mm, float relativ
     glDisable(GL_BLEND);
     glUseProgram(win_sim_prog_);
     glBindVertexArray(win_sim_vao_);
-    if (u_ws_env_ >= 0) glUniform4f(u_ws_env_, relative_airspeed, defrost_clear, rain_cross_mps_, rain_propwash01_);
+    if (u_ws_env_ >= 0) glUniform4f(u_ws_env_, relative_airspeed, p == 0 ? defrost_clear : 0.0f, cross_mps, propwash);
+    if (u_ws_pane_ >= 0) glUniform1i(u_ws_pane_, p);
 
+    // Only the windshield has wipers and a defroster; side/rear panes use the
+    // same PDE with their own flow and no wipe holes.
     const int n_steps = (!was_valid && rain_mm >= 0.70f) ? 32 : 1;
     for (int s = 0; s < n_steps; ++s) {
         const float step_dt = (n_steps > 1) ? 0.028f : std::clamp(rdt, 0.002f, 0.040f);
         const float step_t = (n_steps > 1) ? (sim_time_sec - static_cast<float>(n_steps - 1 - s) * 0.028f) : sim_time_sec;
         const float wp0 = (n_steps > 1) ? (wiper_pos_ * static_cast<float>(s) / static_cast<float>(n_steps)) : wiper_prev_pos_;
         const float wp1 = (n_steps > 1) ? (wiper_pos_ * static_cast<float>(s + 1) / static_cast<float>(n_steps)) : wiper_pos_;
-        const int dst = 1 - win_sim_ping_;
-        glBindFramebuffer(GL_FRAMEBUFFER, windshield_sim_fbo_[dst]);
-        glViewport(0, 0, 256, 160);
-        if (u_ws_flow_ >= 0) glUniform4f(u_ws_flow_, rain_vel_front_.x, rain_vel_front_.y, step_dt, rain_mm);
-        if (u_ws_wiper_ >= 0) glUniform4f(u_ws_wiper_, wp0, wp1, wiper_park_age_s_, step_t);
-        glBindTextureUnit(0, windshield_sim_tex_[win_sim_ping_]);
+        const int dst = 1 - win_sim_ping_[p];
+        glBindFramebuffer(GL_FRAMEBUFFER, windshield_sim_fbo_[p][dst]);
+        glViewport(0, 0, p == 0 ? 256 : 128, p == 0 ? 160 : 80);
+        if (u_ws_flow_ >= 0) glUniform4f(u_ws_flow_, flow_vel.x, flow_vel.y, step_dt, rain_mm);
+        if (u_ws_wiper_ >= 0) glUniform4f(u_ws_wiper_, wp0, wp1, p == 0 ? wiper_park_age_s_ : 999.0f, step_t);
+        glBindTextureUnit(0, windshield_sim_tex_[p][win_sim_ping_[p]]);
         glDrawArrays(GL_TRIANGLES, 0, 3);
-        win_sim_ping_ = dst;
+        win_sim_ping_[p] = dst;
     }
     wiper_prev_pos_ = wiper_pos_;
 
@@ -3047,7 +3250,11 @@ void AircraftAndHud::draw_glb(
                             wiper_park_age_s_, std::min(wiper_phase_, 14.0f));
             }
             if (u_ac_win_sim_ >= 0) glUniform1i(u_ac_win_sim_, 8);
-            glBindTextureUnit(8, windshield_sim_tex_[win_sim_ping_] ? windshield_sim_tex_[win_sim_ping_] : white_tex_);
+            if (u_ac_win_sim_s_ >= 0) glUniform1i(u_ac_win_sim_s_, 9);
+            if (u_ac_win_sim_r_ >= 0) glUniform1i(u_ac_win_sim_r_, 10);
+            glBindTextureUnit(8, windshield_sim_tex_[0][win_sim_ping_[0]] ? windshield_sim_tex_[0][win_sim_ping_[0]] : white_tex_);
+            glBindTextureUnit(9, windshield_sim_tex_[1][win_sim_ping_[1]] ? windshield_sim_tex_[1][win_sim_ping_[1]] : white_tex_);
+            glBindTextureUnit(10, windshield_sim_tex_[2][win_sim_ping_[2]] ? windshield_sim_tex_[2][win_sim_ping_[2]] : white_tex_);
 
             if (sm.double_sided || glass_mode != 0) glDisable(GL_CULL_FACE);
             else glEnable(GL_CULL_FACE);
@@ -3244,7 +3451,13 @@ void AircraftAndHud::render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, con
         const float glass_rain = (last_air_.precipitation_mm_hr >= 0.70) ? static_cast<float>(last_air_.precipitation_mm_hr) : 0.0f;
         update_wipers(rdt, glass_rain);
         const float defrost_c = std::clamp(static_cast<float>((systems_.get_oil_temp_f() - 120.0) / 55.0), 0.0f, 1.0f);
-        step_windshield_sim(rdt, glass_rain, v_total_front, sim_time_sec, defrost_c);
+        step_windshield_sim(0, rdt, glass_rain, v_total_front, sim_time_sec, defrost_c,
+                            rain_vel_front_, cross_air_mps, prop01);
+        step_windshield_sim(1, rdt, glass_rain, v_side_eff, sim_time_sec, 0.0f,
+                            rain_vel_side_, cross_air_mps, prop01 * 0.30f);
+        const Vec2 rear_flow{-body_right.y * 0.10f, -body_up.y * 0.16f - q_side * 0.03f};
+        step_windshield_sim(2, rdt, glass_rain, v_side_eff * 0.8f, sim_time_sec, 0.0f,
+                            rear_flow, cross_air_mps * 0.6f, 0.0f);
     }
     // Engine-driven vacuum pump spools the attitude & directional gyros upright above 2.2 inHg, tumbles when off!
     const float gyro_target = (rpm > 450.0f && systems_.get_vacuum_inhg() >= 2.2) ? 1.0f : 0.0f;
@@ -3800,7 +4013,7 @@ void AircraftAndHud::render_hud(
         hud_text(margin + 12.0f * ui, footer + 6.0f * ui, 19.0f * ui, flight, 0.93f, 0.97f, 1.0f, 1.0f);
         if (!portrait) {
             hud_text(wf - 480.0f * ui, footer + 6.0f * ui, 16.0f * ui,
-                     "ESC Menu   N Season   F5 Profile   F6 Weather   F7 Physics", 0.94f, 0.97f, 1.0f, 1.0f);
+                     "ESC Menu   F5 Profile   F7 Physics", 0.94f, 0.97f, 1.0f, 1.0f);
         }
     }
 
@@ -3821,13 +4034,13 @@ void AircraftAndHud::render_hud(
 
     // Render live GPU windshield PDE buffer PiP cleanly on top of its bottom card frame in Weather Video 3
     if (debug && debug->promo_mode == PromoInspectMode::WeatherCloudsWindshield &&
-        st_.view_mode == 0 && win_sim_valid_ && windshield_sim_tex_[win_sim_ping_] != 0) {
+        st_.view_mode == 0 && win_sim_valid_[0] && windshield_sim_tex_[0][win_sim_ping_[0]] != 0) {
         const float ps = portrait ? std::clamp(wf / 1080.0f, 0.78f, 1.35f) : std::min(wf / 1920.0f, hf / 1080.0f);
         const float pip_x = 42.0f * ps;
         const float pip_y = hf - 294.0f * ps;
         const float pip_w = 400.0f * ps;
         const float pip_h = 250.0f * ps;
-        draw_hud_texture_pip(windshield_sim_tex_[win_sim_ping_], 1, pip_x, pip_y, pip_w, pip_h, wf, hf, 1.0f);
+        draw_hud_texture_pip(windshield_sim_tex_[0][win_sim_ping_[0]], 1, pip_x, pip_y, pip_w, pip_h, wf, hf, 1.0f);
         hud_verts_.clear();
         hud_border(pip_x, pip_y, pip_w, pip_h, 2.5f * ps, 0.28f, 0.90f, 1.0f, 0.95f);
         hud_rect(pip_x + 0.14f * pip_w - 5.0f * ps, pip_y + 0.85f * pip_h - 5.0f * ps, 10.0f * ps, 10.0f * ps, 1.0f, 0.78f, 0.25f, 1.0f);
@@ -3956,7 +4169,7 @@ void AircraftAndHud::render_cockpit_interaction(
     add_n("flaps", "FlapLever", 26.0f, buf, {0.0f, 0.0f, 0.052f});
     std::snprintf(buf, sizeof(buf), "ELEVATOR TRIM %+.2f (Click UP / Shift DN)", st_.trim);
     add_n("trim", "TrimWheel", 26.0f, buf, {0.0f, 0.0f, 0.020f});
-    add_n("park_brk", "ParkingBrake", 24.0f, st_.parking_brake ? "PARKING BRAKE: SET (Click release)" : "PARKING BRAKE: OFF (Click set)", {0.0f, 0.0f, 0.008f});
+    add_n("park_brk", "ParkingBrake", 24.0f, st_.parking_brake ? "PARKING BRAKE: SET (Click / X to release)" : "PARKING BRAKE: OFF (Click / Shift+X to set)", {0.0f, 0.0f, 0.008f});
     std::snprintf(buf, sizeof(buf), "FUEL SELECTOR: %s (Click cycle)", kFuelStr[std::clamp(systems_.get_fuel_selector(), 0, 3)]);
     add_n("fuel_sel", "FuelSelector", 28.0f, buf, {0.0f, 0.012f, -0.012f});
     add_n("fuel_shutoff", "FuelShutoff", 24.0f, systems_.get_fuel_shutoff_pulled() ? "FUEL SHUTOFF: PULLED (Click open)" : "FUEL SHUTOFF: OPEN", {0.0f, 0.0f, 0.010f});
@@ -4007,10 +4220,10 @@ void AircraftAndHud::render_cockpit_interaction(
     add_p("ap_nav",  avn_pt(0.395f, 0.824f), 16.0f, st_.ap_nav_source ? "AP NAV MODE: VOR1" : "AP NAV MODE: GPS");
     add_p("ap_vs",   avn_pt(0.495f, 0.824f), 16.0f, "AP VS MODE (Click hold Vertical Speed)");
     add_p("ap_arm",  avn_pt(0.595f, 0.824f), 16.0f, st_.ap_alt_arm ? "AP ALT ARM: ARMED" : "AP ALT ARM: OFF (Click arm capture)");
-    add_p("ap_dn",   avn_pt(0.694f, 0.824f), 16.0f, st_.ap_vs_hold ? "AP VS -100 fpm" : "AP ALT -100 ft");
-    add_p("ap_up",   avn_pt(0.794f, 0.824f), 16.0f, st_.ap_vs_hold ? "AP VS +100 fpm" : "AP ALT +100 ft");
+    add_p("ap_dn",   avn_pt(0.694f, 0.824f), 16.0f, st_.ap_vs_hold ? "AP VS -50 fpm (Shift -100)" : "AP ALT -100 ft");
+    add_p("ap_up",   avn_pt(0.794f, 0.824f), 16.0f, st_.ap_vs_hold ? "AP VS +50 fpm (Shift +100)" : "AP ALT +100 ft");
     add_p("ap_hdgk", avn_pt(0.082f, 0.744f), 18.0f, "AP HDG KNOB (Click +10 / Shift -10)");
-    add_p("ap_altk", avn_pt(0.918f, 0.744f), 18.0f, "AP ALT KNOB (Click +500 / Shift -500)");
+    add_p("ap_altk", avn_pt(0.918f, 0.744f), 18.0f, "AP ALT KNOB (Click +250 / Shift -250)");
 
     std::snprintf(buf, sizeof(buf), "XPDR MODE: %s (Click cycle)", kXpdrStr[std::clamp(systems_.get_xpdr_mode(), 0, 3)]);
     add_p("xpdr_m", avn_pt(0.24f, 0.895f), 20.0f, buf);
@@ -4063,6 +4276,10 @@ void AircraftAndHud::render_cockpit_interaction(
     // Dispatch real system action on Left Click!
     if (pointer_active && hover_idx >= 0 && win.mouse_left_clicked()) {
         const std::string id = spots[hover_idx].id;
+        const bool ap_control = id.rfind("ap_", 0) == 0 || id == "hdg_knob";
+        const bool ap_key_ok = !ap_control || sim_time_sec < 0.0 || ap_key_last_s_ < 0.0 ||
+                               (sim_time_sec - ap_key_last_s_) >= 0.20;
+        if (ap_control && ap_key_ok) ap_key_last_s_ = sim_time_sec;
         static constexpr double kVorFreqs[10] = {113.00, 114.50, 112.30, 115.80, 113.60, 115.90, 112.50, 116.40, 117.20, 112.70};
         if (id == "mags") {
             if (!running && systems_.get_magnetos() == 3) { systems_.set_magnetos(4); mouse_starter_cranking_ = true; }
@@ -4096,13 +4313,14 @@ void AircraftAndHud::render_cockpit_interaction(
             const double f = systems_.get_flaps_target_deg();
             systems_.set_flaps_target_deg(shift ? std::max(0.0, f - 10.0) : ((f >= 29.0) ? 0.0 : f + 10.0));
         } else if (id == "trim") st_.trim = std::clamp(st_.trim + (shift ? -0.06 : 0.06), -0.55, 0.55);
-        else if (id == "park_brk") st_.parking_brake = !st_.parking_brake;
+        else if (id == "park_brk") set_parking_brake(!st_.parking_brake);
         else if (id == "fuel_sel") systems_.cycle_fuel_selector();
         else if (id == "fuel_shutoff") systems_.set_fuel_shutoff_pulled(!systems_.get_fuel_shutoff_pulled());
         else if (id == "baro_knob") systems_.set_baro_hpa(systems_.get_baro_hpa() + (shift ? -1.0 : 1.0));
         else if (id == "davtron_qnh") systems_.set_baro_hpa(shift ? 1013.25 : last_air_.qnh_hpa);
         else if (id == "obs_knob") systems_.set_nav_obs_deg(1, systems_.get_nav_obs_deg(1) + (shift ? -10 : 10));
-        else if (id == "hdg_knob" || id == "ap_hdgk") st_.ap_hdg_deg = std::fmod(st_.ap_hdg_deg + (shift ? 350.0 : 10.0), 360.0);
+        else if ((id == "hdg_knob" || id == "ap_hdgk") && ap_key_ok)
+            st_.ap_hdg_deg = std::fmod(st_.ap_hdg_deg + (shift ? 355.0 : 5.0), 360.0);
         else if (id.size() == 4 && id.compare(0, 3, "aud") == 0) {
             const int bit = id[3] - '0';
             if (bit >= 0 && bit < 6) st_.audio_sel_mask ^= static_cast<uint8_t>(1u << bit);
@@ -4158,7 +4376,7 @@ void AircraftAndHud::render_cockpit_interaction(
             }
         } else if (id == "com2") { if (shift) systems_.step_com_standby(2, 0.05); else systems_.swap_com(2); }
         else if (id == "nav2") { if (shift) systems_.step_nav_standby(2, 0.05); else systems_.swap_nav(2); }
-        else if (id == "ap_btn" && !fs.on_ground) {
+        else if (id == "ap_btn" && !fs.on_ground && ap_key_ok) {
             st_.ap_master = !st_.ap_master;
             st_.ap_disconnect_warn_s = 0.0f;
             if (st_.ap_master) {
@@ -4166,20 +4384,23 @@ void AircraftAndHud::render_cockpit_interaction(
                 st_.ap_hdg_deg = std::round(st_.heading_deg);
                 if (!st_.ap_vs_hold) st_.ap_alt_ft = std::round(st_.ind_alt_ft / 100.0) * 100.0;
             }
-        } else if (id == "ap_hdg") { st_.ap_hdg_hold = true; st_.ap_nav_hold = false; if (!fs.on_ground) st_.ap_master = true; }
-        else if (id == "ap_nav") { st_.ap_nav_hold = true; st_.ap_hdg_hold = false; if (!fs.on_ground) st_.ap_master = true; }
-        else if (id == "ap_vs") {
+        } else if (id == "ap_hdg" && ap_key_ok) { st_.ap_hdg_hold = true; st_.ap_nav_hold = false; if (!fs.on_ground) st_.ap_master = true; }
+        else if (id == "ap_nav" && ap_key_ok) { st_.ap_nav_hold = true; st_.ap_hdg_hold = false; if (!fs.on_ground) st_.ap_master = true; }
+        else if (id == "ap_vs" && ap_key_ok) {
             st_.ap_vs_hold = true; st_.ap_alt_hold = false;
             st_.ap_vs_fpm = std::clamp(std::round((st_.vsi_mps * 196.85) / 100.0) * 100.0, -1500.0, 1200.0);
             if (!fs.on_ground) st_.ap_master = true;
-        } else if (id == "ap_arm") st_.ap_alt_arm = !st_.ap_alt_arm;
-        else if (id == "ap_dn") {
-            if (st_.ap_vs_hold) st_.ap_vs_fpm = std::max(-1500.0, st_.ap_vs_fpm - 100.0);
-            else st_.ap_alt_ft = std::max(1000.0, st_.ap_alt_ft - 100.0);
-        } else if (id == "ap_up") {
-            if (st_.ap_vs_hold) st_.ap_vs_fpm = std::min(1200.0, st_.ap_vs_fpm + 100.0);
-            else st_.ap_alt_ft = std::min(14500.0, st_.ap_alt_ft + 100.0);
-        } else if (id == "ap_altk") st_.ap_alt_ft = std::clamp(st_.ap_alt_ft + (shift ? -500.0 : 500.0), 1000.0, 14500.0);
+        } else if (id == "ap_arm" && ap_key_ok) st_.ap_alt_arm = !st_.ap_alt_arm;
+        else if (id == "ap_dn" && ap_key_ok) {
+            const double step = shift ? 100.0 : 50.0;
+            if (st_.ap_vs_hold) st_.ap_vs_fpm = std::max(-1500.0, st_.ap_vs_fpm - step);
+            else st_.ap_alt_ft = std::max(1000.0, st_.ap_alt_ft - step);
+        } else if (id == "ap_up" && ap_key_ok) {
+            const double step = shift ? 100.0 : 50.0;
+            if (st_.ap_vs_hold) st_.ap_vs_fpm = std::min(1200.0, st_.ap_vs_fpm + step);
+            else st_.ap_alt_ft = std::min(14500.0, st_.ap_alt_ft + step);
+        } else if (id == "ap_altk" && ap_key_ok)
+            st_.ap_alt_ft = std::clamp(st_.ap_alt_ft + (shift ? -250.0 : 250.0), 1000.0, 14500.0);
         else if (id == "xpdr_m") systems_.cycle_xpdr_mode();
         else if (id == "xpdr_c") { systems_.set_xpdr_vfr_7000(); xpdr_edit_pos_ = 0; }
         else if (id == "xpdr_i") systems_.trigger_xpdr_ident();

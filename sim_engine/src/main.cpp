@@ -53,7 +53,7 @@ int run_selftest(const PackReader &pack) {
     if (!(ec > 880.0 && ec < 935.0)) { std::fprintf(stderr, "[FAIL] ES-0205 elev=%.1f\n", ec); return 1; }
     const int zoom_checks[][2] = {{100, 20}, {200, 20}, {201, 19}, {500, 19}, {501, 18},
                                   {2000, 18}, {4000, 17}, {8000, 16}, {12000, 15},
-                                  {28000, 14}, {28001, 13}, {48000, 13}, {48001, 0}};
+                                  {28000, 14}, {28001, 13}, {48000, 13}, {48001, 13}, {90000, 13}, {90001, 0}};
     for (const auto &zc : zoom_checks) {
         if (online_zoom_for_distance_m(static_cast<double>(zc[0])) != zc[1]) {
             std::fprintf(stderr, "[FAIL] online zoom at %dm = %d (expected %d)\n",
@@ -369,8 +369,8 @@ int run_selftest(const PackReader &pack) {
     if (!nspain::FlightYokeInput::run_selftest()) return 1;
     if (!LivingTraffic::run_selftest(pack)) return 1;
     const auto &w = atmo.weather();
-    std::printf("[SELFTEST OK] LEZG=%.1fm LEHC=%.1fm ES-0205=%.1fm | baked %s | WX %s | Cierzo=%.1fkt pyr_night_n=%.1f dVn(day-night)=%.1f | stormTurb=%.2f clearTurb=%.2f | ice=%.2f snow=%.2f\n",
-                ez, eh, ec, atmo.library().provenance(), w.summary.c_str(), z_cierzo.speed_kt(),
+    std::printf("[SELFTEST OK] LEZG=%.1fm LEHC=%.1fm ES-0205=%.1fm | climate %s | WX %s | Cierzo=%.1fkt pyr_night_n=%.1f dVn(day-night)=%.1f | stormTurb=%.2f clearTurb=%.2f | ice=%.2f snow=%.2f\n",
+                ez, eh, ec, "DYNAMIC ANALYTIC", w.summary.c_str(), z_cierzo.speed_kt(),
                 pyr_night.wind_north_mps, pyr_day.wind_north_mps - pyr_night.wind_north_mps,
                 l1_storm.turb_rms, l0_clear.turb_rms, ice_s.icing_intensity, ice_s.snow_factor);
     return 0;
@@ -446,8 +446,10 @@ int main(int argc, char **argv) {
             if (value == "off") weather_refinement_override = 0;
             else if (value == "standard") weather_refinement_override = 1;
             else if (value == "fine") weather_refinement_override = 2;
+            else if (value == "dense") weather_refinement_override = 3;
+            else if (value == "very-dense") weather_refinement_override = 4;
             else {
-                std::fprintf(stderr, "[WEATHER] --weather-refinement expects off, standard, or fine\n");
+                std::fprintf(stderr, "[WEATHER] --weather-refinement expects off, standard, fine, dense, or very-dense\n");
                 return 2;
             }
         }
@@ -479,12 +481,12 @@ int main(int argc, char **argv) {
         else if (a == "--vsync-profile") vsync_profile = true;
         else if (a == "--graphics-profile" && i + 1 < argc) {
             const std::string value = argv[++i];
-            if (value == "laptop") graphics_profile_override = 0;
+            if (value == "igpu" || value == "laptop") graphics_profile_override = 0;
             else if (value == "balanced") graphics_profile_override = 1;
             else if (value == "high") graphics_profile_override = 2;
             else if (value == "ultra") graphics_profile_override = 3;
             else {
-                std::fprintf(stderr, "[GRAPHICS] --graphics-profile expects laptop, balanced, high, or ultra\n");
+                std::fprintf(stderr, "[GRAPHICS] --graphics-profile expects igpu, balanced, high, or ultra\n");
                 return 2;
             }
         }
@@ -604,6 +606,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     GraphicsSettings graphics_settings = load_graphics_settings();
+    if (season_override < 0 && season_arg == "auto")
+        season_override = graphics_settings.weather_season;
     if (graphics_profile_override >= 0) apply_graphics_profile(graphics_settings, graphics_profile_override);
     if (weather_refinement_override >= 0)
         graphics_settings.weather_grid_detail = weather_refinement_override;
@@ -798,6 +802,7 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+    graphics_settings.weather_season = season_override;
     reg_atmo.set_season(season_override);
     if (weather_arg != "auto" || season_override >= 0)
         reg_atmo.update_field(normalize(Vec3(0.86f, 0.32f, 0.38f)), 0.0, true, wx_advance);
@@ -1078,7 +1083,8 @@ int main(int argc, char **argv) {
         sky_clouds.update_solar_and_weather(lat, lon, cam_ground, tod_slot, sim_time,
                                             regime_fog_mult(), wx_advance, bakedw, season_override,
                                             std::max(0.0, PlatformWindow::now_sec() - cycle_clock_origin),
-                                            have_steer_wind ? &steer_wind_en : nullptr);
+                                            have_steer_wind ? &steer_wind_en : nullptr,
+                                            &ac_hud.last_air());
         streamer.set_sun_direction(sky_clouds.atmo().sun_dir);
         if (dot(sky_clouds.atmo().sun_dir, last_stream_sun) < 0.996f) {
             last_stream_sun = sky_clouds.atmo().sun_dir;
@@ -1367,7 +1373,7 @@ int main(int argc, char **argv) {
             reg_atmo.field_tex(), reg_atmo.terrain_field_tex(), reg_atmo.domain_bounds(),
             reg_atmo.local_field_tex(), reg_atmo.local_terrain_tex(), reg_atmo.local_domain_bounds(),
             static_cast<float>(sim_time), cloud_wx_fx, budget_dec.cloud_step_scale,
-            reg_atmo.uploaded_weather_generation()
+            reg_atmo.previous_field_tex(), reg_atmo.previous_local_field_tex(), reg_atmo.field_blend(sim_time)
         );
         profiler.end(FlightProfiler::CloudsPost);
 
@@ -1435,7 +1441,7 @@ int main(int argc, char **argv) {
                 quality, objects.total_buildings(),
                 cur_fps, cur_avg_ms, cur_p95_ms,
                 (reg_atmo.has_weather() && !reg_atmo.manual_weather_override()) ? &reg_atmo.weather() : nullptr,
-                reg_atmo.regime_name(), reg_atmo.has_library() ? reg_atmo.library().provenance() : nullptr,
+                reg_atmo.regime_name(), "DYNAMIC ANALYTIC",
                 show_diagnostics, debug_active ? &debug : nullptr
             );
             if (promo_inspect_mode == PromoInspectMode::None)
@@ -3663,7 +3669,7 @@ int main(int argc, char **argv) {
         as.precip_mm_hr = static_cast<float>(air.precipitation_mm_hr);
         as.snow_factor = air.snow_factor;
         as.lightning_flash = air.lightning_flash;
-        as.brake_amount = (win.key_down(KEY_X) || st.parking_brake) ? 0.8f : 0.0f;
+        as.brake_amount = (st.service_brake || st.parking_brake) ? 0.8f : 0.0f;
         if (const AirportInfo *ap = pack.find_nearest_airport(st.lat_deg, st.lon_deg)) {
             as.ground_roughness = (ap->surface.find("grass") != std::string::npos ||
                                    ap->surface.find("turf") != std::string::npos) ? 0.24f : 0.06f;
@@ -3811,6 +3817,7 @@ int main(int argc, char **argv) {
 
     SimulationClock clock;
     bool update_delivered = false;
+    int last_season_applied = season_override;
     while (!win.should_close()) {
         double now = PlatformWindow::now_sec();
         const double frame_sec = now - last_t;
@@ -3832,6 +3839,17 @@ int main(int argc, char **argv) {
         if (!update_delivered && update_checker.finished()) {
             frontend.set_update_notice(update_checker.notice());
             update_delivered = true;
+        }
+        // Settings can change the season mid-session; rebase the solar clock and
+        // weather solver so the new season affects physics, not just the label.
+        const int ui_season = ac_hud.graphics_settings().weather_season;
+        if (ui_season != last_season_applied) {
+            last_season_applied = ui_season;
+            season_override = ui_season;
+            graphics_settings.weather_season = ui_season;
+            reg_atmo.set_season(ui_season);
+            sky_clouds.reset_cycle_clock();
+            sky_clouds.reset_temporal_history();
         }
         // Mouse wheel zoom only in the cockpit: narrower FOV inspects instruments,
         // wider FOV restores situational awareness. R or a view change resets it.
@@ -4019,7 +4037,8 @@ int main(int argc, char **argv) {
                 const WeatherSnapshot *menu_weather = reg_atmo.has_weather() ? &reg_atmo.weather() : nullptr;
                 const double cycle_elapsed = std::max(0.0, now - cycle_clock_origin);
                 sky_clouds.update_solar_and_weather(menu_lat, menu_lon, menu_ground, tod_slot, sim_time,
-                    regime_fog_mult(), wx_advance, menu_weather, season_override, cycle_elapsed);
+                    regime_fog_mult(), wx_advance, menu_weather, season_override, cycle_elapsed,
+                    nullptr, &ac_hud.last_air());
                 reg_atmo.update_field(sky_clouds.atmo().sun_dir, sim_time, false, wx_advance);
                 menu_clock_refresh = now;
             }
@@ -4065,15 +4084,7 @@ int main(int argc, char **argv) {
         if (win.key_pressed(KEY_F3)) set_quality_preset(2);
         if (win.key_pressed(KEY_F4)) set_quality_preset(3);
         if (win.key_pressed(KEY_F5)) profiler.set_overlay(!profiler.overlay());
-        if (win.key_pressed(KEY_F6)) weather_debug_level = (weather_debug_level + 2) % (nspain::NSWX_LEVELS + 1) - 1;
         if (win.key_pressed(KEY_F7)) physics_debug = !physics_debug;
-        if (win.key_pressed(KEY_N)) {
-            season_override = (season_override < 0) ? 0 : (season_override < 3 ? season_override + 1 : -1);
-            reg_atmo.set_season(season_override);
-            const char *season_name = (season_override < 0)
-                ? "AUTO UTC" : WeatherLibrary::season_name(season_override);
-            std::printf("[SEASON] Preview set to %s\n", season_name);
-        }
         if (win.key_pressed(KEY_L)) {
             tod_slot = (tod_slot < 0) ? 2 : -1;
             graphics_settings.time_of_day = tod_slot;
@@ -4084,10 +4095,6 @@ int main(int argc, char **argv) {
             graphics_settings.time_of_day = tod_slot;
             save_graphics_settings(graphics_settings);
         }
-        if (win.key_pressed(KEY_B)) {
-            wx_advance = (wx_advance > 0.85f) ? 0.05f : std::min(0.95f, wx_advance + 0.30f);
-            reg_atmo.set_manual_weather_override(true); // Manual wx cycles temporarily take over from live feed.
-        }
         if (win.key_pressed(KEY_O)) { // Toggle distance-tiered PNOA online ortho streaming.
             auto settings = ac_hud.graphics_settings();
             settings.terrain_streaming = !settings.terrain_streaming;
@@ -4095,21 +4102,6 @@ int main(int argc, char **argv) {
             save_graphics_settings(settings);
             pack.set_online_provider(settings.terrain_streaming ? OnlineOrthoProvider::PNOA : OnlineOrthoProvider::OFF);
             streamer.invalidate_close_pages();
-        }
-        if (win.key_pressed(KEY_M)) {
-            if (!reg_atmo.manual_weather_override()) {
-                reg_atmo.set_manual_weather_override(true);
-                reg_atmo.set_regime(WindRegime::PYRENEAN_THERMAL);
-            } else if (static_cast<int>(reg_atmo.regime()) + 1 >= static_cast<int>(WindRegime::COUNT)) {
-                reg_atmo.set_manual_weather_override(false);
-                reg_atmo.set_regime(WindRegime::PYRENEAN_THERMAL);
-            } else {
-                reg_atmo.cycle_regime();
-            }
-            if (reg_atmo.regime() == WindRegime::CONVECTIVE_STORM) wx_advance = 0.88f;
-            else if (reg_atmo.regime() == WindRegime::WINTER_ICING) wx_advance = 0.78f;
-            std::printf("[WX] Active weather regime: %s%s\n", reg_atmo.regime_name(),
-                        reg_atmo.manual_weather_override() ? "" : " (Live/Auto)");
         }
         if (win.key_pressed(KEY_H)) show_diagnostics = !show_diagnostics;
         if (win.key_pressed(KEY_U)) {

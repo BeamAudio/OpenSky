@@ -124,7 +124,7 @@ bool SkyAndClouds::init(const std::string &shader_root, int win_w, int win_h, in
     u_cld_local_dom_ = glGetUniformLocation(cloud_prog_, "u_atmo_local_domain");
     u_cld_wx_fx_   = glGetUniformLocation(cloud_prog_, "u_wx_fx");
     u_cld_advect_  = glGetUniformLocation(cloud_prog_, "u_cloud_advect");
-    u_cld_field_advect_ = glGetUniformLocation(cloud_prog_, "u_field_advect");
+    u_cld_field_blend_ = glGetUniformLocation(cloud_prog_, "u_field_blend");
     u_cld_fphase_  = glGetUniformLocation(cloud_prog_, "u_frame_phase");
     u_post_exp_    = glGetUniformLocation(post_prog_, "u_exposure");
     u_post_sun_uv_ = glGetUniformLocation(post_prog_, "u_sun_uv_vis");
@@ -216,13 +216,14 @@ void SkyAndClouds::alloc_fbos(int win_w, int win_h, int quality, int pixel_perce
     scene_w_ = std::max(320, static_cast<int>(cur_win_w_ * scale));
     scene_h_ = std::max(180, static_cast<int>(cur_win_h_ * scale));
 
-    // Scale volumetric cloud resolution proportionally from scene dimensions (never hardcoded px limits),
-    // honoring explicit Settings overrides across 1080p, 1440p, and 4K displays across 7 smooth tiers.
+    // Cloud resolution follows the output size and its own quality tier, NOT the
+    // adaptive scene scale. Changing scene resolution must never reallocate cloud
+    // history, which would make clouds pop every time the frame budget steps.
     static constexpr int kAutoCloudPct[7] = {32, 36, 42, 52, 68, 84, 100};
     const int auto_cloud_pct = kAutoCloudPct[std::clamp(cloud_quality_, 0, 6)];
     const int cloud_pct = cur_cloud_res_percent_ > 0 ? cur_cloud_res_percent_ : auto_cloud_pct;
-    cloud_w_ = std::max(160, (scene_w_ * cloud_pct) / 100);
-    cloud_h_ = std::max(90,  (scene_h_ * cloud_pct) / 100);
+    cloud_w_ = std::max(160, (cur_win_w_ * cloud_pct) / 100);
+    cloud_h_ = std::max(90,  (cur_win_h_ * cloud_pct) / 100);
 
     glCreateTextures(GL_TEXTURE_2D, 1, &scene_col_);
     glTextureStorage2D(scene_col_, 1, GL_RGBA16F, scene_w_, scene_h_);
@@ -316,20 +317,91 @@ void SkyAndClouds::alloc_fbos(int win_w, int win_h, int quality, int pixel_perce
     post_ping_ = 0;
 }
 
+void SkyAndClouds::resize_scene_only(int pixel_percent, int aa_mode) {
+    pixel_percent = std::clamp(pixel_percent, 35, 150);
+    if (pixel_percent == cur_pixel_percent_) return;
+    cur_pixel_percent_ = pixel_percent;
+    const float scale = std::sqrt(pixel_percent / 100.0f);
+    const int old_w = scene_w_, old_h = scene_h_;
+    scene_w_ = std::max(320, static_cast<int>(cur_win_w_ * scale));
+    scene_h_ = std::max(180, static_cast<int>(cur_win_h_ * scale));
+
+    glDeleteFramebuffers(1, &scene_fbo_); scene_fbo_ = 0;
+    glDeleteTextures(1, &scene_col_); scene_col_ = 0;
+    glDeleteTextures(1, &scene_depth_); scene_depth_ = 0;
+    glCreateTextures(GL_TEXTURE_2D, 1, &scene_col_);
+    glTextureStorage2D(scene_col_, 1, GL_RGBA16F, scene_w_, scene_h_);
+    glTextureParameteri(scene_col_, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTextureParameteri(scene_col_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTextureParameteri(scene_col_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTextureParameteri(scene_col_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glCreateTextures(GL_TEXTURE_2D, 1, &scene_depth_);
+    glTextureStorage2D(scene_depth_, 1, GL_DEPTH_COMPONENT32F, scene_w_, scene_h_);
+    glTextureParameteri(scene_depth_, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTextureParameteri(scene_depth_, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glCreateFramebuffers(1, &scene_fbo_);
+    glNamedFramebufferTexture(scene_fbo_, GL_COLOR_ATTACHMENT0, scene_col_, 0);
+    glNamedFramebufferTexture(scene_fbo_, GL_DEPTH_ATTACHMENT, scene_depth_, 0);
+    const GLenum db = GL_COLOR_ATTACHMENT0;
+    glNamedFramebufferDrawBuffers(scene_fbo_, 1, &db);
+
+    // Post color and history attachments must share the same dimensions. Cloud
+    // history is already resolution-independent; preserve the post-TAA history
+    // as well, otherwise every thermal resolution step drops all accumulated
+    // samples and the clouds visibly pop on Balanced.
+    const bool keep_history = post_history_valid_ && old_w > 0 && old_h > 0;
+    unsigned int new_history[2] = {};
+    unsigned int copy_fbo = 0;
+    if (keep_history) glCreateFramebuffers(1, &copy_fbo);
+    for (int i = 0; i < 2; ++i) {
+        glCreateTextures(GL_TEXTURE_2D, 1, &new_history[i]);
+        glTextureStorage2D(new_history[i], 1, GL_RGBA16F, scene_w_, scene_h_);
+        glTextureParameteri(new_history[i], GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTextureParameteri(new_history[i], GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTextureParameteri(new_history[i], GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTextureParameteri(new_history[i], GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        if (keep_history) {
+            glNamedFramebufferTexture(copy_fbo, GL_COLOR_ATTACHMENT0, new_history[i], 0);
+            glNamedFramebufferReadBuffer(post_fbo_[i], GL_COLOR_ATTACHMENT1);
+            glBlitNamedFramebuffer(post_fbo_[i], copy_fbo,
+                                   0, 0, old_w, old_h, 0, 0, scene_w_, scene_h_,
+                                   GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            glNamedFramebufferReadBuffer(post_fbo_[i], GL_COLOR_ATTACHMENT0);
+        }
+    }
+    if (copy_fbo) glDeleteFramebuffers(1, &copy_fbo);
+
+    if (post_ldr_tex_) glDeleteTextures(1, &post_ldr_tex_);
+    glCreateTextures(GL_TEXTURE_2D, 1, &post_ldr_tex_);
+    glTextureStorage2D(post_ldr_tex_, 1, GL_RGBA8, scene_w_, scene_h_);
+    glTextureParameteri(post_ldr_tex_, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTextureParameteri(post_ldr_tex_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    for (int i = 0; i < 2; ++i) {
+        if (post_history_tex_[i]) glDeleteTextures(1, &post_history_tex_[i]);
+        post_history_tex_[i] = new_history[i];
+        glNamedFramebufferTexture(post_fbo_[i], GL_COLOR_ATTACHMENT0, post_ldr_tex_, 0);
+        glNamedFramebufferTexture(post_fbo_[i], GL_COLOR_ATTACHMENT1, post_history_tex_[i], 0);
+    }
+    if (aa_mode != cur_aa_mode_) cur_aa_mode_ = aa_mode;
+    if (!keep_history) post_history_valid_ = false;
+    // post_ping_ is deliberately kept: the next frame must read the history we
+    // just preserved, not restart the ping-pong sequence.
+}
+
 void SkyAndClouds::resize_if_needed(int win_w, int win_h, int quality, int pixel_percent, int aa_mode, int weather_detail, int cloud_res_percent) {
     pixel_percent = std::clamp(pixel_percent, 35, 150);
     aa_mode = std::clamp(aa_mode, 0, 2);
     const int norm_cloud_res = (cloud_res_percent <= 0) ? 0 : std::clamp(cloud_res_percent, 35, 100);
     static constexpr int kPresetToCloudQ[4] = {0, 2, 4, 6};
     const int target_cloud_q = weather_detail == 0 ? kPresetToCloudQ[std::clamp(quality, 0, 3)] : std::clamp(weather_detail - 1, 0, 6);
-    if (win_w != cur_win_w_ || win_h != cur_win_h_ || quality != cur_quality_ || pixel_percent != cur_pixel_percent_ ||
-        cloud_quality_ != target_cloud_q ||
-        norm_cloud_res != cur_cloud_res_percent_) {
+    const bool structural = win_w != cur_win_w_ || win_h != cur_win_h_ || quality != cur_quality_ ||
+                            cloud_quality_ != target_cloud_q || norm_cloud_res != cur_cloud_res_percent_;
+    if (structural) {
         alloc_fbos(win_w, win_h, quality, pixel_percent, aa_mode, weather_detail, norm_cloud_res);
-    } else if (aa_mode != cur_aa_mode_) {
-        cur_aa_mode_ = aa_mode;
-        post_history_valid_ = false;
-        post_ping_ = 0;
+    } else if (pixel_percent != cur_pixel_percent_ || aa_mode != cur_aa_mode_) {
+        // Adaptive resolution changes only the scene buffers. Cloud history keeps
+        // accumulating, so the clouds evolve continuously instead of resetting.
+        resize_scene_only(pixel_percent, aa_mode);
     }
 }
 
@@ -337,7 +409,8 @@ void SkyAndClouds::update_solar_and_weather(
     double lat_deg, double lon_deg, double ground_m,
     int tod_slot, double sim_time_sec, float fog_regime_mult, float wx_advance01,
     const WeatherSnapshot *baked, int season_override, double day_cycle_elapsed_sec,
-    const Vec2 *cloud_steer_wind_en_mps
+    const Vec2 *cloud_steer_wind_en_mps,
+    const LocalAirSample *local_air
 ) {
     atmo_.fair_vfr = (tod_slot < 0 || (tod_slot >= 0 && tod_slot <= 9));
 
@@ -355,7 +428,7 @@ void SkyAndClouds::update_solar_and_weather(
         ? kSeasonRepresentativeDoy[season_override] : real_doy;
     const double elapsed = std::max(0.0, day_cycle_elapsed_sec >= 0.0 ? day_cycle_elapsed_sec : sim_time_sec);
     constexpr double kRealSecondsPerGameDay = 5.0 * 60.0 * 60.0;
-    constexpr double kCompressedNightFraction = 0.14;
+    constexpr double kCompressedNightFraction = 0.07; // Each half-night, before dawn and after dusk
     constexpr double kCompressedDayFraction = 1.0 - kCompressedNightFraction;
     const double day_count = std::floor(elapsed / kRealSecondsPerGameDay);
     const double cycle_phase = std::fmod(elapsed / kRealSecondsPerGameDay, 1.0);
@@ -368,6 +441,7 @@ void SkyAndClouds::update_solar_and_weather(
     // exactly one simulated day. The night occupies 14% of that cycle; its
     // hour angle advances faster while sunrise/sunset still follow latitude
     // and the seasonal declination.
+    if (tod_slot < 0 && cycle_seed_tod_slot_ >= 0) reset_cycle_clock();
     if (!cycle_clock_seeded_) {
         const double start_gamma = (2.0 * PI_D / 365.0) * (static_cast<double>(initial_doy - 1) +
             (h - 12.0 + (m + s / 60.0) / 60.0) / 24.0);
@@ -385,13 +459,23 @@ void SkyAndClouds::update_solar_and_weather(
             cycle_seed_phase_ = kCompressedDayFraction + kCompressedNightFraction *
                 (start_ha - start_ha_set) / std::max(1e-6, PI_D - start_ha_set);
         } else {
-            cycle_seed_phase_ = kCompressedNightFraction + kCompressedDayFraction *
+            cycle_seed_phase_ = kCompressedNightFraction + (1.0 - 2.0 * kCompressedNightFraction) *
                 (start_ha + start_ha_set) / std::max(1e-6, 2.0 * start_ha_set);
         }
         cycle_seed_phase_ = std::clamp(cycle_seed_phase_, 0.0, std::nextafter(1.0, 0.0));
+        cycle_seed_phase_ -= cycle_phase;
         cycle_seed_lon_ = lon_deg;
         cycle_seed_doy_ = initial_doy;
         cycle_seed_utc_ = now_t;
+        cycle_clock_seeded_ = true;
+    }
+    // Interactive presets are a jump to that solar phase, not a frozen mode.
+    // QA/capture paths pass -1 and keep the exact fixed sun for repeatability.
+    if (day_cycle_elapsed_sec >= 0.0 && tod_slot >= 0 && cycle_seed_tod_slot_ != tod_slot) {
+        cycle_seed_tod_slot_ = tod_slot;
+        const double preset_phase = tod_slot == 10 ? 0.0
+            : kCompressedNightFraction + (1.0 - 2.0 * kCompressedNightFraction) * (tod_slot + 0.5) / 10.0;
+        cycle_seed_phase_ = preset_phase - cycle_phase;
         cycle_clock_seeded_ = true;
     }
     int doy = cycle_seed_doy_;
@@ -417,7 +501,7 @@ void SkyAndClouds::update_solar_and_weather(
     if (local_phase < kCompressedNightFraction) {
         ha = -PI_D + (local_phase / kCompressedNightFraction) * (PI_D - ha_set);
     } else if (local_phase < kCompressedDayFraction) {
-        ha = -ha_set + ((local_phase - kCompressedNightFraction) / kCompressedDayFraction) * (2.0 * ha_set);
+        ha = -ha_set + ((local_phase - kCompressedNightFraction) / (1.0 - 2.0 * kCompressedNightFraction)) * (2.0 * ha_set);
     } else {
         ha = ha_set + ((local_phase - kCompressedDayFraction) / kCompressedNightFraction) * (PI_D - ha_set);
     }
@@ -466,11 +550,8 @@ void SkyAndClouds::update_solar_and_weather(
     if (baked) {
         atmo_.cloud_cov = std::clamp(baked->cloud_cov, 0.02f, 0.99f);
         atmo_.precip = baked->precip;
-        double base = live_open_meteo
-            ? ground_m + std::max(320.0, static_cast<double>(baked->cloud_base_m))
-            : std::max(static_cast<double>(ground_m + 320.0), static_cast<double>(baked->cloud_base_m) - ground_m * 0.06);
-        atmo_.cloud_base_m = static_cast<float>(std::clamp(base, 720.0, 3400.0));
-        atmo_.cloud_thick_m = std::clamp(baked->cloud_thick_m, 900.0f, 3800.0f);
+        atmo_.cloud_base_m = baked->cloud_base_m;
+        atmo_.cloud_thick_m = baked->cloud_thick_m;
     } else {
         float dyn_osc = 0.055f * std::sin(static_cast<float>(sim_time_sec) * 0.028f) +
                         0.035f * std::cos(static_cast<float>(sim_time_sec) * 0.067f);
@@ -482,12 +563,13 @@ void SkyAndClouds::update_solar_and_weather(
         atmo_.cloud_thick_m = std::lerp(1450.0f, 2450.0f, wx);
     }
     char tod_tag[32];
-    if (tod_slot >= 0 && tod_slot <= 9) {
+    const bool fixed_preview = day_cycle_elapsed_sec < 0.0;
+    if (fixed_preview && tod_slot >= 0 && tod_slot <= 9) {
         atmo_.sun_elev_deg = kTodElDeg[tod_slot];
         atmo_.is_night = false;
         atmo_.sun_dir = tod_slot_sun_dir(tod_slot);
         std::snprintf(tod_tag, sizeof(tod_tag), "TOD %d %s", tod_slot, kTodLabels[tod_slot]);
-    } else if (tod_slot == 10) {
+    } else if (fixed_preview && tod_slot == 10) {
         atmo_.sun_elev_deg = -8.5f;
         atmo_.is_night = true;
         float az = 315.0f * DEG2RAD_F;
@@ -513,8 +595,19 @@ void SkyAndClouds::update_solar_and_weather(
                                      smooth01(0.76f, 0.98f, atmo_.cloud_cov) * 0.12f, 0.0f, 0.64f);
     atmo_.cloud_lit = mix(atmo_.cloud_lit, Vec3(0.84f, 0.90f, 0.98f) * std::lerp(0.78f, 1.0f, day_t), cloud_weather);
     atmo_.cloud_shadow = mix(atmo_.cloud_shadow, Vec3(0.09f, 0.115f, 0.165f) * std::lerp(0.72f, 1.0f, day_t), cloud_weather);
-    float haze_mult = baked ? std::clamp(baked->haze_mult, 0.55f, 2.2f) : std::lerp(0.82f, 2.35f, wx);
-    atmo_.haze_density = std::clamp(0.000014f * fog_regime_mult * haze_mult * std::lerp(1.22f, 0.88f, high_t), 0.000009f, 0.000095f);
+    // Haze is driven by the published weather model, not by a fixed constant.
+    // Visibility sets the baseline extinction; cloud, precipitation, local cloud
+    // fraction and humidity from the solver modulate it in real time.
+    float rho = 0.32f / std::max(2500.0f, baked ? baked->visibility_m : 30000.0f);
+    if (baked) rho *= 0.75f + 0.45f * baked->cloud_cov + 1.35f * baked->precip;
+    if (local_air) {
+        const float humid = static_cast<float>(std::clamp((local_air->relative_humidity - 0.55) / 0.45, 0.0, 1.0));
+        const float drizzle = static_cast<float>(std::clamp(local_air->precipitation_mm_hr / 12.0, 0.0, 1.0));
+        rho *= 0.85f + 0.90f * local_air->local_cloud_frac + 0.75f * humid + 0.35f * drizzle;
+        if (local_air->in_cloud) rho = std::max(rho, 0.000060f);
+    }
+    rho *= fog_regime_mult * std::lerp(1.15f, 0.82f, high_t);
+    atmo_.haze_density = std::clamp(rho, 0.000005f, 0.000120f);
     atmo_.exposure = std::lerp(1.12f, std::lerp(1.18f, 1.14f, high_t), day_t);
 
     char buf[160];
@@ -522,7 +615,7 @@ void SkyAndClouds::update_solar_and_weather(
     std::snprintf(buf, sizeof(buf), "%s | SUN %+.1f deg | %s %d%% @ %dm%s",
         tod_tag, atmo_.sun_elev_deg, wx_tag,
         static_cast<int>(atmo_.cloud_cov * 100.0f), static_cast<int>(atmo_.cloud_base_m),
-        baked ? (live_open_meteo ? " | LIVE OPEN-METEO" : " | BAKED ERA5") : "");
+        live_open_meteo ? " | OPEN-METEO INPUT" : " | REGIONAL MODEL");
     atmo_.hud_wx_line = buf;
     update_reflection_map_if_needed(day_cycle_elapsed_sec >= 0.0 ? elapsed : sim_time_sec);
 }
@@ -622,7 +715,7 @@ void SkyAndClouds::render_clouds_and_post(
     GLuint cloud_noise_tex, GLuint cloud_vol_tex, GLuint cloud_detail_tex, GLuint lut_tex,
     GLuint atmo_field_tex, GLuint atmo_terrain_tex, const Vec4 &atmo_domain,
     GLuint local_atmo_field_tex, GLuint local_atmo_terrain_tex, const Vec4 &local_atmo_domain,
-    float time_sec, const Vec4 &wx_fx, float step_scale, uint64_t atmo_field_gen
+    float time_sec, const Vec4 &wx_fx, float step_scale, GLuint previous_field, GLuint previous_local_field, float field_blend
 ) {
     Vec3 camera_delta{0.0f, 0.0f, 0.0f};
     if (prev_camera_valid_) {
@@ -642,15 +735,25 @@ void SkyAndClouds::render_clouds_and_post(
         camera_forward.z * prev_camera_forward_.z,
         -1.0f, 1.0f);
     const float camera_turn_rad = prev_camera_valid_ ? std::acos(forward_dot) : 0.0f;
-    const float temporal_blend = (!history_valid_ || camera_step_m > 40.0)
+    const auto smooth01 = [](float lo, float hi, float x) {
+        const float u = std::clamp((x - lo) / (hi - lo), 0.0f, 1.0f);
+        return u * u * (3.0f - 2.0f * u);
+    };
+    // Fast camera moves fade accumulation gradually instead of dropping all history
+    // in one frame; this keeps cloud interiors smooth without visible ghost trails.
+    const float temporal_blend = !history_valid_
         ? 0.0f
-        : std::clamp(0.86f - static_cast<float>(camera_step_m) * 0.004f - camera_turn_rad * 1.2f, 0.58f, 0.86f);
+        : std::clamp(0.86f - static_cast<float>(camera_step_m) * 0.004f - camera_turn_rad * 1.2f, 0.58f, 0.86f) *
+          (1.0f - smooth01(25.0f, 120.0f, static_cast<float>(camera_step_m)));
     const float frame_phase = static_cast<float>(std::fmod(static_cast<double>(cloud_frame_idx_++) * 0.618033988749895, 1.0));
     // Blend the cloud renderer's inputs between weather solves. The model
     // snapshot used for flight dynamics and weather readouts stays intact.
     const double cloud_dt = time_sec - cloud_filter_time_;
-    const float blend = cloud_filter_time_ >= 0.0 && cloud_dt >= 0.0 && cloud_dt < 4.0
-        ? static_cast<float>(1.0 - std::exp(-cloud_dt / 1.5)) : 1.0f;
+    // A long frame or a time scrub must never snap cloud parameters to their new
+    // values; cap the per-frame step and let the 1.5 s filter converge naturally.
+    const float blend = cloud_filter_time_ >= 0.0 && cloud_dt >= 0.0
+        ? std::min(static_cast<float>(1.0 - std::exp(-cloud_dt / 1.5)),
+                   cloud_dt >= 4.0 ? 0.25f : 1.0f) : 1.0f;
     cloud_base_ = std::lerp(cloud_base_, atmo_.cloud_base_m, blend);
     cloud_thickness_ = std::lerp(cloud_thickness_, atmo_.cloud_thick_m, blend);
     cloud_coverage_ = std::lerp(cloud_coverage_, atmo_.cloud_cov, blend);
@@ -696,19 +799,10 @@ void SkyAndClouds::render_clouds_and_post(
     glUniform4f(u_cld_local_dom_, local_atmo_domain.x, local_atmo_domain.y,
                 local_atmo_domain.z, local_atmo_domain.w);
     glUniform4f(u_cld_wx_fx_, wx_fx.x, wx_fx.y, wx_fx.z, wx_fx.w);
-    if (atmo_field_gen != last_atmo_field_gen_) {
-        last_atmo_field_gen_ = atmo_field_gen;
-        field_pub_advect_en_ = cloud_advect_en_;
-    }
-    Vec2 field_sub = cloud_advect_en_ - field_pub_advect_en_;
-    const float field_sub_len = std::hypot(field_sub.x, field_sub.y);
-    if (field_sub_len > 250.0f) {
-        const float s = 250.0f / field_sub_len;
-        field_sub.x *= s;
-        field_sub.y *= s;
-    }
     glUniform2f(u_cld_advect_, -cloud_advect_en_.x, -cloud_advect_en_.y);
-    if (u_cld_field_advect_ >= 0) glUniform2f(u_cld_field_advect_, -field_sub.x, -field_sub.y);
+    glUniform1f(u_cld_field_blend_, field_blend);
+    glBindTextureUnit(10, previous_field);
+    glBindTextureUnit(11, previous_local_field);
     glUniform1f(u_cld_fphase_, frame_phase);
 
     glBindTextureUnit(0, cloud_noise_tex);

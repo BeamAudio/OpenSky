@@ -103,7 +103,7 @@ void main() {
     float spec = (s8 * s8) * (1.0 - rough) * 0.9;
     vec3 lit = base * (amb_c + sun_c * ndl) + sun_c * (spec * ndl * (0.25 + metal));
 
-    float mist = clamp(1.0 - exp(-v_dist * max(u_haze_density, 0.000018) * 1.05), 0.0, 0.86);
+    float mist = clamp(1.0 - exp(-v_dist * max(u_haze_density, 0.000007) * 1.05), 0.0, 0.86);
     vec3 haze_c = mix(u_haze_cool * 0.86, u_haze_warm * 1.08, clamp(pow(max(0.0, dot(view_dir, sdir)), 4.0) * 0.45 * day_t, 0.0, 0.65));
     // Aircraft beacons & strobes punch cleanly through aerial haze at long VFR range!
     frag_color = vec4(mix(lit, haze_c, mist * 0.88) + emiss * (1.0 - mist * 0.28), 1.0);

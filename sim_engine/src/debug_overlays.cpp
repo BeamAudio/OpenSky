@@ -307,6 +307,7 @@ void AircraftAndHud::render_debug_overlays(float w, float h, float top, const Re
             case WeatherSource::Live: source = "LIVE"; break;
             case WeatherSource::Manual: source = "MANUAL"; break;
             case WeatherSource::Default: source = "DEFAULT"; break;
+            case WeatherSource::Dynamic: source = "DYNAMIC"; break;
         }
         std::snprintf(line, sizeof(line), "Input: %s   Snapshot: %llu   Shown: %d   Step: %.0f m",
                       source, static_cast<unsigned long long>(generation), visible_markers,

@@ -103,22 +103,23 @@ private:
     bool contains(PixelRect area) const;
     void label(AircraftAndHud &ui, float x, float y, float size, const char *text, bool muted = false);
     void panel(AircraftAndHud &ui, PixelRect area);
-    struct RegionWeatherPreview {
-        int layer = -1;
-        double lon_min = 0, lat_min = 0, lon_max = 0, lat_max = 0;
-        std::unique_ptr<WeatherLibrary> lib;
-        bool terrain_ready = false;
-        std::vector<float> slope_e, slope_n, ridge, basin;
-    };
-    void sync_region_weather_previews(const RegionalAtmosphere *reg_atmo);
-    void draw_globe(const RegionalAtmosphere *reg_atmo, double sim_time_sec);
+    void draw_globe(const RegionalAtmosphere *atmosphere, const std::shared_ptr<const WeatherMapGrid> &forecast,
+                    double sim_time_sec);
 
     const PackReader *pack_ = nullptr;
-    GLuint backdrop_ = 0, land_ = 0, bounds_ = 0, vao_ = 0, font_ = 0, relief_ = 0, region_wx_ = 0;
+    GLuint backdrop_ = 0, land_ = 0, bounds_ = 0, vao_ = 0, font_ = 0, relief_ = 0;
+    struct MapTexture {
+        GLuint id = 0;
+        int width = 0, height = 0;
+        void upload(const WeatherMapGrid &grid);
+    };
+    MapTexture map_weather_, local_map_weather_;
+    uint64_t map_generation_ = 0;
+    std::shared_ptr<const WeatherMapGrid> displayed_forecast_;
+    int forecast_lead_ = -1;
     GLint globe_uniform_ = -1, region_count_uniform_ = -1, aspect_uniform_ = -1;
-    GLint wx_geo_uniform_ = -1, wx_wind_uniform_ = -1, wx_cloud_rain_uniform_ = -1, wx_time_uniform_ = -1;
-    std::vector<RegionWeatherPreview> region_wx_previews_;
-    int wx_preview_state_key_ = -1;
+    GLint wx_geo_uniform_ = -1, wx_local_geo_uniform_ = -1;
+    GLint wx_wind_uniform_ = -1, wx_cloud_rain_uniform_ = -1, wx_time_uniform_ = -1;
     int region_count_ = 0;
     Page page_ = Page::World;
     Request request_ = Request::None;

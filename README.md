@@ -184,7 +184,13 @@ The optional live weather boundary feed can be disabled with `./run_sim.sh --no-
 
 A first-flight guide introduces these steps. During flight the interface overlays are hidden by default; turn them back on in **Settings → In-flight overlays**, or press `T` to show the controls guide. Display mode can be set to windowed, fullscreen, or fullscreen windowed in Settings (applied on restart), while **VSync**, **FPS limit**, and **Flight Yoke & Pedals** settings apply live.
 
-**F2 Balanced 60 FPS** is the default for new installations. It keeps the cockpit instruments at output resolution and adjusts the scene resolution up to the selected limit as frame times allow. On Windows, F1 and F2 use a software deadline by default. **F1 Laptop / Battery** reduces render load further. **F3 High Quality** and **F4 Max Dedicated GPU** increase terrain and cloud detail, with F4 unlocked for high-refresh displays. The function keys apply the same presets as the graphics settings screen.
+There are three quality presets, all with cockpit instruments at 100% output resolution:
+- **F1 iGPU Power Saving** — lowest scene resolution and world detail for minimum power draw.
+- **F2 Balanced 60 FPS** (default) — higher scene and terrain detail with adaptive tuning: the frame budget lowers internal resolution, cloud steps, city distance and vegetation density when frame time or package temperature rises, and restores them when there is headroom. It begins shedding load before 90 °C and hard-clamps at 90 °C to avoid thermal throttling.
+- **F3 High** uses native scene resolution, TAA, high scenery and cloud detail, and an uncapped frame rate.
+- **F4 Ultra** supersamples the scene at 150% linear resolution and uses the highest cloud tier.
+
+The function keys apply the same presets as the graphics settings screen.
 
 ## Architecture
 
@@ -198,7 +204,7 @@ flowchart LR
     Main[Simulation loop] --> Clock[120 Hz simulation clock]
     Clock --> Aircraft[AircraftAndHud and piston systems]
     Aircraft --> JSBSim[JSBSim flight dynamics]
-    Weather[WeatherLibrary and Open-Meteo inputs] --> Model[RegionalAtmosphere worker]
+    Weather[Seasonal climate and Open-Meteo inputs] --> Model[RegionalAtmosphere worker]
     Model --> Snapshot[Published weather snapshots]
     Snapshot --> Aircraft
     Snapshot --> Renderer
@@ -221,7 +227,7 @@ See [system descriptions](docs/SYSTEMS.md) for aircraft ownership, terrain strea
 
 ## Weather system
 
-Weather displayed as current or historical comes from a published in-game model snapshot. When live input is available, Open-Meteo supplies boundary conditions; the local model then evolves wind, cloud, turbulence and precipitation through four terrain-following vertical layers with orographic terrain deflection and valley channeling. The World screen renders an animated GPU flowmap across all installed `.nswx` regions, identifies the input source, and shows when an airport lies outside active regional model coverage. Outlook runs project the current model at +1, +3 and +5 simulation minutes under fixed inputs.
+Weather displayed as current or historical comes from a published in-game model snapshot. When live input is available, Open-Meteo supplies boundary conditions; the local model then evolves wind, cloud, turbulence and precipitation through four terrain-following vertical layers with orographic terrain deflection and valley channeling. The World screen maps surface wind, column cloud cover and surface precipitation inside the published model domain. Its legend identifies the input source and season. Select a completed Outlook card to map +1, +3 or +5 simulation minutes under fixed inputs, or select **Map now** to return to current weather.
 
 The regional CPU solver uses a 384 × 288 × 4 grid, roughly 400 m per horizontal cell in the default corridor. Settings can add an 8 km aircraft-following terrain refinement tile at about 42 m or 21 m spacing. The debug animation's accumulated lines are pathlines traced through published wind values; line placement and flow markers do not imply centimetre-scale physics. Resolution limits, snapshot publication and data provenance are covered in [weather system](docs/WEATHER.md).
 
@@ -261,7 +267,7 @@ OpenSky is based in Spain, with Aragón and Catalunya together in the baseline r
 | Right mouse drag | Look around |
 | `Esc` / `Space` | Pause and open the World screen |
 | `T` | Toggle the in-flight controls guide |
-| `F1`–`F4` | Change graphics quality tier |
+| `F1`–`F3` | Change graphics quality preset |
 
 The in-game **Controls** page lists additional cockpit, camera and system keys.
 
@@ -271,8 +277,9 @@ OpenSky supports plug-and-play USB HID flight yokes, joysticks, rudder pedals (i
 
 - **Multi-device support:** use a flight yoke together with separate USB rudder pedals and throttle/mixture quadrants simultaneously.
 - **Settings & calibration:** configure **Mode (`Direct Yoke` vs `Flight Assist`)**, **Deadzone**, **S-Curve**, axis **Invert** toggles, **Rescan**, and one-click **Center Yoke** zero-point tare calibration in **Settings**.
-- **Buttons & POV hat:** trigger/south grip applies wheel brakes, thumb button toggles parking brake, rocker switches adjust elevator trim and flaps, and the POV hat pans the view.
+- **Buttons & POV hat:** trigger/south grip applies wheel brakes, thumb button toggles parking brake, rocker switches adjust elevator trim and flaps, and the POV hat pans the view. On the Pro Flight Yoke the **A1/A2 triggers (raw buttons 8/9) zoom the cockpit view in/out**, and the flap rocker uses the correct Saitek polarity.
 - **Cursor yoke (`Y`):** available anytime when flying with a mouse or trackpad.
+- **Saitek/Logitech Pro Flight panels:** the Switch, Multi and Radio panels are detected over HID on Windows and Linux. The Multi panel's mode dial drives the altitude/VS/IAS/heading/course bugs, its buttons drive the autopilot and autothrottle, its flaps/trim levers move the surfaces, and its display shows the tuned bug and AP annunciators. If the LEDs stay dark on Windows while the buttons work, disable `EnhancedPowerManagementEnabled` for the panel's USB device (VID `06A3` / PID `0D06`) and replug it — Windows USB power management is a known cause of blank Saitek displays.
 
 ## Data and licenses
 

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cmath>
 #include <cstdint>
 
@@ -96,10 +97,12 @@ public:
             }
         }
 
+        // Begin shedding load well before 90 C so the package never reaches the
+        // hard throttle point. Full pressure at 88 C, hard clamp at 90 C.
         const float thermal_p = (package_temp_c > 0.0)
-            ? std::clamp(static_cast<float>((package_temp_c - 82.0) / 9.0), 0.0f, 1.0f)
+            ? std::clamp(static_cast<float>((package_temp_c - 78.0) / 10.0), 0.0f, 1.0f)
             : 0.0f;
-        const double soft_budget_ms = 14.9 - thermal_p * 2.6;
+        const double soft_budget_ms = 14.6 - thermal_p * 3.0;
         const double recover_budget_ms = soft_budget_ms - 1.4;
 
         if ((frame - start_frame_) >= 24 && (now - last_eval_s_) >= 0.25) {
@@ -124,18 +127,34 @@ public:
                 (pressure_ >= 0.58f || consec_missed_ >= 4 || missed_ >= 8 || gpu_ema_ms_ > soft_budget_ms + 0.9) &&
                 pixels_ > min_pix) {
                 const int step = (pixels_ >= 76 && pressure_ >= 0.55f) ? 14 : ((pixels_ >= 60) ? 10 : 6);
+                const int previous = pixels_;
                 pixels_ = std::max(min_pix, pixels_ - step);
+                std::fprintf(stderr, "[BUDGET] scene %d%% -> %d%% (gpu %.1f ms, temp %.0f C)\n",
+                             previous, pixels_, gpu_ema_ms_, package_temp_c);
                 last_resize_s_ = now;
                 reset_samples(now);
             } else if ((now - last_resize_s_) >= 2.2 && pressure_ <= 0.20f && gpu_ema_ms_ < recover_budget_ms &&
                        missed_ <= 2 && thermal_p < 0.20f && pixels_ < ceiling_) {
                 const int step = (pixels_ >= 76) ? 8 : 6;
+                const int previous = pixels_;
                 pixels_ = std::min(ceiling_, pixels_ + step);
+                std::fprintf(stderr, "[BUDGET] scene %d%% -> %d%% (recovered)\n", previous, pixels_);
                 last_resize_s_ = now;
                 reset_samples(now);
             }
 
-            if (!reduced_detail_ && ((pressure_ >= 0.85f && pixels_ <= min_pix) || thermal_p >= 0.85f)) {
+            if (package_temp_c >= 90.0) {
+                // Hard thermal guard: stay at the smallest internal buffer and
+                // minimum continuous detail until the package cools.
+                pressure_ = 1.0f;
+                if (pixels_ > 36 || !reduced_detail_) {
+                    pixels_ = 36;
+                    reduced_detail_ = true;
+                    last_resize_s_ = now;
+                    reset_samples(now);
+                }
+            }
+            if (!reduced_detail_ && ((pressure_ >= 0.85f && pixels_ <= min_pix) || thermal_p >= 0.75f)) {
                 reduced_detail_ = true;
                 reset_samples(now);
             } else if (reduced_detail_ && pressure_ <= 0.45f && thermal_p <= 0.45f &&
@@ -151,7 +170,11 @@ public:
         };
         decision_.pixel_percent = pixels_;
         decision_.load_pressure = pressure_;
-        decision_.cloud_step_scale = 1.0f - 0.22f * s01(0.06f, 0.62f, pressure_);
+        // Keep the raymarch step count fixed: changing it rewrites the cloud
+        // integration and blue-noise pattern, which reads as a visible pop.
+        // Adaptive headroom comes from zero-realloc scene resolution and the
+        // terrain/city/vegetation scales instead.
+        decision_.cloud_step_scale = 1.0f;
         decision_.terrain_lod_scale = 1.0f - 0.18f * s01(0.10f, 0.68f, pressure_);
         decision_.city_dist_scale = 1.0f - 0.26f * s01(0.12f, 0.75f, pressure_);
         decision_.veg_density_scale = 1.0f - 0.40f * s01(0.15f, 0.78f, pressure_);

@@ -49,7 +49,7 @@ vec4 reconstruct_cloud(float scene_depth) {
     // Edge-preserving 4-diagonal algebraic bilateral filter for smooth, noise-free cloud upscaling.
     float cl = dot(cloud.rgb, vec3(0.299, 0.587, 0.114));
     if (cloud.a > 0.002) {
-        vec2 px = 0.85 / vec2(csize);
+        vec2 px = 1.25 / vec2(csize);
         vec4 n0 = texture(u_cloud_tex, v_uv + vec2( px.x,  px.y));
         vec4 n1 = texture(u_cloud_tex, v_uv + vec2(-px.x,  px.y));
         vec4 n2 = texture(u_cloud_tex, v_uv + vec2( px.x, -px.y));
@@ -67,7 +67,7 @@ vec4 reconstruct_cloud(float scene_depth) {
         float w2 = 1.0 / (1.0 + da2 * da2 * 14.0 + rl2 * rl2 * 3.2);
         float w3 = 1.0 / (1.0 + da3 * da3 * 14.0 + rl3 * rl3 * 3.2);
         vec4 smooth_c = (cloud + n0 * w0 + n1 * w1 + n2 * w2 + n3 * w3) / (1.0 + w0 + w1 + w2 + w3);
-        cloud = mix(cloud, smooth_c, 0.65);
+        cloud = mix(cloud, smooth_c, 0.75);
     }
 
     if (scene_depth <= 0.000001) return cloud;
@@ -143,7 +143,7 @@ void main() {
     // clouds_qres.frag already stops rays conservatively at static terrain depth;
     // fade the distant cloud/rain veil off close aircraft meshes (<~25m)
     // using live Reverse-Z scene depth while keeping nearby terrain fully occluded in IMC clouds.
-    float fg_clear = 1.0 - smoothstep(0.0042, 0.0110, d_here);
+    float fg_clear = 1.0 - smoothstep(0.0060, 0.0130, d_here);
     vec3 hdr = scene * (1.0 - cld.a * fg_clear) + cld.rgb * fg_clear;
 
     // A broad atmospheric glow uses the already sampled cloud and depth data.

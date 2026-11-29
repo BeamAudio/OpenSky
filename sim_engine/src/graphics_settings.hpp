@@ -30,7 +30,9 @@ struct GraphicsSettings {
     int aircraft_detail = 0; // Standard, High
     int weather_detail = 0; // Follow preset, Very Low, Low, Medium, Medium-High, High, Very High, Ultra
     int cloud_res_percent = 0; // 0 = Auto (preset %), or 35..100% linear cloud buffer scale (4K-friendly)
-    int weather_grid_detail = 0; // 0: regional only, 1: 192^2 local tile, 2: 384^2 local tile
+    // Manual weather simulation level: 0 regional only, 1/2 local 192²/384², 3/4 denser regional grids.
+    int weather_grid_detail = 0;
+    int weather_season = -1; // -1 = AUTO (UTC month), 0..3 = Winter/Spring/Summer/Autumn local tile
     int terrain_detail = 0; // 0 = Follow preset, 1 = Fast, 2 = Balanced, 3 = High, 4 = Extreme
     int world_detail = 0; // 0 = Follow preset, 1 = Sparse, 2 = Medium, 3 = High, 4 = Max Cities & Traffic
     int vegetation_detail = 0; // 0 = Follow preset, 1 = Minimal, 2 = Standard, 3 = High, 4 = Dense
@@ -64,7 +66,8 @@ inline void clamp_graphics_settings(GraphicsSettings &settings) {
     settings.aircraft_detail = std::clamp(settings.aircraft_detail, 0, 1);
     settings.weather_detail = std::clamp(settings.weather_detail, 0, 7);
     settings.cloud_res_percent = settings.cloud_res_percent <= 0 ? 0 : std::clamp(settings.cloud_res_percent, 35, 100);
-    settings.weather_grid_detail = std::clamp(settings.weather_grid_detail, 0, 2);
+    settings.weather_grid_detail = std::clamp(settings.weather_grid_detail, 0, 4);
+    settings.weather_season = std::clamp(settings.weather_season, -1, 3);
     settings.terrain_detail = std::clamp(settings.terrain_detail, 0, 4);
     settings.world_detail = std::clamp(settings.world_detail, 0, 4);
     settings.vegetation_detail = std::clamp(settings.vegetation_detail, 0, 4);
@@ -86,14 +89,14 @@ inline void clamp_graphics_settings(GraphicsSettings &settings) {
 }
 
 inline void apply_graphics_profile(GraphicsSettings &settings, int profile_id) {
-    // 0 = Laptop / Battery Saver, 1 = Balanced 60 FPS, 2 = High Quality, 3 = Max Dedicated GPU
+    // All presets keep the cockpit at native output resolution.
     profile_id = std::clamp(profile_id, 0, 3);
     settings.quality_preset = profile_id;
+    settings.cockpit_native = true;
     if (profile_id == 0) {
-        settings.pixel_percent = 38;
+        settings.pixel_percent = 40;
         settings.aa_mode = 0;
-        settings.terrain_lod_percent = 225;
-        settings.cockpit_native = false;
+        settings.terrain_lod_percent = 200;
         settings.aircraft_detail = 0;
         settings.weather_detail = 1;
         settings.cloud_res_percent = 0;
@@ -105,10 +108,9 @@ inline void apply_graphics_profile(GraphicsSettings &settings, int profile_id) {
         settings.vsync = kLaptopVsync;
         settings.fps_limit = 60;
     } else if (profile_id == 1) {
-        settings.pixel_percent = 100;
+        settings.pixel_percent = 65;
         settings.aa_mode = 1;
-        settings.terrain_lod_percent = 300;
-        settings.cockpit_native = true;
+        settings.terrain_lod_percent = 240;
         settings.aircraft_detail = 0;
         settings.weather_detail = 0;
         settings.cloud_res_percent = 0;
@@ -119,28 +121,12 @@ inline void apply_graphics_profile(GraphicsSettings &settings, int profile_id) {
         settings.anisotropy = 8;
         settings.vsync = kLaptopVsync;
         settings.fps_limit = 60;
-    } else if (profile_id == 2) {
-        settings.pixel_percent = 68;
-        settings.aa_mode = 2;
-        settings.terrain_lod_percent = 300;
-        settings.cockpit_native = true;
-        settings.aircraft_detail = 1;
-        settings.weather_detail = 0;
-        settings.cloud_res_percent = 0;
-        settings.weather_grid_detail = 1;
-        settings.terrain_detail = 0;
-        settings.world_detail = 0;
-        settings.vegetation_detail = 0;
-        settings.anisotropy = 4;
-        settings.vsync = true;
-        settings.fps_limit = 60;
     } else {
-        settings.pixel_percent = 125;
+        settings.pixel_percent = profile_id == 3 ? 150 : 100;
         settings.aa_mode = 2;
         settings.terrain_lod_percent = 450;
-        settings.cockpit_native = true;
         settings.aircraft_detail = 1;
-        settings.weather_detail = 7;
+        settings.weather_detail = profile_id == 3 ? 7 : 6;
         settings.cloud_res_percent = 0;
         settings.weather_grid_detail = 2;
         settings.terrain_detail = 4;
@@ -168,6 +154,7 @@ inline GraphicsSettings load_graphics_settings() {
         else if (key == "weather_detail") settings.weather_detail = value;
         else if (key == "cloud_res_percent") settings.cloud_res_percent = value;
         else if (key == "weather_grid_detail") settings.weather_grid_detail = value;
+        else if (key == "weather_season") settings.weather_season = value;
         else if (key == "terrain_detail") settings.terrain_detail = value;
         else if (key == "world_detail") settings.world_detail = value;
         else if (key == "vegetation_detail") settings.vegetation_detail = value;
@@ -212,6 +199,7 @@ inline void save_graphics_settings(const GraphicsSettings &input) {
             << "weather_detail " << settings.weather_detail << '\n'
             << "cloud_res_percent " << settings.cloud_res_percent << '\n'
             << "weather_grid_detail " << settings.weather_grid_detail << '\n'
+            << "weather_season " << settings.weather_season << '\n'
             << "terrain_detail " << settings.terrain_detail << '\n'
             << "world_detail " << settings.world_detail << '\n'
             << "vegetation_detail " << settings.vegetation_detail << '\n'

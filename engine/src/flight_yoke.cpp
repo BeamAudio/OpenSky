@@ -53,6 +53,8 @@ enum LogicalBtn : int {
     LBTN_FLAPS_UP = 5,
     LBTN_PARK_BRK = 6,
     LBTN_AP_DISC = 7,
+    LBTN_ZOOM_IN = 8,   // Saitek/Logitech yoke A1 trigger
+    LBTN_ZOOM_OUT = 9,  // Saitek/Logitech yoke A2 trigger
 };
 
 std::string to_lower_ascii(std::string s) {
@@ -94,6 +96,8 @@ int map_win_button(int idx) {
         case 5: return LBTN_FLAPS_UP;
         case 6: return LBTN_RECENTER;
         case 7: return LBTN_AP_DISC;
+        case 8: return LBTN_ZOOM_IN;
+        case 9: return LBTN_ZOOM_OUT;
         default: return -1;
     }
 }
@@ -134,6 +138,14 @@ int map_evdev_button(uint16_t code) {
         case BTN_START:
         case BTN_THUMBR:
             return LBTN_AP_DISC;
+        case BTN_BASE3:
+        case BTN_TRIGGER_HAPPY1:
+        case BTN_TRIGGER_HAPPY3:
+            return LBTN_ZOOM_IN;
+        case BTN_BASE4:
+        case BTN_TRIGGER_HAPPY2:
+        case BTN_TRIGGER_HAPPY4:
+            return LBTN_ZOOM_OUT;
         default:
             return -1;
     }
@@ -146,6 +158,11 @@ YokeDeviceRole YokeDeviceState::classify_role(const std::string &dev_name,
                                              const std::array<YokeAxisCalib, kMaxAbs> &ax,
                                              bool has_joystick_btns, bool has_gamepad_btns) {
     const std::string low = to_lower_ascii(dev_name);
+    const bool saitek_family = contains_ci(low, "saitek") || contains_ci(low, "logitech");
+    const bool saitek_hotas = saitek_family &&
+        (contains_ci(low, "x52") || contains_ci(low, "x55") || contains_ci(low, "x56") ||
+         contains_ci(low, "cyborg") || contains_ci(low, "flight force") || contains_ci(low, "hotas"));
+    if (saitek_hotas) return YokeDeviceRole::YokeOrStick;
     if (contains_ci(low, "rudder") || contains_ci(low, "pedal")) {
         return YokeDeviceRole::RudderPedals;
     }
@@ -167,6 +184,11 @@ void YokeDeviceState::assign_default_mapping(bool has_joystick_btns, bool has_ga
     roll_axis = pitch_axis = rudder_axis = throttle_axis = mixture_axis = -1;
     brake_left_axis = brake_right_axis = hat_x_axis = hat_y_axis = -1;
     role = classify_role(name, axes, has_joystick_btns, has_gamepad_btns);
+    // Pro Flight Yoke rockers report flap-down on raw button 4 and flap-up on
+    // raw button 5, opposite to the generic mapping. Keep other devices as-is.
+    const std::string low = to_lower_ascii(name);
+    invert_flaps = (contains_ci(low, "saitek") || contains_ci(low, "logitech")) &&
+                   contains_ci(low, "yoke") && role == YokeDeviceRole::YokeOrStick;
 
     auto has = [&](int c) { return c >= 0 && c < kMaxAbs && axes[static_cast<size_t>(c)].present; };
     if (role == YokeDeviceRole::RudderPedals) {
@@ -327,10 +349,12 @@ YokeState FlightYokeInput::evaluate_devices(std::vector<YokeDeviceState> &device
         auto edge = [&](int slot) { return d.buttons[slot] && !d.prev_buttons[slot]; };
         if (d.buttons[LBTN_BRAKE]) st.brake_held = true;
         if (edge(LBTN_PARK_BRK)) st.parking_brake_pressed = true;
-        if (edge(LBTN_FLAPS_DN)) st.flaps_down_pressed = true;
-        if (edge(LBTN_FLAPS_UP)) st.flaps_up_pressed = true;
+        if (edge(d.invert_flaps ? LBTN_FLAPS_UP : LBTN_FLAPS_DN)) st.flaps_down_pressed = true;
+        if (edge(d.invert_flaps ? LBTN_FLAPS_DN : LBTN_FLAPS_UP)) st.flaps_up_pressed = true;
         if (edge(LBTN_RECENTER)) st.recenter_pressed = true;
         if (edge(LBTN_AP_DISC)) st.ap_disc_pressed = true;
+        if (edge(LBTN_ZOOM_IN)) st.zoom_in_pressed = true;
+        if (edge(LBTN_ZOOM_OUT)) st.zoom_out_pressed = true;
         st.trim_rate += (d.buttons[LBTN_TRIM_UP] ? 1.0 : 0.0) - (d.buttons[LBTN_TRIM_DN] ? 1.0 : 0.0);
         d.prev_buttons = d.buttons;
     }
@@ -790,7 +814,21 @@ bool FlightYokeInput::run_selftest() {
         return false;
     }
 
-    std::printf("[YOKE SELFTEST OK] Evdev device classification, asymmetric tare calibration, pedal brakes & S-curve verified\n");
+    // 4. A1/A2 triggers produce zoom edges; the Saitek rocker swap yields the
+    //    correct flap direction without changing the generic button mapping.
+    YokeDeviceState triggers = yoke;
+    triggers.invert_flaps = true;
+    triggers.prev_buttons.fill(false);
+    triggers.buttons[LBTN_ZOOM_IN] = true;
+    triggers.buttons[LBTN_FLAPS_UP] = true; // physically flap-down on a Saitek yoke
+    std::vector<YokeDeviceState> single{triggers};
+    const YokeState s2 = evaluate_devices(single, cfg);
+    if (!s2.zoom_in_pressed || s2.zoom_out_pressed ||
+        !s2.flaps_down_pressed || s2.flaps_up_pressed) {
+        return false;
+    }
+
+    std::printf("[YOKE SELFTEST OK] Evdev classification, tare calibration, pedal brakes, S-curve, A1/A2 zoom & Saitek flap polarity verified\n");
     return true;
 }
 

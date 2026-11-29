@@ -7,7 +7,9 @@ layout(binding = 4) uniform sampler3D u_windscreen_rain_front; // Four physicall
 layout(binding = 5) uniform sampler3D u_windscreen_rain_side;
 layout(binding = 6) uniform sampler2D u_output_lut;
 layout(binding = 7) uniform sampler2D u_backdrop_tex; // Resolved linear HDR world+sky for true optical raindrop refraction!
-layout(binding = 8) uniform sampler2D u_windshield_sim; // 256x160 GPU 2D shallow-water fluid & wiper simulation (R=h, GB=vel, A=wet)
+layout(binding = 8) uniform sampler2D u_windshield_sim;     // front 256x160 fluid PDE (R=h, GB=vel, A=wet)
+layout(binding = 9) uniform sampler2D u_windshield_sim_side; // lateral 128x80, same model
+layout(binding = 10) uniform sampler2D u_windshield_sim_rear; // rear 128x80, same model
 
 uniform vec3 u_sun_dir;
 uniform vec3 u_haze_cool;
@@ -569,20 +571,34 @@ void main() {
                 } else {
                     flow_dir = normalize(vec2((v_obj_pos.x) * 0.25 * speed01, 1.0));
                 }
-                // Sample live 256x160 GPU fluid film on side & rear panes too (mirrored seamless coords, unwiped)!
-                const vec2 sim_px = vec2(1.0 / 256.0, 1.0 / 160.0);
+                // Each lateral/rear pane has its own 128x80 fluid PDE using the same
+                // model as the windshield, with crosswind/gravity flow and no wiper holes.
+                const vec2 sim_px = vec2(1.0 / 128.0, 1.0 / 80.0);
                 vec2 s_raw = is_side ? vec2(-pane_m.y * 0.72, pane_m.x * 0.65) : (pane_m * vec2(0.85, 0.85));
-                vec2 s_uv = clamp(abs(fract(s_raw * 0.5 + 0.5) * 2.0 - 1.0) * 0.84 + 0.08, vec2(0.04), vec2(0.96));
-                vec4 sc  = texture(u_windshield_sim, s_uv);
-                float hL = texture(u_windshield_sim, s_uv - vec2(sim_px.x, 0.0)).r;
-                float hR = texture(u_windshield_sim, s_uv + vec2(sim_px.x, 0.0)).r;
-                float hD = texture(u_windshield_sim, s_uv - vec2(0.0, sim_px.y)).r;
-                float hU = texture(u_windshield_sim, s_uv + vec2(0.0, sim_px.y)).r;
+                vec2 s_uv = clamp(s_raw / vec2(1.6, 1.4) + 0.5, vec2(0.04), vec2(0.96));
+                vec4 sc;
+                float hL, hR, hD, hU;
+                if (is_side) {
+                    sc  = texture(u_windshield_sim_side, s_uv);
+                    hL = texture(u_windshield_sim_side, s_uv - vec2(sim_px.x, 0.0)).r;
+                    hR = texture(u_windshield_sim_side, s_uv + vec2(sim_px.x, 0.0)).r;
+                    hD = texture(u_windshield_sim_side, s_uv - vec2(0.0, sim_px.y)).r;
+                    hU = texture(u_windshield_sim_side, s_uv + vec2(0.0, sim_px.y)).r;
+                } else {
+                    sc  = texture(u_windshield_sim_rear, s_uv);
+                    hL = texture(u_windshield_sim_rear, s_uv - vec2(sim_px.x, 0.0)).r;
+                    hR = texture(u_windshield_sim_rear, s_uv + vec2(sim_px.x, 0.0)).r;
+                    hD = texture(u_windshield_sim_rear, s_uv - vec2(0.0, sim_px.y)).r;
+                    hU = texture(u_windshield_sim_rear, s_uv + vec2(0.0, sim_px.y)).r;
+                }
                 vec2 grad_sim = vec2(hR - hL, hD - hU) * 14.5;
                 vec2 s_uv_n = side_glass_film_normals(base_uv, flow_dir, flow_in.xy, sim_time, speed01);
                 float sheet_base = wet * mix(0.32, 0.86, smoothstep(0.6, 8.0, rain_mm));
-                film_sheet = clamp(max(sheet_base, smoothstep(0.03, 0.32, sc.r) * 0.85), 0.0, 1.0);
-                sheet_nrm = clamp(mix(vec2(s_uv_n.x, -s_uv_n.y), grad_sim, 0.65) * film_sheet, vec2(-1.35), vec2(1.35));
+                film_sheet = clamp(max(sheet_base, smoothstep(0.02, 0.26, max(sc.r, sc.a * 0.6)) * 0.92), 0.0, 1.0);
+                sheet_nrm = clamp(mix(vec2(s_uv_n.x, -s_uv_n.y), grad_sim, 0.82) * film_sheet, vec2(-1.35), vec2(1.35));
+                // Gate procedural beads/rivulets with the live fluid sheet, as on the windshield.
+                sim_fill = clamp(smoothstep(0.012, 0.16, max(sc.r, sc.a * 0.65)), 0.0, 1.0);
+                if (length(sc.gb) > 0.05) flow_dir = normalize(mix(flow_dir, normalize(sc.gb), 0.55));
             }
 
             float rain_dens = clamp((0.24 + 0.46 * wet + 0.26 * heavy_rain) * mix(0.04, 1.0, sim_fill), 0.0, 0.94);

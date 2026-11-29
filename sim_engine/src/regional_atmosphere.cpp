@@ -255,6 +255,7 @@ void RegionalAtmosphere::sync_region(double lat_deg, double lon_deg) {
             latch_weather();
             // Keep the outgoing field available for flight sampling and interpolation while the new grid starts.
             handoff_weather_ = std::move(frame_weather_);
+            handoff_start_time_ = -1.0;
         }
         weather_world_frame_ = world;
         min_e_ = world->min_e;
@@ -336,6 +337,7 @@ void RegionalAtmosphere::shutdown() {
     pending_weather_ = {};
     staging_weather_ = {};
     handoff_weather_ = {};
+    handoff_start_time_ = -1.0;
     weather_world_frame_.reset();
 }
 
@@ -371,7 +373,8 @@ void RegionalAtmosphere::finish_weather_model_initialization() {
     latch_weather();
     upload_field(frame_weather_.solved_time, true);
     weather_textures_ready_ = true;
-    handoff_weather_ = {};
+    if (!handoff_weather_.grid.empty() && handoff_start_time_ < 0.0)
+        handoff_start_time_ = frame_weather_.solved_time;
 }
 
 void RegionalAtmosphere::live_weather_worker() {
@@ -1269,6 +1272,7 @@ void RegionalAtmosphere::initialize_weather_model() {
     const float init_solar = std::clamp(solver_.sun.y, 0.0f, 1.0f);
     static constexpr float layer_wind_scale[nspain::NSWX_LEVELS] = {0.82f, 0.94f, 1.08f, 1.28f};
     const auto &previous = handoff_weather_;
+    const bool inherit_previous = handoff_start_time_ < 0.0 && !previous.grid.empty();
     const auto initialize_layer = [&](int lev) {
         const float agl = nspain::NSWX_LEVEL_AGL_M[lev];
         const float h_fac = std::exp(-agl / 1350.0f);
@@ -1299,13 +1303,13 @@ void RegionalAtmosphere::initialize_weather_model() {
                 ridge * 0.05f + basin * 0.035f, 0.0f, 1.0f);
             c.rain_mm_hr = synoptic_weather_.precip_mm_hr * smooth01(0.36f, 0.92f, c.cloud_fraction) * rh;
             c.tke = 0.06f + synoptic_weather_.turb_scale * 0.24f;
-            if (!previous.grid.empty()) {
+            if (inherit_previous) {
                 const double lon = world.anchor_lon + (min_e_ + dx * (i % grid_w_)) / world.metres_lon;
                 const double lat = world.anchor_lat + (min_n_ + dy * (i / grid_w_)) / world.metres_lat;
                 const double old_e = (lon - previous.anchor_lon) * previous.metres_lon;
                 const double old_n = (lat - previous.anchor_lat) * previous.metres_lat;
                 // Preserve overlapping air masses and taper only near the edge
-                // of the outgoing observation-free boundary.
+                // of the outgoing grid.
                 const float weight = smooth01(0.0f, 5000.0f, static_cast<float>(distance_inside(previous, old_e, old_n)));
                 if (weight > 0.0f)
                     c = blend_cells(c, sample_weather_model(previous, old_e, old_n, agl, false), weight);
@@ -1352,7 +1356,7 @@ void RegionalAtmosphere::initialize_weather_model() {
     solver_.regime_ = regime_;
     solver_.solver_rng_.seed(solver_seed_ ? *solver_seed_ : hardware_entropy_seed(this));
     solver_.seed_dynamic_cells();
-    if (!previous.grid.empty()) {
+    if (inherit_previous) {
         int retained_cells = 0;
         for (int i = 0; i < previous.cell_count; ++i) {
             DynamicCell cell = previous.cells[i];
@@ -2338,6 +2342,10 @@ void RegionalAtmosphere::update_field(const Vec3 &sun_dir, double sim_time_sec, 
         sync_region(live_lat_, live_lon_);
     if (!poll_weather_model_initialization()) return;
     if (weather_model_ready_) latch_weather();
+    if (handoff_start_time_ >= 0.0 && sim_time_sec >= handoff_start_time_ + 2.0) {
+        handoff_weather_ = {};
+        handoff_start_time_ = -1.0;
+    }
     if (local_refinement_pending_ && weather_model_ready_ && !force && !dirty_) {
         stop_weather_worker();
         initialize_local_weather_model();
@@ -2562,10 +2570,18 @@ LocalAirSample RegionalAtmosphere::sample_at(
     else if (agl < 4500.0) out.atmo_layer = 2;
     else out.atmo_layer = 3;
 
+    const double old_e = (lon_deg - handoff_weather_.anchor_lon) * handoff_weather_.metres_lon;
+    const double old_n = (lat_deg - handoff_weather_.anchor_lat) * handoff_weather_.metres_lat;
+    const float handoff_weight = has_model() && handoff_start_time_ >= 0.0 &&
+        distance_inside(handoff_weather_, old_e, old_n) >= 0.0
+        ? 1.0f - smooth01(0.0f, 2.0f, static_cast<float>(sim_time_sec - handoff_start_time_))
+        : 0.0f;
     SimWeatherCell sim_cell{};
     WeatherCell cell{};
     if (model_here) {
         sim_cell = sample_weather_model(frame, east_m, north_m, agl);
+        if (handoff_weight > 0.0f)
+            sim_cell = blend_cells(sim_cell, sample_weather_model(handoff_weather_, old_e, old_n, agl), handoff_weight);
         cell.u = sim_cell.u;
         cell.v = sim_cell.v;
         cell.w = sim_cell.w;
@@ -2575,6 +2591,16 @@ LocalAirSample RegionalAtmosphere::sample_at(
     float dyn_cloud = 0.0f, dyn_rain = 0.0f, dyn_w = 0.0f, dyn_oe = 0.0f, dyn_on = 0.0f, dyn_tke = 0.0f;
     if (model_here) evaluate_dynamic_cells(frame, east_m, north_m, agl,
                            dyn_cloud, dyn_rain, dyn_w, dyn_oe, dyn_on, dyn_tke);
+    if (model_here && handoff_weight > 0.0f) {
+        float cloud, rain, up, east, north, tke;
+        evaluate_dynamic_cells(handoff_weather_, old_e, old_n, agl, cloud, rain, up, east, north, tke);
+        dyn_cloud = std::lerp(dyn_cloud, cloud, handoff_weight);
+        dyn_rain = std::lerp(dyn_rain, rain, handoff_weight);
+        dyn_w = std::lerp(dyn_w, up, handoff_weight);
+        dyn_oe = std::lerp(dyn_oe, east, handoff_weight);
+        dyn_on = std::lerp(dyn_on, north, handoff_weight);
+        dyn_tke = std::lerp(dyn_tke, tke, handoff_weight);
+    }
     double we = cell.u + dyn_oe, wn = cell.v + dyn_on;
     if (!model_here && live_weather_available() && !manual_weather_override_) {
         const double dir = ws.wind_dir_from_deg * DEG2RAD_D;

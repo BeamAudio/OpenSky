@@ -436,6 +436,7 @@ private:
     double local_center_e_ = 0.0, local_center_n_ = 0.0;
     WeatherPublication frame_weather_, pending_weather_, staging_weather_;
     WeatherPublication handoff_weather_;
+    double handoff_start_time_ = -1.0;
     mutable std::mutex weather_publish_mtx_;
     uint64_t weather_generation_ = 0;
     uint64_t local_terrain_generation_ = 0;

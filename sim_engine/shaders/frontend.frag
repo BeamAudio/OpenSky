@@ -146,9 +146,9 @@ void main() {
                 vec4 wx;
                 if (sample_model(degrees, wx)) {
                     color = mix(color, vec3(.89, .93, .97), .65 * clamp(wx.z, 0.0, 1.0));
-                    vec3 precip = mix(vec3(.17,.71,.56), vec3(.98,.76,.20), smoothstep(.2, 3.0, wx.w));
-                    precip = mix(precip, vec3(.94,.24,.28), smoothstep(3.0, 12.0, wx.w));
-                    color = mix(color, precip, .82 * smoothstep(.02, .25, wx.w));
+                    vec3 precip = mix(vec3(.17,.71,.56), vec3(.98,.76,.20), smoothstep(.2, 8.0, wx.w));
+                    precip = mix(precip, vec3(.94,.24,.28), smoothstep(8.0, 28.0, wx.w));
+                    color = mix(color, precip, .62 * smoothstep(.02, 1.2, wx.w) + .16 * smoothstep(8.0, 28.0, wx.w));
                 }
             }
             if (u_wx_wind) {

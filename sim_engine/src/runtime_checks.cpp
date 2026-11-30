@@ -282,7 +282,9 @@ bool world_check(PackReader &pack, bool gpu, bool full_outlook) {
                 if (!entry.map || entry.map->width != weather.grid_width() ||
                     entry.map->height != weather.grid_height() ||
                     entry.map->pixels.size() != size_t(entry.map->width) * entry.map->height * 4 ||
-                    entry.map->geo.z <= 0.0f || entry.map->geo.w <= 0.0f) return false;
+                    entry.map->geo.z <= 0.0f || entry.map->geo.w <= 0.0f ||
+                    entry.cloud_cover_pct != 100.0f * entry.map->mean_cloud ||
+                    entry.precipitation_mm_hr != entry.map->mean_precip_mm_hr) return false;
                 if (std::abs(entry.sim_time_sec - result.issue_sim_time - (i * 2 + 1) * 60) > tol ||
                     entry.region_id != region_id || !std::isfinite(entry.temperature_c)) return false;
             }

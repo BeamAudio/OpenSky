@@ -817,7 +817,7 @@ void GameFrontend::draw_world(AircraftAndHud &ui, const PlatformWindow &win,
             ui.hud_rect(553, 276, 486, 24, .025f, .052f, .072f, .90f);
             label(ui, 562, 281, 13, "White: cloud cover    Surface precip (mm/h)", true);
             const Vec3 colors[] = {{.17f,.71f,.56f}, {.98f,.76f,.20f}, {.94f,.24f,.28f}};
-            const char *rates[] = {"0.2", "3", "12+"};
+            const char *rates[] = {"0.2", "8", "28+"};
             for (int i = 0; i < 3; ++i) {
                 const int x = 877 + 49 * i;
                 ui.hud_rect(x, 283, 10, 9, colors[i].x, colors[i].y, colors[i].z, 1);

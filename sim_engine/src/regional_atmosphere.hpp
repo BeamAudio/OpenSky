@@ -175,6 +175,7 @@ struct WeatherMapGrid {
     int width = 0, height = 0;
     Vec4 geo{}; // west, south, reciprocal spans in degrees
     std::vector<uint16_t> pixels;
+    float mean_cloud = 0.0f, mean_precip_mm_hr = 0.0f;
 };
 
 struct WeatherPrediction : WeatherModelHistoryEntry {
@@ -362,7 +363,8 @@ private:
     };
 
     void latch_weather();
-    static WeatherModelHistoryEntry summarize(double time, const WeatherSnapshot &weather, const std::string &region);
+    static WeatherModelHistoryEntry summarize(double time, const WeatherSnapshot &weather, const std::string &region,
+                                              const WeatherMapGrid &map);
     const WeatherSnapshot &frame_forcing() const {
         return has_model() ? frame_weather_.forcing : synoptic_weather_;
     }

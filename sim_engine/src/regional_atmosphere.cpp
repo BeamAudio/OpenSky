@@ -871,6 +871,7 @@ void RegionalAtmosphere::build_weather_texture_field(const WeatherSolver &source
                static_cast<float>(source.metres_lat / source.span_n_)};
     map.pixels.resize(cells * 4);
     uint16_t *out = field ? field->data() : nullptr;
+    double total_cloud = 0.0, total_rain = 0.0;
     const float de = static_cast<float>(source.span_e_ / (width - 1.0));
     const float dn = static_cast<float>(source.span_n_ / (height - 1.0));
     const bool dawn_fog = source.regime_ == WindRegime::KATABATIC_DAWN;
@@ -935,10 +936,13 @@ void RegionalAtmosphere::build_weather_texture_field(const WeatherSolver &source
             const float sim_anvil = std::clamp(std::max(cs.anvil, cell_storm * 0.65f), 0.0f, 1.0f);
             const auto &surface = source.weather_grid_[i];
             const float cover = std::clamp(sim_mass, 0.0f, 1.0f);
+            const float rain = std::clamp(surface.rain_mm_hr + cell_rain, 0.0f, 48.0f);
+            total_cloud += cover;
+            total_rain += rain;
             map.pixels[i * 4] = float_to_half(surface.u);
             map.pixels[i * 4 + 1] = float_to_half(surface.v);
             map.pixels[i * 4 + 2] = float_to_half(cover);
-            map.pixels[i * 4 + 3] = float_to_half(std::clamp(surface.rain_mm_hr + cell_rain, 0.0f, 48.0f));
+            map.pixels[i * 4 + 3] = float_to_half(rain);
             if (!out) continue;
             out[sim_offset + i * 4 + 0] = map.pixels[i * 4 + 2];
             out[sim_offset + i * 4 + 1] = float_to_half(sim_top);
@@ -950,6 +954,8 @@ void RegionalAtmosphere::build_weather_texture_field(const WeatherSolver &source
             out[dyn_offset + i * 4 + 3] = float_to_half(std::clamp(cs.turb_bub + cell_storm * 0.35f, 0.05f, 1.0f));
         }
     }
+    map.mean_cloud = static_cast<float>(total_cloud / cells);
+    map.mean_precip_mm_hr = static_cast<float>(total_rain / cells);
 }
 
 void RegionalAtmosphere::publish_weather_model() {
@@ -958,7 +964,7 @@ void RegionalAtmosphere::publish_weather_model() {
     staging_weather_.grid_h = solver_.grid_h_;
     staging_weather_.grid = solver_.weather_grid_;
     staging_weather_.terrain = solver_.terrain_height_;
-    if (gpu_enabled_) build_weather_texture_field(solver_, &staging_weather_.field, staging_weather_.map);
+    build_weather_texture_field(solver_, gpu_enabled_ ? &staging_weather_.field : nullptr, staging_weather_.map);
     if (!local_solver_.weather_grid_.empty()) {
         staging_weather_.local_grid_w = local_solver_.grid_w_;
         staging_weather_.local_grid_h = local_solver_.grid_h_;
@@ -1006,9 +1012,9 @@ void RegionalAtmosphere::publish_weather_model() {
 }
 
 WeatherModelHistoryEntry RegionalAtmosphere::summarize(double time, const WeatherSnapshot &model,
-                                                       const std::string &region) {
+                                                       const std::string &region, const WeatherMapGrid &map) {
     return {time, model.oat_sl_c, model.wind_dir_from_deg, model.wind_speed_10m_mps,
-            model.cloud_cov * 100.0f, model.precip_mm_hr, region};
+            map.mean_cloud * 100.0f, map.mean_precip_mm_hr, region};
 }
 
 void RegionalAtmosphere::latch_weather() {
@@ -1018,11 +1024,15 @@ void RegionalAtmosphere::latch_weather() {
         std::swap(frame_weather_, pending_weather_);
     }
     active_weather_ = frame_weather_.summary;
-    if (model_history_.empty() || frame_weather_.region_id != model_history_.back().region_id ||
-        frame_weather_.solved_time - last_model_history_sec_ >= 30.0) {
-        model_history_.push_back(summarize(frame_weather_.solved_time, active_weather_, frame_weather_.region_id));
+    const auto &frame = frame_weather_;
+    const auto history_row = [&] { return summarize(frame.solved_time, frame.summary, frame.region_id, frame.map); };
+    const bool same_region = !model_history_.empty() && frame.region_id == model_history_.back().region_id;
+    if (same_region && frame.solved_time == last_model_history_sec_) {
+        model_history_.back() = history_row();
+    } else if (!same_region || frame.solved_time - last_model_history_sec_ >= 30.0) {
+        model_history_.push_back(history_row());
         if (model_history_.size() > 48) model_history_.erase(model_history_.begin());
-        last_model_history_sec_ = frame_weather_.solved_time;
+        last_model_history_sec_ = frame.solved_time;
     }
 }
 
@@ -1141,7 +1151,7 @@ void RegionalAtmosphere::weather_worker_loop() {
             auto map = std::make_shared<WeatherMapGrid>();
             build_weather_texture_field(*projection, nullptr, *map);
             WeatherPrediction prediction{summarize(projection->solved_time,
-                projection->weather_worker_active_, projection->region_id), std::move(map)};
+                projection->weather_worker_active_, projection->region_id, *map), std::move(map)};
             std::lock_guard<std::mutex> lock(weather_job_mtx_);
             if (request == outlook_request_id_) {
                 outlook_.predictions.push_back(std::move(prediction));
@@ -1301,7 +1311,10 @@ void RegionalAtmosphere::initialize_weather_model() {
             c.cloud_fraction = std::clamp(ref_cloud +
                 (smooth01(0.87f, 1.04f, rh) - 0.5f) * 0.14f +
                 ridge * 0.05f + basin * 0.035f, 0.0f, 1.0f);
-            c.rain_mm_hr = synoptic_weather_.precip_mm_hr * smooth01(0.36f, 0.92f, c.cloud_fraction) * rh;
+            const float saturation_fraction = smooth01(0.72f, 1.06f, rh);
+            const float upslope = smooth01(0.05f, 1.5f, ref_w);
+            c.rain_mm_hr = synoptic_weather_.precip_mm_hr * c.cloud_fraction *
+                           saturation_fraction * (0.12f + 0.32f * upslope);
             c.tke = 0.06f + synoptic_weather_.turb_scale * 0.24f;
             if (inherit_previous) {
                 const double lon = world.anchor_lon + (min_e_ + dx * (i % grid_w_)) / world.metres_lon;
@@ -2234,9 +2247,11 @@ bool RegionalAtmosphere::WeatherSolver::step(
                     c.vapor_gkg = std::clamp(c.vapor_gkg + rain_evap * 0.0025f * dt, 0.02f, 35.0f);
                 }
                 c.temp_c = std::clamp(c.temp_c, base_temp - 9.0f, base_temp + 10.0f);
-                float precip_gen = (std::max(0.0f, c.liquid_gkg - 0.95f) * 1.65f +
-                                    forcing.precip_mm_hr * 0.26f) * c.cloud_fraction *
-                                   (1.0f + 0.55f * orographic_cloud);
+                const float rain_efficiency = smooth01(0.72f, 1.06f, rh);
+                const float boundary_rain = forcing.precip_mm_hr * rain_efficiency *
+                    (0.08f + 0.18f * std::max(orographic_cloud, smooth01(0.05f, 1.5f, ref_w)));
+                const float precip_gen = (std::max(0.0f, c.liquid_gkg - 0.95f) * 1.65f + boundary_rain) *
+                                         c.cloud_fraction;
                 weather_rain_flux_[k] = std::clamp(precip_gen + incoming_rain, 0.0f, 45.0f);
                 c.rain_mm_hr = std::clamp(std::lerp(c.rain_mm_hr, precip_gen + incoming_rain, std::clamp(dt / 5.0f, 0.0f, 0.08f)), 0.0f, 45.0f);
                 const float shear = std::abs(wr.u - wl.u) / std::max(1.0f, 2.0f * dx) +

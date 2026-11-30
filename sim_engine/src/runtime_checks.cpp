@@ -205,6 +205,9 @@ bool world_check(PackReader &pack, bool gpu, bool full_outlook) {
     };
     const uint64_t streamed = QuadKey{7, 61, 63}.pack();
     for (const AirportInfo *target : {cat, home, cat}) {
+        // Compare outgoing and incoming samples at the same simulation instant.
+        // Leave time for the previous handoff to converge between reanchors.
+        time += 3.0;
         if (!weather.covers(seam_lat, seam_lon)) return false;
         const auto before = sample_wind();
         weather.request_outlook();
@@ -219,14 +222,13 @@ bool world_check(PackReader &pack, bool gpu, bool full_outlook) {
             if (stream.find_resident(streamed, 0.0f) >= 0) return false;
         }
         weather.sync_region(target->lat, target->lon);
-        time += 1.0;
         weather.update_field(check_sun, time);
         const double pending_delta = wind_delta(before, sample_wind());
         weather.finish_pending_initialization();
         const double published_delta = wind_delta(before, sample_wind());
         std::printf("[WX-HANDOFF] %s wind delta while pending %.3f m/s, after publish %.3f m/s\n",
                     target->id.c_str(), pending_delta, published_delta);
-        if (!(pending_delta < 0.01 && published_delta < 0.55 && weather.covers(seam_lat, seam_lon)))
+        if (!(pending_delta < 0.01 && published_delta < 0.01 && weather.covers(seam_lat, seam_lon)))
             return false;
         const auto *region = pack.find_region_at(pack.anchor_lat(), pack.anchor_lon());
         if (!region || !weather.covers(target->lat, target->lon) ||

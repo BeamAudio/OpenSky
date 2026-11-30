@@ -62,6 +62,7 @@ bool read_profile(std::istream &in, FleetProfile &profile) {
             FleetPassportStamp stamp;
             if (!(in >> std::quoted(stamp.airport_id) >> stamp.visits >> stamp.best_fpm) ||
                 stamp.airport_id.size() > 64 || stamp.visits < 0 || !std::isfinite(stamp.best_fpm)) return false;
+            stamp.best_fpm = std::max(0.0, stamp.best_fpm);
             profile.passport_.push_back(std::move(stamp));
         }
         if (!(in >> count) || count > 32) return false;
@@ -101,6 +102,9 @@ bool read_profile(std::istream &in, FleetProfile &profile) {
     care.flaps_deg = std::clamp(care.flaps_deg, 0.0, 60.0);
     care.mixture = std::clamp(care.mixture, 0.0, 1.0);
     profile.hours_ = std::max(0.0, profile.hours_);
+    // Landing/touchdown metrics are magnitudes; a negative "best" can never
+    // be improved on. Sanitize corrupt saves so the logbook stays consistent.
+    profile.best_landing_fpm_ = std::max(0.0, profile.best_landing_fpm_);
     in >> std::ws;
     return in.eof();
 }

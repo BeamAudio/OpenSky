@@ -766,14 +766,16 @@ void AircraftAndHud::poll_saitek_panels(double sim_time_sec) {
     auto tune = [&](int mode, int delta, bool fine) {
         const double step = fine ? 0.05 : 1.0;
         switch (mode) {
-            case nspain::MODE_TOP_COM1: systems_.step_com_standby(0, delta * step); break;
-            case nspain::MODE_TOP_COM2: systems_.step_com_standby(1, delta * step); break;
-            case nspain::MODE_TOP_NAV1: systems_.step_nav_standby(0, delta * step); break;
-            case nspain::MODE_TOP_NAV2: systems_.step_nav_standby(1, delta * step); break;
-            case nspain::MODE_BOTTOM_COM1: systems_.step_com_standby(0, delta * step); break;
-            case nspain::MODE_BOTTOM_COM2: systems_.step_com_standby(1, delta * step); break;
-            case nspain::MODE_BOTTOM_NAV1: systems_.step_nav_standby(0, delta * step); break;
-            case nspain::MODE_BOTTOM_NAV2: systems_.step_nav_standby(1, delta * step); break;
+            // PistonAircraftSystems uses 1-based COM/NAV slots (idx=1 -> first,
+            // idx=2 -> second); idx=0 would alias the first slot.
+            case nspain::MODE_TOP_COM1: systems_.step_com_standby(1, delta * step); break;
+            case nspain::MODE_TOP_COM2: systems_.step_com_standby(2, delta * step); break;
+            case nspain::MODE_TOP_NAV1: systems_.step_nav_standby(1, delta * step); break;
+            case nspain::MODE_TOP_NAV2: systems_.step_nav_standby(2, delta * step); break;
+            case nspain::MODE_BOTTOM_COM1: systems_.step_com_standby(1, delta * step); break;
+            case nspain::MODE_BOTTOM_COM2: systems_.step_com_standby(2, delta * step); break;
+            case nspain::MODE_BOTTOM_NAV1: systems_.step_nav_standby(1, delta * step); break;
+            case nspain::MODE_BOTTOM_NAV2: systems_.step_nav_standby(2, delta * step); break;
             default: break;
         }
     };
@@ -821,19 +823,19 @@ void AircraftAndHud::poll_saitek_panels(double sim_time_sec) {
                 case nspain::BTN_REV: st_.ap_nav_source = 0; break;
                 case nspain::BTN_TOP_ACT_STBY:
                     if (saitek_radio_top_mode_ == nspain::MODE_TOP_COM1 ||
-                        saitek_radio_top_mode_ == nspain::MODE_BOTTOM_COM1) systems_.swap_com(0);
+                        saitek_radio_top_mode_ == nspain::MODE_BOTTOM_COM1) systems_.swap_com(1);
                     else if (saitek_radio_top_mode_ == nspain::MODE_TOP_COM2 ||
-                             saitek_radio_top_mode_ == nspain::MODE_BOTTOM_COM2) systems_.swap_com(1);
+                             saitek_radio_top_mode_ == nspain::MODE_BOTTOM_COM2) systems_.swap_com(2);
                     else if (saitek_radio_top_mode_ == nspain::MODE_TOP_NAV1 ||
-                             saitek_radio_top_mode_ == nspain::MODE_BOTTOM_NAV1) systems_.swap_nav(0);
+                             saitek_radio_top_mode_ == nspain::MODE_BOTTOM_NAV1) systems_.swap_nav(1);
                     else if (saitek_radio_top_mode_ == nspain::MODE_TOP_NAV2 ||
-                             saitek_radio_top_mode_ == nspain::MODE_BOTTOM_NAV2) systems_.swap_nav(1);
+                             saitek_radio_top_mode_ == nspain::MODE_BOTTOM_NAV2) systems_.swap_nav(2);
                     break;
                 case nspain::BTN_BOTTOM_ACT_STBY:
-                    if (saitek_radio_bottom_mode_ == nspain::MODE_BOTTOM_COM1) systems_.swap_com(0);
-                    else if (saitek_radio_bottom_mode_ == nspain::MODE_BOTTOM_COM2) systems_.swap_com(1);
-                    else if (saitek_radio_bottom_mode_ == nspain::MODE_BOTTOM_NAV1) systems_.swap_nav(0);
-                    else if (saitek_radio_bottom_mode_ == nspain::MODE_BOTTOM_NAV2) systems_.swap_nav(1);
+                    if (saitek_radio_bottom_mode_ == nspain::MODE_BOTTOM_COM1) systems_.swap_com(1);
+                    else if (saitek_radio_bottom_mode_ == nspain::MODE_BOTTOM_COM2) systems_.swap_com(2);
+                    else if (saitek_radio_bottom_mode_ == nspain::MODE_BOTTOM_NAV1) systems_.swap_nav(1);
+                    else if (saitek_radio_bottom_mode_ == nspain::MODE_BOTTOM_NAV2) systems_.swap_nav(2);
                     break;
                 default: break;
             }

@@ -805,7 +805,8 @@ void GameFrontend::draw_world(AircraftAndHud &ui, const PlatformWindow &win,
     if (has_weather && (cloud_rain_overlay_ || wind_overlay_)) {
         const auto source = forecast ? outlook.source : reg_atmo->model_source();
         const char *inputs = source == WeatherSource::Live ? "Open-Meteo" :
-            source == WeatherSource::Manual ? "Manual" : source == WeatherSource::Baked ? "Baked" : "Dynamic climate";
+            source == WeatherSource::Manual ? "Manual" :
+            source == WeatherSource::Default ? "Default weather" : "Dynamic climate";
         const int season = forecast ? outlook.season : reg_atmo->weather().season;
         if (forecast) std::snprintf(line, sizeof(line), "OUTLOOK +%.0f min",
             (outlook.predictions[forecast_lead_].sim_time_sec - outlook.issue_sim_time) / 60.0);
@@ -1062,9 +1063,8 @@ void GameFrontend::draw_world(AircraftAndHud &ui, const PlatformWindow &win,
     model_history_page_ = std::clamp(model_history_page_, 0, history_pages - 1);
     const auto source = reg_atmo ? reg_atmo->model_source() : WeatherSource::Default;
     const char *input_label = source == WeatherSource::Live ? "Open-Meteo input"
-        : source == WeatherSource::Baked ? "Baked climate" : source == WeatherSource::Manual
-        ? "Manual weather" : source == WeatherSource::Dynamic ? "Dynamic climate"
-        : "Default weather";
+        : source == WeatherSource::Manual ? "Manual weather"
+        : source == WeatherSource::Dynamic ? "Dynamic climate" : "Default weather";
     if (button(ui, {1598,770,130,30}, show_outlook_ ? "History" : "Outlook", reg_atmo != nullptr)) {
         show_outlook_ = !show_outlook_;
         if (show_outlook_ && reg_atmo->outlook().status == WeatherOutlook::Status::Idle) reg_atmo->request_outlook();

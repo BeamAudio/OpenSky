@@ -303,7 +303,6 @@ void AircraftAndHud::render_debug_overlays(float w, float h, float top, const Re
         }
         const char *source = "DEFAULT";
         switch (atmo.model_source()) {
-            case WeatherSource::Baked: source = "BAKED"; break;
             case WeatherSource::Live: source = "LIVE"; break;
             case WeatherSource::Manual: source = "MANUAL"; break;
             case WeatherSource::Default: source = "DEFAULT"; break;

@@ -180,7 +180,7 @@ void WeatherLibrary::select(int season, float slot_f, int wtype, float severity)
     }
 
     // Human-readable regional summary; this is not an airport observation.
-    int wd = static_cast<int>(std::lround(snapshot_.wind_dir_from_deg)) % 360;
+    int wd = ((static_cast<int>(std::lround(snapshot_.wind_dir_from_deg)) % 360) + 360) % 360;
     int ws = static_cast<int>(std::lround(snapshot_.wind_speed_10m_mps * 1.94384f));
     int vis_km = static_cast<int>(std::lround(snapshot_.visibility_m / 1000.0f));
     int t = static_cast<int>(std::lround(snapshot_.oat_sl_c - 0.0065f * 540.0f));

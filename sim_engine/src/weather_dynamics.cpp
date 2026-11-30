@@ -28,7 +28,10 @@ WeatherSnapshot make_dynamic_synoptic(int season, float slot, int regime, float 
     WeatherSnapshot out;
     out.season = s;
     out.slot = static_cast<int>(slot);
-    out.wtype = r;
+    // WindRegime has 6 entries incl. WINTER_ICING (5); baked .nswx only defines
+    // NSWX_TYPES (5) weather types 0..4. Keep WeatherSnapshot::wtype inside the
+    // pack range. `wtype` is currently not read downstream; regime stays `r`.
+    out.wtype = std::min(r, nspain::NSWX_TYPES - 1);
 
     // Seasonal mean temperature with a realistic diurnal swing and altitude lapse.
     static constexpr float kMeanC[4] = {3.0f, 12.0f, 24.0f, 14.0f};
@@ -69,8 +72,12 @@ WeatherSnapshot make_dynamic_synoptic(int season, float slot, int regime, float 
     static constexpr float kSnowline[4] = {2150.0f, 2550.0f, 3250.0f, 2450.0f};
     out.snowline_m = clampf(kSnowline[s] + 95.0f * (out.oat_sl_c - 10.0f), 1200.0f, 4200.0f);
 
-    out.label = "DYNAMIC " + std::string(WeatherLibrary::season_name(s)) + " / " +
-                std::string(WeatherLibrary::type_name(std::min(r, 4)));
+    // r == WindRegime::WINTER_ICING (5): no baked type name; don't mislabel as
+    // CONVECTIVE STORM. NSWX_TYPES (5) caps baked types 0..4.
+    const std::string wtype_label = (r == nspain::NSWX_TYPES)
+        ? std::string("WINTER ICING")
+        : std::string(WeatherLibrary::type_name(std::min(r, nspain::NSWX_TYPES - 1)));
+    out.label = "DYNAMIC " + std::string(WeatherLibrary::season_name(s)) + " / " + wtype_label;
     out.summary = "Analytic climate forced by season, solar phase and selected regime; evolved by the live solver.";
     return out;
 }

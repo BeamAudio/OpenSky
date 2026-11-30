@@ -18,21 +18,54 @@ namespace {
 
 constexpr const char *kReleaseApi = "https://api.github.com/repos/BeamAudio/OpenSky/releases/latest";
 
+// Numeric dot-separated core of a version tag. A leading v/V and any prefix text
+// before the first digit are ignored; pre-release ("-...") and build ("+...")
+// metadata are not part of the numeric version. Returns at least one component.
 std::vector<int> version_numbers(const std::string &tag) {
     std::vector<int> nums;
+    const size_t n = tag.size();
     size_t i = 0;
-    if (i < tag.size() && (tag[i] == 'v' || tag[i] == 'V')) ++i;
-    while (i < tag.size() && nums.size() < 4) {
-        if (!std::isdigit(static_cast<unsigned char>(tag[i]))) { ++i; continue; }
+    if (i < n && (tag[i] == 'v' || tag[i] == 'V')) ++i;
+    const size_t first_digit = tag.find_first_of("0123456789", i);
+    if (first_digit == std::string::npos) { nums.push_back(0); return nums; }
+    i = first_digit;
+    while (i < n && nums.size() < 4) {
+        if (!std::isdigit(static_cast<unsigned char>(tag[i]))) break;
         int value = 0;
-        while (i < tag.size() && std::isdigit(static_cast<unsigned char>(tag[i]))) {
+        while (i < n && std::isdigit(static_cast<unsigned char>(tag[i]))) {
             value = value * 10 + (tag[i] - '0');
             ++i;
         }
         nums.push_back(value);
+        if (i < n && tag[i] == '.' && i + 1 < n && std::isdigit(static_cast<unsigned char>(tag[i + 1]))) {
+            ++i;
+        } else {
+            break;
+        }
     }
-    if (nums.empty()) nums.push_back(0);
     return nums;
+}
+
+// Semver pre-release precedence helper: "X.Y.Z-rc1" etc. tag a version that is
+// not yet the corresponding full release.
+bool has_prerelease(const std::string &tag) {
+    const size_t n = tag.size();
+    size_t i = 0;
+    if (i < n && (tag[i] == 'v' || tag[i] == 'V')) ++i;
+    const size_t first_digit = tag.find_first_of("0123456789", i);
+    if (first_digit == std::string::npos) return false;
+    i = first_digit;
+    // Walk the numeric dot-separated core.
+    while (i < n) {
+        if (!std::isdigit(static_cast<unsigned char>(tag[i]))) break;
+        while (i < n && std::isdigit(static_cast<unsigned char>(tag[i]))) ++i;
+        if (i < n && tag[i] == '.' && i + 1 < n && std::isdigit(static_cast<unsigned char>(tag[i + 1]))) {
+            ++i;
+        } else {
+            break;
+        }
+    }
+    return i < n && tag[i] == '-';
 }
 
 bool json_read_string(const std::string &json, size_t &pos, std::string &out) {
@@ -127,6 +160,13 @@ bool version_newer(const std::string &candidate, const std::string &current) {
         const int bv = i < b.size() ? b[i] : 0;
         if (av != bv) return av > bv;
     }
+    // Numeric components match: a full release outranks a pre-release of the
+    // same version ("0.3.5" > "0.3.5-rc1"), and a pre-release is never newer
+    // than the full release. Pre-release vs. pre-release of equal numerics is
+    // not "newer".
+    const bool a_prerelease = has_prerelease(candidate);
+    const bool b_prerelease = has_prerelease(current);
+    if (a_prerelease != b_prerelease) return b_prerelease;
     return false;
 }
 

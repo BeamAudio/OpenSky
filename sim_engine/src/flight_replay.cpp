@@ -107,6 +107,7 @@ bool save_flight_replay(const std::filesystem::path &path, const FlightReplayTra
         out.precision(6);
         out << s.roll_cmd << '\t' << s.pitch_cmd << '\t' << s.throttle_tgt << '\t' << s.brake_cmd << '\n';
     }
+    out.flush();
     return out.good();
 }
 
@@ -644,8 +645,9 @@ bool save_route_video(const std::filesystem::path &path, const RouteVideoRecordi
         std::filesystem::remove(tmp, ec);
         return false;
     }
-    std::filesystem::rename(tmp, path, ec);
-    if (ec) {
+    // Atomic replace so re-saving over an existing recording works on every
+    // platform (plain rename fails if the destination exists, e.g. Windows).
+    if (!atomic_replace_file(tmp, path)) {
         std::filesystem::remove(tmp, ec);
         return false;
     }

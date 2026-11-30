@@ -168,7 +168,7 @@ private:
 
 // Advances a terrain-following regional model on a worker thread using
 // baked or live boundary conditions. The renderer consumes completed fields.
-enum class WeatherSource { Baked, Live, Manual, Default, Dynamic };
+enum class WeatherSource { Live, Manual, Default, Dynamic };
 
 // Surface wind (ENU m/s), column cloud cover (0..1), surface precipitation (mm/h).
 struct WeatherMapGrid {

@@ -192,7 +192,11 @@ void AircraftSession::prepare_parking(const AirportInfo &ap) {
     if (!valid_custom_park) {
         if (profile_.parked_id_ == ap.id) profile_.has_custom_park_ = false;
         const auto stands = pack_->compute_parking_stands(ap, 1);
-        const ParkingStand &st = stands.front();
+        // compute_parking_stands always yields at least one stand, but never
+        // dereference an empty result.
+        const ParkingStand &st = stands.empty()
+            ? ParkingStand{ap.lat, ap.lon, ap.elev_m, 0.0, false}
+            : stands.front();
         // C172 exterior GLB tires reach -1.358 m below origin; clear the highest of all 3 wheel footprints.
         profile_.parking_spot_ = {st.lat, st.lon, sample_aircraft_ground(*pack_, st.lat, st.lon, st.heading_deg) + 1.38, st.heading_deg, 0};
     }

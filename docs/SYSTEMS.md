@@ -35,7 +35,7 @@ Pack readers and terrain jobs share immutable `PackReader::WorldFrame` data. Reg
 
 ## Atmosphere, clouds and weather
 
-`WeatherLibrary` reads baked `.nswx` records and provenance. `RegionalAtmosphere` evolves the active regional state with seasonal, live or manual inputs, advances its grid on a worker and publishes coherent snapshots. `volumetric_clouds.*` and `regional_atmosphere.*` textures feed the scene renderer. `GameFrontend` reads the published state for airport briefs, map history and outlook.
+`RegionalAtmosphere` drives the Iberian grid with seasonal offline forcing and supports manual inputs for QA and replay. It advances the grid on a worker and publishes coherent snapshots. `volumetric_clouds.*` and `regional_atmosphere.*` textures feed the scene renderer. `GameFrontend` reads the published state for airport briefs, map history and outlook.
 
 The World screen shows input provenance and reports when an airport is outside active model coverage. Current and historical UI values must come from published model snapshots. The outlook uses the current model and fixed boundary inputs at +1, +3 and +5 simulation minutes. For resolution, cadence, source fallbacks and validation gaps, read [weather system](WEATHER.md).
 
@@ -59,7 +59,7 @@ Input translation lives in `PlatformWindow`, with multi-device plug-and-play USB
 
 ## Builder and data protocols
 
-Python tools under `builder/` fetch or process permitted source data and bake packs, relief, cities, vegetation, water and weather. The World Editor is a local UI over those build functions. `protocol/pack_format.h` and `.py` must remain compatible; `protocol/weather_format.h` and `.py` do the same for weather libraries.
+Python tools under `builder/` fetch or process permitted source data and bake packs, relief, cities, vegetation and water. The World Editor is a local UI over those build functions. `protocol/pack_format.h` and `.py` define the shared scenery format.
 
 Pack sidecars travel with their source region. Keep the C++ reader capable of opening installed formats when changing a producer. Add attribution and source-license records to generated pack metadata. The user-facing release baseline contains both Aragón and Catalunya, regardless of how future add-on regions are distributed.
 

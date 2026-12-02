@@ -7,7 +7,7 @@ layout(binding = 0) uniform sampler2D u_cloud_noise;          // 256x256 seamles
 layout(binding = 1) uniform sampler3D u_cloud_vol3d;          // 64x64x64 isotropic 3D Perlin-Worley base cloud volume
 layout(binding = 2) uniform sampler2D u_prev_cloud;           // Previous frame temporally reprojected cloud buffer
 layout(binding = 3) uniform sampler2D u_terrain_depth;        // Reverse-Z static terrain depth
-layout(binding = 4) uniform sampler2DArray u_atmo_field;      // 4 weather levels + rain (4) + cloud_sim (5) + dynamics (6)
+layout(binding = 4) uniform sampler2DArray u_atmo_field;      // Eight weather levels, two rain slices, and two cloud slices
 layout(binding = 5) uniform sampler2D u_atmo_terrain;         // Regional solver terrain elevation
 layout(binding = 6) uniform sampler3D u_cloud_detail;         // 64x64x64 4-octave tileable 3D Worley detail
 layout(binding = 7) uniform sampler2DArray u_atmo_local_field;// Aircraft-following fine 8-16 km weather patch
@@ -67,10 +67,23 @@ vec2 weather_uv(vec2 p_en) {
     return (q * (g_atmo_size - 1.0) + 0.5) / g_atmo_size;
 }
 
+const int WEATHER_LEVELS = 8;
+const float RAIN_SLICE = 8.0;
+const float CLOUD_COLUMN_SLICE = 10.0;
+const float CLOUD_DYNAMICS_SLICE = 11.0;
+uniform vec4 u_weather_heights[2];
+
+float weather_height(int level) {
+    return u_weather_heights[level / 4][level % 4];
+}
+
 float weather_level(float agl) {
-    if (agl < 550.0) return clamp((agl - 10.0) / 540.0, 0.0, 1.0);
-    if (agl < 1800.0) return 1.0 + (agl - 550.0) / 1250.0;
-    return 2.0 + clamp((agl - 1800.0) / 2700.0, 0.0, 1.0);
+    int lo = 0;
+    for (int level = 1; level < WEATHER_LEVELS - 1; ++level) {
+        if (agl <= weather_height(level)) break;
+        lo = level;
+    }
+    return float(lo) + clamp((agl - weather_height(lo)) / (weather_height(lo + 1) - weather_height(lo)), 0.0, 1.0);
 }
 
 float local_weather_weight(vec2 p_en, out vec2 local_uv) {
@@ -79,8 +92,8 @@ float local_weather_weight(vec2 p_en, out vec2 local_uv) {
     vec2 q = (p_en - u_atmo_local_domain.xy) * u_atmo_local_domain.zw;
     if (any(lessThan(q, vec2(0.0))) || any(greaterThan(q, vec2(1.0)))) return 0.0;
     local_uv = (q * (g_local_size - 1.0) + 0.5) / g_local_size;
-    float edge = min(min(q.x, q.y), min(1.0 - q.x, 1.0 - q.y));
-    return smoothstep(0.0, 0.16, edge);
+    vec2 edge_m = min(q, 1.0 - q) / u_atmo_local_domain.zw;
+    return smoothstep(600.0, 2200.0, min(edge_m.x, edge_m.y));
 }
 
 float sample_regional_ground(vec2 p_en) {
@@ -97,6 +110,16 @@ vec4 sample_field(sampler2DArray current, sampler2DArray previous, vec3 uv) {
     vec4 value = textureLod(current, uv, 0.0);
     if (u_field_blend >= 1.0) return value;
     return mix(textureLod(previous, uv, 0.0), value, u_field_blend);
+}
+
+float sample_layered_rain(sampler2DArray current, sampler2DArray previous, vec2 uv, float agl) {
+    float level = weather_level(agl);
+    int lo = min(int(level), WEATHER_LEVELS - 2);
+    float slice = RAIN_SLICE + float(lo / 4);
+    vec4 rates = sample_field(current, previous, vec3(uv, slice));
+    int channel = lo % 4;
+    float above = channel == 3 ? sample_field(current, previous, vec3(uv, slice + 1.0)).x : rates[channel + 1];
+    return mix(rates[channel], above, level - float(lo));
 }
 
 vec4 sample_regional_layer_fast(vec2 p_en, float layer, vec2 local_uv, float weight) {
@@ -120,24 +143,18 @@ float rain_extinction(vec2 p_en, float altitude, float depth_below_base) {
     float local_ground = 0.0, local_rate = 0.0;
     if (local_weight > 0.0) {
         local_ground = textureLod(u_atmo_local_terrain, local_uv, 0.0).r;
-        vec4 local_rain = sample_field(u_atmo_local_field, u_prev_local_field, vec3(local_uv, 4.0));
-        float local_level = weather_level(altitude - local_ground);
-        int local_low = min(int(local_level), 2);
-        local_rate = mix(local_rain[local_low], local_rain[local_low + 1], local_level - float(local_low));
+        local_rate = sample_layered_rain(u_atmo_local_field, u_prev_local_field, local_uv, altitude - local_ground);
     }
     float ground = local_ground, rate = local_rate;
     if (local_weight < 0.999) {
         vec2 uv = weather_uv(p_en);
         float coarse_ground = textureLod(u_atmo_terrain, uv, 0.0).r;
-        vec4 coarse_rain = sample_field(u_atmo_field, u_prev_field, vec3(uv, 4.0));
-        float coarse_level = weather_level(altitude - coarse_ground);
-        int coarse_low = min(int(coarse_level), 2);
-        float coarse_rate = mix(coarse_rain[coarse_low], coarse_rain[coarse_low + 1], coarse_level - float(coarse_low));
+        float coarse_rate = sample_layered_rain(u_atmo_field, u_prev_field, uv, altitude - coarse_ground);
         ground = local_weight <= 0.0 ? coarse_ground : mix(coarse_ground, local_ground, local_weight);
         rate = local_weight <= 0.0 ? coarse_rate : mix(coarse_rate, local_rate, local_weight);
     }
     if (altitude < ground || rate < 0.15) return 0.0;
-    vec2 wind = sample_regional_layer_fast(p_en, 1.0, local_uv, local_weight).xy;
+    vec2 wind = sample_regional_layer_fast(p_en, 5.0, local_uv, local_weight).xy;
     float fall_spd = mix(7.5, 1.8, u_wx_fx.y);
     vec2 source = p_en - wind * (depth_below_base / fall_spd) + u_cloud_advect * 1.15;
     vec3 macro = textureLod(u_cloud_noise, source * MACRO_FREQ, 0.9).rgb;
@@ -467,8 +484,8 @@ void main() {
 
         bool have_atmo = (u_atmo_domain.z > 0.0 && u_atmo_domain.w > 0.0);
         vec3 hcol = mix(u_haze_cool, u_haze_warm * 1.12, pow(max(0.0, cos_th), 3.0) * 0.55 * sun_vis);
-        // Synoptic vertical wind shear (L3 - L1) varies over tens of km; sample once at camera column for speed.
-        vec2 cam_shear = have_atmo ? clamp(sample_regional_layer(u_cam_en, 6.0).gb, vec2(-28.0), vec2(28.0)) * 18.0 : vec2(0.0);
+        // Synoptic vertical shear varies over tens of km; sample once at the camera column.
+        vec2 cam_shear = have_atmo ? clamp(sample_regional_layer(u_cam_en, CLOUD_DYNAMICS_SLICE).gb, vec2(-28.0), vec2(28.0)) * 18.0 : vec2(0.0);
 
         // Smooth total step budget: 6 near-field steps when inside cloud layer + main volumetric march.
         int main_steps = clamp(u_steps, 16, 52);
@@ -519,7 +536,7 @@ void main() {
 
                 vec2 luv;
                 float lw = local_weather_weight(p_en, luv);
-                vec4 step_sim = sample_regional_layer_fast(p_en, 5.0, luv, lw);
+                vec4 step_sim = sample_regional_layer_fast(p_en, CLOUD_COLUMN_SLICE, luv, lw);
                 eff_cov = step_sim.r;
                 rain01 = clamp(step_sim.a * 1.15, 0.0, 1.0);
                 storm_amt = clamp(max(u_precip * 0.75, step_sim.a * 0.92), 0.0, 1.0);

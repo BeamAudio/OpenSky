@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 namespace nsim {
@@ -79,70 +80,122 @@ ScopedTempDir::~ScopedTempDir() {
 }
 
 bool save_flight_replay(const std::filesystem::path &path, const FlightReplayTrace &trace) {
-    if (path.has_parent_path()) {
-        std::error_code ec;
-        std::filesystem::create_directories(path.parent_path(), ec);
+    std::error_code ec;
+    if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
+    // Write to a unique sibling temp file, then atomically replace the old replay.
+    const std::string pattern = create_unique_temp_file(path);
+    if (pattern.empty()) return false;
+
+    bool ok = false;
+    {
+        std::ofstream out(pattern, std::ios::trunc);
+        if (out.is_open()) {
+            out << "# OpenSky VFR Replay v1\n";
+            out << "START_AIRPORT " << trace.start_airport << "\n";
+            out << "DEST_AIRPORT " << trace.dest_airport << "\n";
+            out << "WEATHER " << trace.weather_regime << " " << trace.season << " " << trace.wx_advance << "\n";
+            for (const auto &wp : trace.route) {
+                out.precision(9);
+                out << "ROUTE " << wp.label << " " << wp.lat << " " << wp.lon << "\n";
+            }
+            out << "STEPS " << trace.steps.size() << "\n";
+            out.setf(std::ios::fixed);
+            for (const auto &s : trace.steps) {
+                out.precision(17);
+                out << s.dt << '\t'
+                    << static_cast<int>(s.ap_master) << '\t'
+                    << static_cast<int>(s.ap_nav_hold) << '\t'
+                    << static_cast<int>(s.ap_hdg_hold) << '\t'
+                    << static_cast<int>(s.ap_alt_hold) << '\t';
+                out.precision(4);
+                out << s.ap_hdg_deg << '\t' << s.ap_alt_ft << '\t' << s.flaps_deg << '\t';
+                out.precision(6);
+                out << s.roll_cmd << '\t' << s.pitch_cmd << '\t' << s.throttle_tgt << '\t' << s.brake_cmd << '\n';
+            }
+            out.close();
+            ok = out.good();
+        }
     }
-    std::ofstream out(path);
-    if (!out.is_open()) return false;
-    out << "# OpenSky VFR Replay v1\n";
-    out << "START_AIRPORT " << trace.start_airport << "\n";
-    out << "DEST_AIRPORT " << trace.dest_airport << "\n";
-    out << "WEATHER " << trace.weather_regime << " " << trace.season << " " << trace.wx_advance << "\n";
-    for (const auto &wp : trace.route) {
-        out.precision(9);
-        out << "ROUTE " << wp.label << " " << wp.lat << " " << wp.lon << "\n";
+
+    if (!ok) {
+        std::filesystem::remove(pattern, ec);
+        return false;
     }
-    out << "STEPS " << trace.steps.size() << "\n";
-    out.setf(std::ios::fixed);
-    for (const auto &s : trace.steps) {
-        out.precision(10);
-        out << s.dt << '\t'
-            << static_cast<int>(s.ap_master) << '\t'
-            << static_cast<int>(s.ap_nav_hold) << '\t'
-            << static_cast<int>(s.ap_hdg_hold) << '\t'
-            << static_cast<int>(s.ap_alt_hold) << '\t';
-        out.precision(4);
-        out << s.ap_hdg_deg << '\t' << s.ap_alt_ft << '\t' << s.flaps_deg << '\t';
-        out.precision(6);
-        out << s.roll_cmd << '\t' << s.pitch_cmd << '\t' << s.throttle_tgt << '\t' << s.brake_cmd << '\n';
+    if (!atomic_replace_file(pattern, path)) {
+        std::filesystem::remove(pattern, ec);
+        return false;
     }
-    out.flush();
-    return out.good();
+    return true;
 }
 
 bool load_flight_replay(const std::filesystem::path &path, FlightReplayTrace &out) {
     std::ifstream in(path);
     if (!in.is_open()) return false;
-    out = FlightReplayTrace{};
+    FlightReplayTrace loaded;
+    size_t step_count = 0;
     std::string line;
     while (std::getline(in, line)) {
-        if (line.empty() || line[0] == '#') continue;
-        std::istringstream ss(line);
-        if (std::isdigit(static_cast<unsigned char>(line[0])) || line[0] == '.') {
-            ReplayStep s{};
-            int am = 0, an = 0, ah = 0, aa = 0;
-            if (ss >> s.dt >> am >> an >> ah >> aa >> s.ap_hdg_deg >> s.ap_alt_ft >>
-                s.flaps_deg >> s.roll_cmd >> s.pitch_cmd >> s.throttle_tgt >> s.brake_cmd) {
-                s.ap_master = static_cast<uint8_t>(am);
-                s.ap_nav_hold = static_cast<uint8_t>(an);
-                s.ap_hdg_hold = static_cast<uint8_t>(ah);
-                s.ap_alt_hold = static_cast<uint8_t>(aa);
-                out.steps.push_back(s);
-            }
+        const auto first = line.find_first_not_of(" \t\r");
+        if (first == std::string::npos || line[first] == '#') continue;
+        std::istringstream ss(line.substr(first));
+        if (step_count != 0) {
+            ReplayStep step{};
+            bool master, nav, heading, altitude;
+            if (!(ss >> step.dt >> master >> nav >> heading >> altitude >> step.ap_hdg_deg >>
+                  step.ap_alt_ft >> step.flaps_deg >> step.roll_cmd >> step.pitch_cmd >>
+                  step.throttle_tgt >> step.brake_cmd) || loaded.steps.size() >= step_count ||
+                !std::isfinite(step.dt) || step.dt <= 0.0 || step.dt > 0.05) return false;
+            ss >> std::ws;
+            if (!ss.eof()) return false;
+            // Older writers rounded 1/120 and 2/120 to ten decimal places.
+            const double fixed_dt = std::round(step.dt / tick) * tick;
+            if (fixed_dt > 0.0 && std::abs(step.dt - fixed_dt) <= 1e-10) step.dt = fixed_dt;
+            step.ap_master = master;
+            step.ap_nav_hold = nav;
+            step.ap_hdg_hold = heading;
+            step.ap_alt_hold = altitude;
+            loaded.steps.push_back(step);
             continue;
         }
         std::string key;
         ss >> key;
-        if (key == "START_AIRPORT") ss >> out.start_airport;
-        else if (key == "DEST_AIRPORT") ss >> out.dest_airport;
-        else if (key == "WEATHER") ss >> out.weather_regime >> out.season >> out.wx_advance;
-        else if (key == "ROUTE") {
-            FleetRoutePoint wp{};
-            if (ss >> wp.label >> wp.lat >> wp.lon) out.route.push_back(std::move(wp));
+        if (key == "START_AIRPORT") {
+            if (!(ss >> loaded.start_airport)) return false;
+        } else if (key == "DEST_AIRPORT") {
+            if (!(ss >> loaded.dest_airport)) return false;
+        } else if (key == "WEATHER") {
+            if (!(ss >> loaded.weather_regime >> loaded.season >> loaded.wx_advance) ||
+                loaded.weather_regime < 0 || loaded.weather_regime >= static_cast<int>(WindRegime::COUNT) ||
+                loaded.season < -1 || loaded.season > 3 ||
+                !std::isfinite(loaded.wx_advance) || loaded.wx_advance < 0.0f || loaded.wx_advance > 1.0f) return false;
+        } else if (key == "ROUTE") {
+            // V1 labels are unquoted and may contain spaces. Coordinates are the last two fields.
+            const auto last = line.find_last_not_of(" \t\r");
+            const auto lon_sep = line.find_last_of(" \t", last);
+            if (lon_sep == std::string::npos || lon_sep <= first + key.size()) return false;
+            const auto lat_end = line.find_last_not_of(" \t", lon_sep);
+            const auto lat_sep = line.find_last_of(" \t", lat_end);
+            if (lat_sep == std::string::npos || lat_sep <= first + key.size()) return false;
+            const auto name_begin = line.find_first_not_of(" \t", first + key.size());
+            const auto name_end = line.find_last_not_of(" \t", lat_sep);
+            if (name_begin > name_end || loaded.route.size() >= max_route_points) return false;
+            FleetRoutePoint point{line.substr(name_begin, name_end - name_begin + 1), 0.0, 0.0};
+            std::istringstream coords(line.substr(lat_sep + 1));
+            if (!(coords >> point.lat >> point.lon) || point.label.size() > max_route_label_bytes ||
+                !std::isfinite(point.lat) || std::abs(point.lat) > 90.0 ||
+                !std::isfinite(point.lon) || std::abs(point.lon) > 180.0) return false;
+            loaded.route.push_back(std::move(point));
+        } else if (key == "STEPS") {
+            if (!(ss >> step_count) || step_count == 0) return false;
+            ss >> std::ws;
+            if (!ss.eof()) return false;
+        } else {
+            return false;
         }
     }
-    return !out.steps.empty();
+    if (!in.eof() || step_count == 0 || loaded.steps.size() != step_count) return false;
+    out = std::move(loaded);
+    return true;
 }
 
 bool prepare_replay_session(
@@ -161,7 +214,9 @@ bool prepare_replay_session(
     if (c.chocks_on || c.tie_downs_on || c.pitot_cover_on) {
         session.service(AircraftService::ToggleSecuring);
     }
-    for (const auto &wp : trace.route) session.add_route_point(wp);
+    for (const auto &wp : trace.route) {
+        if (!session.add_route_point(wp)) return false;
+    }
     session.board(aircraft, ambient_temp_c);
     if (!aircraft.systems().is_engine_running()) aircraft.quick_start_or_shutdown();
     aircraft.state().parking_brake = false;
@@ -178,6 +233,7 @@ void apply_replay_step(
     const RegionalAtmosphere &reg_atmo,
     double sim_time_sec
 ) {
+    if (!std::isfinite(step.dt) || step.dt <= 0.0) return;
     aircraft.state().ap_master = step.ap_master != 0;
     aircraft.state().ap_nav_hold = step.ap_nav_hold != 0;
     aircraft.state().ap_hdg_hold = step.ap_hdg_hold != 0;
@@ -282,7 +338,7 @@ bool record_castejon_catalonia_flight(PackReader &pack, const std::filesystem::p
     weather.set_manual_weather_override(true);
     weather.set_regime(WindRegime::PYRENEAN_THERMAL);
     weather.set_season(trace.season);
-    if (!weather.init(&pack, false, "", false)) return false;
+    if (!weather.init(&pack, false)) return false;
     weather.sync_region(dep->lat, dep->lon);
     weather.update_field(replay_sun, 0.0, false, trace.wx_advance);
 
@@ -578,9 +634,9 @@ bool replay_flight_headless(PackReader &pack, const std::filesystem::path &trace
     RegionalAtmosphere weather;
     weather.set_solver_seed(20261125, true);
     weather.set_manual_weather_override(true);
-    weather.set_regime(WindRegime::PYRENEAN_THERMAL);
+    weather.set_regime(static_cast<WindRegime>(trace.weather_regime));
     weather.set_season(trace.season);
-    if (!weather.init(&pack, false, "", false)) return false;
+    if (!weather.init(&pack, false)) return false;
     weather.sync_region(dep->lat, dep->lon);
     weather.update_field(replay_sun, 0.0, false, trace.wx_advance);
 
@@ -622,58 +678,79 @@ bool replay_flight_headless(PackReader &pack, const std::filesystem::path &trace
     return verify_replay_persistence(pack, session, aircraft, profile_path, trace, start_fuel, crossed_region);
 }
 
+namespace {
+
+constexpr char route_video_magic[8] = {'N', 'S', 'R', 'T', '0', '1', '\0', '\0'};
+constexpr uint32_t max_video_frames = 500000;
+
+bool valid_route_frames(const std::vector<RouteVideoFrame> &frames) {
+    if (frames.size() < 2 || frames.size() > max_video_frames) return false;
+    double previous_time = -std::numeric_limits<double>::infinity();
+    for (const auto &frame : frames) {
+        for (double value : {frame.sim_t, frame.lat_deg, frame.lon_deg, frame.alt_msl_m,
+                             frame.heading_deg, frame.pitch_deg, frame.roll_deg, frame.ias_kt,
+                             frame.rpm, frame.flaps_deg, frame.throttle, frame.aileron,
+                             frame.elevator, frame.rudder}) {
+            if (!std::isfinite(value)) return false;
+        }
+        if (frame.sim_t < 0.0 || frame.sim_t <= previous_time ||
+            std::abs(frame.lat_deg) > 90.0 || std::abs(frame.lon_deg) > 180.0) return false;
+        previous_time = frame.sim_t;
+    }
+    return true;
+}
+
+} // namespace
+
 bool save_route_video(const std::filesystem::path &path, const RouteVideoRecording &rec) {
-    if (rec.frames.size() < 2) return false;
+    if (!valid_route_frames(rec.frames)) return false;
     std::error_code ec;
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
-    const std::filesystem::path tmp = path.string() + ".tmp";
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) return false;
-    static constexpr char kMagic[8] = {'N', 'S', 'R', 'T', '0', '1', '\0', '\0'};
+    if (ec) return false;
+    const auto temp = create_unique_temp_file(path);
+    if (temp.empty()) return false;
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
     const uint32_t title_len = static_cast<uint32_t>(std::min<size_t>(rec.title.size(), 255));
     const uint32_t count = static_cast<uint32_t>(rec.frames.size());
-    out.write(kMagic, sizeof(kMagic));
+    out.write(route_video_magic, sizeof(route_video_magic));
     out.write(reinterpret_cast<const char *>(&title_len), sizeof(title_len));
     out.write(reinterpret_cast<const char *>(&count), sizeof(count));
     if (title_len > 0) out.write(rec.title.data(), title_len);
     out.write(reinterpret_cast<const char *>(rec.frames.data()),
               static_cast<std::streamsize>(rec.frames.size() * sizeof(RouteVideoFrame)));
-    out.flush();
-    const bool ok = out.good();
     out.close();
-    if (!ok) {
-        std::filesystem::remove(tmp, ec);
-        return false;
-    }
-    // Atomic replace so re-saving over an existing recording works on every
-    // platform (plain rename fails if the destination exists, e.g. Windows).
-    if (!atomic_replace_file(tmp, path)) {
-        std::filesystem::remove(tmp, ec);
+    if (!out || !atomic_replace_file(temp, path)) {
+        std::filesystem::remove(temp, ec);
         return false;
     }
     return true;
 }
 
 bool load_route_video(const std::filesystem::path &path, RouteVideoRecording &out) {
-    out = {};
     std::ifstream in(path, std::ios::binary);
-    if (!in.is_open()) return false;
+    if (!in) return false;
     char magic[8]{};
     uint32_t title_len = 0, count = 0;
     in.read(magic, sizeof(magic));
     in.read(reinterpret_cast<char *>(&title_len), sizeof(title_len));
     in.read(reinterpret_cast<char *>(&count), sizeof(count));
-    static constexpr char kMagic[8] = {'N', 'S', 'R', 'T', '0', '1', '\0', '\0'};
-    if (!in.good() || std::memcmp(magic, kMagic, sizeof(kMagic)) != 0 ||
-        title_len > 255 || count < 2 || count > 500000u) {
-        return false;
-    }
-    out.title.resize(title_len);
-    if (title_len > 0) in.read(out.title.data(), title_len);
-    out.frames.resize(count);
-    in.read(reinterpret_cast<char *>(out.frames.data()),
-            static_cast<std::streamsize>(out.frames.size() * sizeof(RouteVideoFrame)));
-    return in.good();
+    if (!in || std::memcmp(magic, route_video_magic, sizeof(route_video_magic)) != 0 ||
+        title_len > 255 || count < 2 || count > max_video_frames) return false;
+
+    const auto payload_pos = in.tellg();
+    const auto frames_size = static_cast<std::streamoff>(count) * static_cast<std::streamoff>(sizeof(RouteVideoFrame));
+    in.seekg(0, std::ios::end);
+    if (!in || in.tellg() - payload_pos != title_len + frames_size) return false;
+    in.seekg(payload_pos);
+
+    RouteVideoRecording loaded;
+    loaded.title.resize(title_len);
+    if (title_len > 0) in.read(loaded.title.data(), title_len);
+    loaded.frames.resize(count);
+    in.read(reinterpret_cast<char *>(loaded.frames.data()), static_cast<std::streamsize>(frames_size));
+    if (!in || !valid_route_frames(loaded.frames)) return false;
+    out = std::move(loaded);
+    return true;
 }
 
 RouteVideoFrame sample_route_video(const RouteVideoRecording &rec, double playback_t) {

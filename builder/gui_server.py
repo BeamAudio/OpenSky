@@ -19,7 +19,6 @@ from builder.build_region import PRESETS, QUALITY_PROFILES  # noqa: E402
 from builder.pack_preview import (  # noqa: E402
     inspect_installed_modules,
     inspect_point_tiles,
-    render_nswx_previews,
     render_pack_elevation_heatmap,
     render_tile_quality_map,
 )
@@ -93,8 +92,6 @@ def pack_contents_text(path: Path) -> str:
         return "City shadows (.nsshd): 10-TOD shadows + 3L ray-traced night tiles"
     if name.endswith(".nsscn"):
         return "Scenery (.nsscn): OSM roads/buildings/elevation"
-    if name.endswith(".nswx"):
-        return "Weather (.nswx): 220 ERA5-calibrated baked 3D atmospheric states"
     return "File"
 
 
@@ -103,7 +100,7 @@ def list_packs() -> list[dict[str, str]]:
     if not PACKS.is_dir():
         return items
     for p in sorted(PACKS.iterdir()):
-        if not p.is_file() or p.suffix.lower() not in (".nspack", ".nscity", ".nsshd", ".nsscn", ".nswx"):
+        if not p.is_file() or p.suffix.lower() not in (".nspack", ".nscity", ".nsshd", ".nsscn"):
             continue
         size_mb = p.stat().st_size / (1024 * 1024)
         size_s = f"{size_mb:.1f} MB" if size_mb >= 0.1 else f"{p.stat().st_size / 1024:.0f} KB"
@@ -237,8 +234,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 args += ["--bbox", *bb, "--region-id", rid]
             if body.get("dry_run"):
                 args.append("--dry-run")
-            if body.get("bake_weather"):
-                args.append("--bake-weather")
             if body.get("bake_cities"):
                 args.append("--bake-cities")
             if body.get("bake_scenery"):
@@ -258,15 +253,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             subprocess.Popen(cmd, cwd=ROOT, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             log_line(f"=== LAUNCH SIM: {' '.join(cmd)} ===")
             self._send_json({"status": "launched", "region_id": rid or "__all__"})
-        elif url == "/api/weather":
-            cmd = [PYTHON, str(ROOT / "builder" / "bake_weather.py")]
-            if body.get("selftest"):
-                cmd.append("--selftest")
-            if body.get("offline"):
-                cmd.append("--offline")
-            log_line("=== " + ("WEATHER SELFTEST" if body.get("selftest") else "WEATHER BAKE") + " ===")
-            run_cmd(cmd, env=env)
-            self._send_json({"status": "started"})
         elif url == "/api/verify":
             rid = str(body.get("region_id", "es_aragon_pyrenees"))
             pack_path = PACKS / str(body.get("pack_file") or f"{rid}.nspack")
@@ -299,9 +285,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             log_line(f"GEN {r}")
                         c_png, _ = render_tile_quality_map(PREVIEW / "tile_coverage_map.png", PACKS, CACHE, region_id=p.stem)
                         log_line(f"GEN {c_png}")
-                    for w in sorted(PACKS.glob("*.nswx")):
-                        for x in render_nswx_previews(w, PREVIEW / "nswx", season=2, slot=5, wtype=0):
-                            log_line(f"GEN {x}")
                     log_line("[done] exit code 0")
                 except Exception as exc:
                     log_line(f"[ERROR] {exc}")

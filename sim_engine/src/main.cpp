@@ -18,12 +18,14 @@
 #include "regional_atmosphere.hpp"
 #include "runtime_checks.hpp"
 #include "simulation_clock.hpp"
+#include "simulation_date_time.hpp"
 #include "update_checker.hpp"
 #include "volumetric_clouds.hpp"
 #include "world_objects.hpp"
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cctype>
 #include <chrono>
@@ -35,13 +37,92 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <iomanip>
 #include <numeric>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace nsim;
 
 namespace {
+
+template <typename CaptureSample>
+int export_weather_map(const PackReader &pack, const AirportInfo &airport, RegionalAtmosphere &weather,
+                       const std::filesystem::path &output, int duration, int interval, int season, float intensity,
+                       WeatherSource source, CaptureSample capture_sample) {
+    std::error_code error;
+    std::filesystem::create_directories(output, error);
+    if (error || !std::filesystem::is_empty(output, error)) {
+        std::fprintf(stderr, "[WX-EXPORT] Use an empty output directory: %s\n", output.string().c_str());
+        return 1;
+    }
+    if (!weather.has_model()) return 1;
+    const double step = weather.map_export_step_sec();
+    const auto &grid = weather.map_grid();
+    const double sun_lat = grid.geo.y + 0.5 / grid.geo.w, sun_lon = grid.geo.x + 0.5 / grid.geo.z;
+    std::ofstream metadata(output / "grid.tsv"), regions(output / "regions.tsv"), airports(output / "airports.tsv");
+    std::ofstream samples(output / "samples.csv"), pixels(output / "map.f16", std::ios::binary);
+    if (!metadata || !regions || !airports || !samples || !pixels) return 1;
+    metadata << "width\theight\twest\tsouth\teast\tnorth\tstep\tlatitude\tlongitude\tairport\n" << std::setprecision(12)
+             << grid.width << '\t' << grid.height << '\t' << grid.geo.x << '\t' << grid.geo.y << '\t'
+             << grid.geo.x + 1.0 / grid.geo.z << '\t' << grid.geo.y + 1.0 / grid.geo.w << '\t'
+             << step << '\t' << airport.lat << '\t' << airport.lon << '\t' << airport.id << '\n';
+    regions << "id\twest\tsouth\teast\tnorth\trelief\n" << std::setprecision(12);
+    for (const auto &region : pack.regions()) {
+        auto relief = std::filesystem::absolute(region.pack_path);
+        relief.replace_extension(".relief.png");
+        regions << region.region_id << '\t' << region.hdr.lon_min << '\t' << region.hdr.lat_min << '\t'
+                << region.hdr.lon_max << '\t' << region.hdr.lat_max << '\t' << relief.generic_string() << '\n';
+    }
+    airports << "id\tlatitude\tlongitude\n" << std::setprecision(12);
+    for (const auto &marker : pack.airports())
+        airports << marker.id << '\t' << marker.lat << '\t' << marker.lon << '\n';
+    metadata.close();
+    regions.close();
+    airports.close();
+    if (!metadata || !regions || !airports) return 1;
+    samples << "frame,simulation_seconds,solved_seconds,generation,utc,source,cloud_percent,mean_rain_mm_h,"
+               "atlantic_influence,north_african_influence,mediterranean_influence,"
+               "background_wind_from_deg,background_wind_mps,background_oat_sl_c,background_dewpoint_sl_c,land_rain_1mmh_percent\n";
+    const int count = duration / interval + 1;
+    const int sample_steps = static_cast<int>(interval / step);
+    for (int frame = 0; frame < count; ++frame) {
+        const double time = double(frame) * interval;
+        if (frame > 0) {
+            for (int tick = 1; tick <= sample_steps; ++tick) {
+                const double at = time - interval + tick * step;
+                const auto sun = simulation_sun(simulation_date_time(at, season), sun_lat, sun_lon);
+                weather.update_field(sun.direction, at, false, intensity, false, tick == sample_steps);
+            }
+        }
+        const auto &map = weather.map_grid();
+        if (std::abs(weather.model_solved_time() - time) > 0.001 || weather.model_source() != source ||
+            map.pixels.size() != static_cast<size_t>(map.width) * map.height * 4) {
+            std::fprintf(stderr, "[WX-EXPORT] Missing %s publication at T+%.0f s\n", weather_source_label(source), time);
+            return 1;
+        }
+        pixels.write(reinterpret_cast<const char *>(map.pixels.data()), map.pixels.size() * sizeof(uint16_t));
+        char utc[40];
+        simulation_date_time(time, season).format_utc(utc, sizeof(utc));
+        const auto &forcing = weather.model_forcing();
+        samples << frame << ',' << time << ',' << weather.model_solved_time() << ',' << weather.model_generation() << ','
+                << utc << ',' << weather_source_label(weather.model_source()) << ',' << map.mean_cloud * 100.0f << ','
+                << map.mean_precip_mm_hr << ',' << forcing.iberian_air[Atlantic].influence << ','
+                << forcing.iberian_air[NorthAfrican].influence << ',' << forcing.iberian_air[Mediterranean].influence << ','
+                << forcing.wind_dir_from_deg << ',' << forcing.wind_speed_10m_mps << ',' << forcing.oat_sl_c << ','
+                << forcing.dewpoint_sl_c << ',' << map.land_rain_coverage * 100.0f << '\n';
+        pixels.flush();
+        samples.flush();
+        if (!pixels || !samples || !capture_sample(frame, time, sun_lat, sun_lon)) return 1;
+        if (frame % 25 == 0 || frame == count - 1) {
+            std::printf("[WX-EXPORT] %d/%d | T+%.0f s | %.1f%% cloud | %.3f mm/h mean rain\n",
+                        frame + 1, count, time, map.mean_cloud * 100.0f, map.mean_precip_mm_hr);
+            std::fflush(stdout);
+        }
+    }
+    return 0;
+}
 
 // Self-check unit test for our pure-C++ PackReader, PMRF building count & velocity-predictive CDLOD math
 int run_selftest(const PackReader &pack) {
@@ -207,8 +288,8 @@ int run_selftest(const PackReader &pack) {
 
     // Verify physics-based RegionalAtmosphere mesoscale currents (Cierzo Venturi, Thermals vs Lake Sink, Diurnal Reversal)
     RegionalAtmosphere atmo;
-    if (!atmo.init(&pack, false, "packs/es_aragon_weather.nswx", false)) {
-        std::fprintf(stderr, "[FAIL] RegionalAtmosphere init (missing packs/es_aragon_weather.nswx?)\n");
+    if (!atmo.init(&pack, false)) {
+        std::fprintf(stderr, "[FAIL] RegionalAtmosphere init\n");
         return 1;
     }
     Vec3 sun_day = normalize(Vec3(0.55f, 0.52f, 0.65f));
@@ -286,19 +367,19 @@ int run_selftest(const PackReader &pack) {
             return 1;
         }
     }
-    // Verify local weather refinement stays numerically stable and spatially coherent at both 192^2 and 384^2.
-    for (int detail : {1, 2}) {
-        std::printf("[SELFTEST] Checking local weather refinement detail=%d...\n", detail);
+    // Verify the terrain-adaptive local refinement stays numerically stable and coherent.
+    {
+        constexpr int detail = 1;
+        std::printf("[SELFTEST] Checking terrain-adaptive local refinement...\n");
         std::fflush(stdout);
         RegionalAtmosphere local_atmo;
         local_atmo.set_solver_seed(0x4F50534Bu, true);
-        if (!local_atmo.init(&pack, false, "", false)) {
-            std::fprintf(stderr, "[FAIL] Local refinement init failed (detail=%d)\n", detail);
+        if (!local_atmo.init(&pack, false)) {
+            std::fprintf(stderr, "[FAIL] Local refinement init failed\n");
             return 1;
         }
         local_atmo.set_manual_weather_override(true);
         local_atmo.set_regime(WindRegime::CONVECTIVE_STORM);
-        local_atmo.set_grid_detail(detail, 42.53131, 0.47676);
         local_atmo.update_field(sun_day, 0.0, true, 0.94f);
         for (int step = 1; step <= 80; ++step)
             local_atmo.update_field(sun_day, step * 0.75, false, 0.94f);
@@ -370,7 +451,7 @@ int run_selftest(const PackReader &pack) {
     if (!LivingTraffic::run_selftest(pack)) return 1;
     const auto &w = atmo.weather();
     std::printf("[SELFTEST OK] LEZG=%.1fm LEHC=%.1fm ES-0205=%.1fm | climate %s | WX %s | Cierzo=%.1fkt pyr_night_n=%.1f dVn(day-night)=%.1f | stormTurb=%.2f clearTurb=%.2f | ice=%.2f snow=%.2f\n",
-                ez, eh, ec, "DYNAMIC ANALYTIC", w.summary.c_str(), z_cierzo.speed_kt(),
+                ez, eh, ec, weather_source_label(atmo.model_source()), w.summary.c_str(), z_cierzo.speed_kt(),
                 pyr_night.wind_north_mps, pyr_day.wind_north_mps - pyr_night.wind_north_mps,
                 l1_storm.turb_rms, l0_clear.turb_rms, ice_s.icing_intensity, ice_s.snow_factor);
     return 0;
@@ -391,8 +472,13 @@ int main(int argc, char **argv) {
     bool promo_video = false;
     std::string promo_clip;
     bool weather_model_video = false;
+    std::string weather_map_timelapse_dir;
+    std::string weather_map_export_dir;
+    int weather_map_export_duration = 0, weather_map_export_interval = 0;
+    bool accelerated_weather_map_export = false;
+    bool regional_weather_timelapse = false;
+    bool paired_weather_timelapse = false;
     bool portrait_promo = false;
-    int weather_refinement_override = -1;
     int weather_video_seconds = 30;
     std::string weather_video_location = "pyrenees";
     bool season_qa = false;
@@ -420,10 +506,10 @@ int main(int argc, char **argv) {
     bool uncapped_profile = false;
     bool vsync_profile = false;
     int graphics_profile_override = -1;
+    int windshield_fx_override = -1;
     bool debug_overlays = false;
     bool weather_model_debug = false;
     bool no_audio = false;
-    bool no_live_weather = false;
     bool offscreen = false;
     // Mode-6 BC7 keeps the same 16-byte blocks while releasing L7-L9 pages
     // about four times faster than the partition-search encoder on Renoir.
@@ -440,19 +526,39 @@ int main(int argc, char **argv) {
         else if (a == "--promo-only") promo_only = true;
         else if (a == "--promo-video") promo_video = true;
         else if (a == "--promo-clip" && i + 1 < argc) promo_clip = argv[++i];
-        else if (a == "--weather-model-video") weather_model_video = true;
-        else if (a == "--weather-refinement" && i + 1 < argc) {
-            const std::string value = argv[++i];
-            if (value == "off") weather_refinement_override = 0;
-            else if (value == "standard") weather_refinement_override = 1;
-            else if (value == "fine") weather_refinement_override = 2;
-            else if (value == "dense") weather_refinement_override = 3;
-            else if (value == "very-dense") weather_refinement_override = 4;
-            else {
-                std::fprintf(stderr, "[WEATHER] --weather-refinement expects off, standard, fine, dense, or very-dense\n");
+        else if (a == "--weather-map-timelapse" && i + 1 < argc) weather_map_timelapse_dir = argv[++i];
+        else if (a == "--weather-map-export") {
+            const auto positive_int = [](const char *value, int &parsed) {
+                const char *end = value + std::strlen(value);
+                const auto result = std::from_chars(value, end, parsed);
+                return result.ec == std::errc{} && result.ptr == end && parsed > 0;
+            };
+            if (i + 4 >= argc || !positive_int(argv[i + 2], weather_map_export_duration) ||
+                !positive_int(argv[i + 3], weather_map_export_interval) ||
+                weather_map_export_duration % weather_map_export_interval != 0 ||
+                weather_map_export_duration > 252000 ||
+                (std::string_view(argv[i + 4]) != "exact" && std::string_view(argv[i + 4]) != "preview")) {
+                std::fprintf(stderr, "[WX-EXPORT] Expected directory, duration seconds (up to 14 in-game days / 252000s), sample seconds, exact|preview.\n");
                 return 2;
             }
+            weather_map_export_dir = argv[i + 1];
+            accelerated_weather_map_export = std::string_view(argv[i + 4]) == "preview";
+            if (weather_map_export_dir.empty() ||
+                (accelerated_weather_map_export && weather_map_export_interval % 900 != 0)) {
+                std::fprintf(stderr, "[WX-EXPORT] Use a directory and an interval divisible by 900 in preview mode.\n");
+                return 2;
+            }
+            i += 4;
         }
+        else if (a == "--weather-map-region-timelapse" && i + 1 < argc) {
+            weather_map_timelapse_dir = argv[++i];
+            regional_weather_timelapse = true;
+        }
+        else if (a == "--weather-paired-timelapse" && i + 1 < argc) {
+            weather_map_timelapse_dir = argv[++i];
+            paired_weather_timelapse = true;
+        }
+        else if (a == "--weather-model-video") weather_model_video = true;
         else if (a == "--weather-video-location" && i + 1 < argc) weather_video_location = argv[++i];
         else if (a == "--weather-video-seconds" && i + 1 < argc) {
             weather_video_seconds = std::atoi(argv[++i]);
@@ -465,7 +571,6 @@ int main(int argc, char **argv) {
         else if (a == "--debug-overlays") debug_overlays = true;
         else if (a == "--weather-model-debug") weather_model_debug = true;
         else if (a == "--no-audio") no_audio = true;
-        else if (a == "--no-live-weather") no_live_weather = true;
         else if (a == "--uncapped-profile") uncapped_profile = true;
         else if (a == "--fixed-profile") fixed_profile = true;
         else if (a == "--profile-windowed") profile_windowed = true;
@@ -487,6 +592,16 @@ int main(int argc, char **argv) {
             else if (value == "ultra") graphics_profile_override = 3;
             else {
                 std::fprintf(stderr, "[GRAPHICS] --graphics-profile expects igpu, balanced, high, or ultra\n");
+                return 2;
+            }
+        }
+        else if (a == "--windshield-fx-quality") {
+            const std::string value = i + 1 < argc ? argv[++i] : "";
+            if (value == "standard") windshield_fx_override = 0;
+            else if (value == "high") windshield_fx_override = 1;
+            else if (value == "ultra") windshield_fx_override = kWindshieldFxPresetCount - 1;
+            else {
+                std::fprintf(stderr, "[GRAPHICS] --windshield-fx-quality expects standard, high, or ultra\n");
                 return 2;
             }
         }
@@ -574,8 +689,15 @@ int main(int argc, char **argv) {
         packs_dirs.push_back((opensky_data_dir() / "packs").string());
         packs_dirs.push_back(packs_dir);
     }
-    const bool interactive_run = autotest_dir.empty() && topdown_dir.empty() && !quick_profile && airport_qa_dir.empty() && region_test_dir.empty() && world_qa_png.empty() && replay_flight_path.empty();
-    const bool update_check_enabled = interactive_run && !runtime_check && !selftest_only && !promo_only;
+    const bool interactive_run = autotest_dir.empty() && topdown_dir.empty() && !quick_profile &&
+        airport_qa_dir.empty() && region_test_dir.empty() && world_qa_png.empty() && replay_flight_path.empty() &&
+        record_crossing_path.empty() && weather_map_timelapse_dir.empty() && weather_map_export_dir.empty() &&
+        !runtime_check && !selftest_only;
+    if (interactive_run && (season_override >= 0 || weather_arg != "auto")) {
+        std::fprintf(stderr, "[WEATHER] --season and --weather require a QA capture or replay mode\n");
+        return 2;
+    }
+    const bool update_check_enabled = interactive_run && !promo_only;
     // The profiler owns GL queries, so it must be destroyed before the window.
     PlatformWindow win;
     FlightProfiler profiler;
@@ -605,13 +727,27 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "[OPENSKY] Region '%s' is not installed. Open the World Editor to build or install it.\n", req_region.c_str());
         return 1;
     }
+    if (!weather_map_export_dir.empty()) {
+        pack.set_online_provider(OnlineOrthoProvider::OFF);
+        const auto *airport = pack.find_airport(req_airport.empty() ? "ES-0205" : req_airport);
+        if (!airport) {
+            std::fprintf(stderr, "[WX-EXPORT] Select an installed airfield with --airport.\n");
+            return 1;
+        }
+        pack.reanchor_to(airport->lat, airport->lon);
+        RegionalAtmosphere weather;
+        weather.configure_map_export(accelerated_weather_map_export);
+        weather.set_solver_seed(0x1725, true);
+        if (!weather.init(&pack, false)) return 1;
+        return export_weather_map(pack, *airport, weather, weather_map_export_dir,
+                                  weather_map_export_duration, weather_map_export_interval,
+                                  -1, 0.28f, WeatherSource::Dynamic,
+                                  [](int, double, double, double) { return true; });
+    }
     GraphicsSettings graphics_settings = load_graphics_settings();
-    if (season_override < 0 && season_arg == "auto")
-        season_override = graphics_settings.weather_season;
     if (graphics_profile_override >= 0) apply_graphics_profile(graphics_settings, graphics_profile_override);
-    if (weather_refinement_override >= 0)
-        graphics_settings.weather_grid_detail = weather_refinement_override;
     if (promo_only) {
+        graphics_settings.windshield_fx_quality = kWindshieldFxPresetCount - 1;
         if (promo_clip == "engine_load_balancing") {
             // Start in Ultra (F4) to expose heavy urban GPU load before switching live to Balanced (F2) & Low (F1)!
             apply_graphics_profile(graphics_settings, 3);
@@ -627,6 +763,7 @@ int main(int argc, char **argv) {
             graphics_settings.aircraft_detail = 1;
         }
     }
+    if (windshield_fx_override >= 0) graphics_settings.windshield_fx_quality = windshield_fx_override;
     const auto profile_file = interactive_run
         ? graphics_settings_path().parent_path() / "fleet.ini" : std::filesystem::path{};
     const auto aircraft_roots = std::vector<std::filesystem::path>{
@@ -702,7 +839,8 @@ int main(int argc, char **argv) {
     }
     profiler.startup_stage("spawn_anchor");
 
-    const bool landscape_ui_promo = (promo_clip == "world_menu_ui");
+    const bool iberia_map_capture = promo_clip == "weather_iberia_map_035";
+    const bool landscape_ui_promo = promo_clip == "world_menu_ui" || iberia_map_capture;
     const int output_w = !topdown_dir.empty() ? 1024 : (portrait_promo && !landscape_ui_promo ? 1080 : GAME_OUTPUT_W);
     const int output_h = !topdown_dir.empty() ? 1024 : (portrait_promo && !landscape_ui_promo ? 1920 : GAME_OUTPUT_H);
     const auto display_mode = profile_windowed ? DisplayMode::Windowed : static_cast<DisplayMode>(graphics_settings.display_mode);
@@ -736,9 +874,16 @@ int main(int argc, char **argv) {
 
     int quality = (interactive_run || graphics_profile_override >= 0 || promo_clip == "engine_load_balancing") ? graphics_settings.quality_preset : 2;
     if (promo_only && promo_clip != "engine_load_balancing") quality = 3;
-    int tod_slot = (quick_profile || !autotest_dir.empty() || !topdown_dir.empty() || !airport_qa_dir.empty()) ? 2 : graphics_settings.time_of_day;
-    // CLI selection enables repeatable QA captures; N cycles the same states during play.
-    float wx_advance = 0.28f; // 0.0=Clear, 0.28=Fair SCT, 0.60=Broken, 0.92=Overcast/Rain!
+    const bool cloud_structure_capture = promo_clip == "weather_cloud_structure_035";
+    const bool weather_overhead_capture = promo_clip == "weather_overhead_035";
+    const bool wind_only_capture = promo_clip == "weather_wind_035";
+    const bool weather_release_capture =
+        promo_clip == "weather_release_035" || cloud_structure_capture || weather_overhead_capture ||
+        wind_only_capture || iberia_map_capture;
+    int tod_slot = !weather_release_capture &&
+        (quick_profile || !autotest_dir.empty() || !topdown_dir.empty() || !airport_qa_dir.empty()) ? 2 : -1;
+    // QA and replay can provide a fixed weather intensity.
+    float wx_advance = 0.28f;
     bool show_diagnostics = !autotest_dir.empty();
     int weather_debug_level = debug_overlays ? 1 : -1;
     bool physics_debug = debug_overlays;
@@ -774,8 +919,9 @@ int main(int argc, char **argv) {
                          graphics_settings.pixel_percent, graphics_settings.aa_mode,
                          graphics_settings.weather_detail, graphics_settings.cloud_res_percent)) return 1;
     profiler.startup_stage("sky_cloud_resources");
-    if (!interactive_run) reg_atmo.set_solver_seed(0x1725);
-    if (!reg_atmo.init(&pack, true, "", interactive_run && !no_live_weather)) return 1;
+    if (iberia_map_capture) reg_atmo.configure_map_export(true);
+    if (!interactive_run) reg_atmo.set_solver_seed(0x1725, !weather_map_timelapse_dir.empty() || iberia_map_capture);
+    if (!reg_atmo.init(&pack, true)) return 1;
     if (weather_arg != "auto") {
         reg_atmo.set_manual_weather_override(true);
         if (weather_arg == "thermal" || weather_arg == "clear") {
@@ -802,10 +948,13 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
-    graphics_settings.weather_season = season_override;
-    reg_atmo.set_season(season_override);
-    if (weather_arg != "auto" || season_override >= 0)
-        reg_atmo.update_field(normalize(Vec3(0.86f, 0.32f, 0.38f)), 0.0, true, wx_advance);
+    if (season_override >= 0) reg_atmo.set_season(season_override);
+    const double initial_lat = start_ap ? start_ap->lat : pack.anchor_lat();
+    const double initial_lon = start_ap ? start_ap->lon : pack.anchor_lon();
+    const auto initial_time = simulation_date_time(0.0, season_override);
+    const auto initial_sun = simulation_sun(initial_time, initial_lat, initial_lon, tod_slot);
+    if (weather_arg != "auto" || season_override >= 0 || tod_slot >= 0)
+        reg_atmo.update_field(initial_sun.direction, 0.0, true, wx_advance);
     profiler.startup_stage("weather_init");
     if (!cockpit_qa && !objects.init(&pack, root + "/game/assets", root + "/sim_engine/shaders", packs_dir)) return 1;
     if (!cockpit_qa && !living_traffic.init(&pack, root + "/sim_engine/shaders")) {
@@ -815,8 +964,8 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "[VEG] Warning: volumetric airfield vegetation failed to initialize.\n");
     }
     profiler.startup_stage("world_resources");
-    if (!ac_hud.init(&pack, root + "/game/assets", aircraft_package, root + "/sim_engine/shaders")) return 1;
     ac_hud.set_graphics_settings(graphics_settings);
+    if (!ac_hud.init(&pack, root + "/game/assets", aircraft_package, root + "/sim_engine/shaders")) return 1;
     int active_aniso = graphics_settings.anisotropy;
     streamer.set_anisotropy(active_aniso);
     terrain.set_anisotropy(active_aniso);
@@ -825,7 +974,7 @@ int main(int argc, char **argv) {
     const bool interactive = interactive_run;
     audio.init(interactive && !no_audio);
     // An empty path gives scripted runs an in-memory profile with no read/write access.
-    if ((interactive || !airport_qa_dir.empty() || !world_qa_png.empty() || !promo_clip.empty()) &&
+    if ((interactive || !airport_qa_dir.empty() || !world_qa_png.empty() || !weather_map_timelapse_dir.empty() || !promo_clip.empty()) &&
         !frontend.init(pack, root + "/sim_engine/shaders", root + "/game/assets", profile_file,
                        aircraft_package)) return 1;
     auto show_loading = [&](const char *title, const char *stage, float progress01) {
@@ -838,6 +987,92 @@ int main(int argc, char **argv) {
     if (!autotest_dir.empty() || !topdown_dir.empty() || !airport_qa_dir.empty() || quick_profile || !replay_flight_path.empty()) {
         ac_hud.state().menu_open = false;
         ac_hud.state().paused = false;
+    }
+
+    if (iberia_map_capture) {
+        if (!start_ap) return 1;
+        const std::filesystem::path output(autotest_dir);
+        std::filesystem::create_directories(output);
+        std::ofstream trace(output / "samples.csv");
+        if (!trace) return 1;
+        trace << "frame,simulation_seconds,utc_minute,generation,source,utc,sun_elevation_deg,"
+                 "cloud_percent,mean_rain_mm_h,land_rain_1mmh_percent\n";
+        const auto source = weather_arg == "auto" ? WeatherSource::Dynamic : WeatherSource::Manual;
+        if (source == WeatherSource::Manual || season_override >= 0) {
+            const auto geo = reg_atmo.map_grid().geo;
+            const auto sun = simulation_sun(simulation_date_time(0.0, season_override),
+                                            geo.y + 0.5 / geo.w, geo.x + 0.5 / geo.z);
+            reg_atmo.update_field(sun.direction, 0.0, true, wx_advance);
+        }
+        frontend.set_demo_view(0, start_ap->lat, start_ap->lon, 1.0f, start_ap->id, false);
+        frontend.focus_weather(reg_atmo.map_grid().geo);
+        return export_weather_map(pack, *start_ap, reg_atmo, output / "native", 126000, 900,
+                                  season_override, wx_advance, source,
+                                  [&](int frame, double at, double sun_lat, double sun_lon) {
+            char name[32], utc[40];
+            std::snprintf(name, sizeof(name), "weather_%04d.png", frame);
+            if (!frontend.capture_world(ac_hud, sky_clouds, win, tod_slot, &reg_atmo, (output / name).string(), at))
+                return false;
+            const auto date = simulation_date_time(at, season_override);
+            date.format_utc(utc, sizeof(utc));
+            const auto sun = simulation_sun(date, sun_lat, sun_lon);
+            const auto &map = reg_atmo.map_grid();
+            trace << frame << ',' << at << ',' << date.utc_minute() << ',' << reg_atmo.model_generation() << ','
+                  << weather_source_label(reg_atmo.model_source()) << ',' << utc << ',' << sun.elevation_deg << ','
+                  << map.mean_cloud * 100.0f << ',' << map.mean_precip_mm_hr << ',' << map.land_rain_coverage * 100.0f
+                  << std::endl;
+            return bool(trace);
+        });
+    }
+
+    if (!weather_map_timelapse_dir.empty() && !paired_weather_timelapse) {
+        constexpr int fps = 15;
+        constexpr double model_duration = 900.0;
+        constexpr int regional_intervals = 270;
+        const double seconds_per_frame = regional_weather_timelapse ? model_duration / regional_intervals : 2.0;
+        const int steps_per_frame = regional_weather_timelapse ? 5 : 4;
+        if (!start_ap) return 1;
+        frontend.set_demo_view(0, start_ap->lat, start_ap->lon,
+                               regional_weather_timelapse ? 38.0f : 1.0f, start_ap->id, false);
+        if (!regional_weather_timelapse) frontend.focus_weather(reg_atmo.map_grid().geo);
+        const std::filesystem::path output(weather_map_timelapse_dir);
+        std::filesystem::create_directories(output);
+        std::ofstream trace;
+        const bool trace_enabled = regional_weather_timelapse;
+        if (trace_enabled) {
+            trace.open(output / "samples.csv");
+            if (!trace) return 1;
+            trace << "frame,simulation_seconds,utc_minute,generation,source\n";
+        }
+        const int frames = regional_weather_timelapse ? regional_intervals + 1 : fps * weather_video_seconds;
+        double at = 0.0;
+        for (int frame = 0; frame < frames; ++frame) {
+            if (frame > 0) {
+                at = frame * seconds_per_frame;
+                for (int step = 1; step <= steps_per_frame; ++step) {
+                    const double time = (frame - 1 + double(step) / steps_per_frame) * seconds_per_frame;
+                    const auto sun = simulation_sun(simulation_date_time(time, season_override), start_ap->lat, start_ap->lon);
+                    reg_atmo.update_field(sun.direction, time, false, wx_advance);
+                }
+            }
+            char name[32];
+            std::snprintf(name, sizeof(name), "weather_%04d.png", frame);
+            const auto path = output / name;
+            if (!frontend.capture_world(ac_hud, sky_clouds, win, tod_slot, &reg_atmo, path.string(), at)) return 1;
+            if (trace_enabled) {
+                const auto date = simulation_date_time(at, season_override);
+                trace << frame << ',' << at << ',' << date.utc_minute() << ','
+                      << reg_atmo.model_generation() << ',' << weather_source_label(reg_atmo.model_source());
+                trace << '\n';
+            }
+            if (frame % fps == 0 || frame + 1 == frames) {
+                std::printf("[WEATHER-MAP] Frame %d/%d, T+%.0f s, generation %llu\n",
+                            frame + 1, frames, at, static_cast<unsigned long long>(reg_atmo.model_generation()));
+                std::fflush(stdout);
+                if (trace_enabled) trace.flush();
+            }
+        }
+        return 0;
     }
 
     if (!world_qa_png.empty()) {
@@ -863,13 +1098,13 @@ int main(int argc, char **argv) {
         ac_hud.reset_flight(lat, lon, pack.sample_elevation(lat, lon) + 1200.0, 0.0, 80.0, false);
         std::printf("[OPENSKY] Region '%s' has no runway; starting at its center.\n", req_region.c_str());
     }
-    reg_atmo.set_grid_detail(graphics_settings.weather_grid_detail,
-                             ac_hud.state().lat_deg, ac_hud.state().lon_deg);
+    reg_atmo.update_refinement_center(ac_hud.state().lat_deg, ac_hud.state().lon_deg);
     profiler.startup_stage("initialize_flight");
     const auto &spawn = ac_hud.state();
     const WeatherSnapshot *baked0 = reg_atmo.has_weather() ? &reg_atmo.weather() : nullptr;
-    sky_clouds.update_solar_and_weather(spawn.lat_deg, spawn.lon_deg, spawn.ground_m,
-                                      tod_slot, 0.0, 1.0f, wx_advance, baked0, season_override, 0.0);
+    const auto spawn_sun = simulation_sun(initial_time, spawn.lat_deg, spawn.lon_deg, tod_slot);
+    sky_clouds.update_solar_and_weather(spawn.ground_m, tod_slot, 0.0, initial_time, spawn_sun,
+                                      1.0f, wx_advance, baked0, nullptr, nullptr, reg_atmo.model_source());
     show_loading("OpenSky VFR - Starting Up", "Streaming coarse terrain horizon...", 0.55f);
     streamer.prewarm_coarse(sky_clouds.atmo().sun_dir);
     show_loading("OpenSky VFR - Starting Up", "Ready for flight.", 1.0f);
@@ -905,7 +1140,8 @@ int main(int argc, char **argv) {
         objects.cancel_staged_reanchor_upload();
         streamer.cancel_async_transition();
     };
-    auto transition_world = [&](double lat, double lon, const char *loading_title = nullptr) {
+    auto transition_world = [&](double lat, double lon, const char *loading_title = nullptr,
+                                bool preserve_weather = false) {
         cancel_async_crossing();
         if (loading_title) show_loading(loading_title, "Preparing world coordinates...", 0.20f);
         const auto next_frame = pack.prepare_world_frame(lat, lon, !promo_only);
@@ -922,7 +1158,7 @@ int main(int argc, char **argv) {
             sky_clouds.reset_temporal_history();
         }
         reg_atmo.sync_region(lat, lon);
-        reg_atmo.update_field(sky_clouds.atmo().sun_dir, sim_time, true, wx_advance);
+        reg_atmo.update_field(sky_clouds.atmo().sun_dir, sim_time, !interactive_run && !preserve_weather, wx_advance);
         return next_frame != nullptr;
     };
 
@@ -989,8 +1225,7 @@ int main(int argc, char **argv) {
     };
 
     double last_t = PlatformWindow::now_sec();
-    const double cycle_clock_origin = last_t;
-    double menu_clock_refresh = -1.0;
+    double menu_weather_poll = -1.0;
     std::vector<double> frame_hist(60, 16.6);
     int hist_pos = 0;
     double cur_fps = 60.0, cur_avg_ms = 16.6, cur_p95_ms = 16.6;
@@ -1061,9 +1296,13 @@ int main(int argc, char **argv) {
         const double lat = walking ? walker.lat : aircraft.lat_deg;
         const double lon = walking ? walker.lon : aircraft.lon_deg;
         const double cam_ground = walking ? walker.alt - 1.68 : aircraft.ground_m;
-        if ((frame_idx % 180) == 0) reg_atmo.sync_region(lat, lon);
-        if (!walking) reg_atmo.update_refinement_center(aircraft.lat_deg, aircraft.lon_deg);
-        if (step_weather) reg_atmo.update_field(sky_clouds.atmo().sun_dir, sim_time, false, wx_advance);
+        const auto date_time = simulation_date_time(sim_time, season_override);
+        const auto sun = simulation_sun(date_time, lat, lon, tod_slot);
+        if (step_weather) {
+            if ((frame_idx % 180) == 0) reg_atmo.sync_region(lat, lon);
+            if (!walking) reg_atmo.update_refinement_center(aircraft.lat_deg, aircraft.lon_deg);
+            reg_atmo.update_field(sun.direction, sim_time, false, wx_advance);
+        }
         const WeatherSnapshot *bakedw = reg_atmo.has_weather() ? &reg_atmo.weather() : nullptr;
         Vec2 steer_wind_en{0.0f, 0.0f};
         bool have_steer_wind = false;
@@ -1080,11 +1319,10 @@ int main(int argc, char **argv) {
                 have_steer_wind = true;
             }
         }
-        sky_clouds.update_solar_and_weather(lat, lon, cam_ground, tod_slot, sim_time,
-                                            regime_fog_mult(), wx_advance, bakedw, season_override,
-                                            std::max(0.0, PlatformWindow::now_sec() - cycle_clock_origin),
+        sky_clouds.update_solar_and_weather(cam_ground, tod_slot, sim_time, date_time, sun,
+                                            regime_fog_mult(), wx_advance, bakedw,
                                             have_steer_wind ? &steer_wind_en : nullptr,
-                                            &ac_hud.last_air());
+                                            &ac_hud.last_air(), reg_atmo.model_source());
         streamer.set_sun_direction(sky_clouds.atmo().sun_dir);
         if (dot(sky_clouds.atmo().sun_dir, last_stream_sun) < 0.996f) {
             last_stream_sun = sky_clouds.atmo().sun_dir;
@@ -1348,7 +1586,7 @@ int main(int argc, char **argv) {
                               float((lat - p.lat) * pack.anchor_m_lat())};
             ac_hud.sync_walkaround_damage(frontend.care());
             ac_hud.render_parked_aircraft(vp, offset, float(p.heading), sky_clouds.atmo(), sky_clouds.refl_env_tex());
-        } else if (!native_cockpit && !weather_model_video)
+        } else if (!native_cockpit && !weather_model_video && !weather_overhead_capture)
             ac_hud.render_aircraft_3d(vp, cam_off, sky_clouds.atmo(), sky_clouds.refl_env_tex(), static_cast<float>(sim_time));
         // 4b. Lightweight 3D exterior precipitation streaks (rain/snow past cockpit; 0 cost when dry!)
         if (topdown_dir.empty()) {
@@ -1395,7 +1633,7 @@ int main(int argc, char **argv) {
         profiler.begin(FlightProfiler::Hud);
         const StreamStats stream = (draw_hud || profiler.enabled() || adaptive) ? streamer.stats() : StreamStats{};
         last_queued_jobs = stream.queued_jobs;
-        if (draw_hud && walking) frontend.draw_walk(ac_hud, win, &reg_atmo, &sky_clouds.atmo(), sim_time);
+        if (draw_hud && walking) frontend.draw_walk(ac_hud, win, &reg_atmo);
         else if (draw_hud) {
             const bool debug_active = profiler.overlay() || weather_debug_level >= 0 || physics_debug ||
                                       promo_inspect_mode != PromoInspectMode::None;
@@ -1441,7 +1679,7 @@ int main(int argc, char **argv) {
                 quality, objects.total_buildings(),
                 cur_fps, cur_avg_ms, cur_p95_ms,
                 (reg_atmo.has_weather() && !reg_atmo.manual_weather_override()) ? &reg_atmo.weather() : nullptr,
-                reg_atmo.regime_name(), "DYNAMIC ANALYTIC",
+                reg_atmo.regime_name(), weather_source_label(reg_atmo.model_source()),
                 show_diagnostics, debug_active ? &debug : nullptr
             );
             if (promo_inspect_mode == PromoInspectMode::None)
@@ -1528,6 +1766,87 @@ int main(int argc, char **argv) {
         update_environment();
         render_one_frame(draw_hud, tree_budget, png, fov, false, weather_model_overlay);
     };
+
+    if (paired_weather_timelapse) {
+        if (!start_ap) return 1;
+        // Keep the 60 Hz aircraft/weather integration; only the expensive paired
+        // UI/cockpit render sampling is reduced for long QA timelapses.
+        constexpr int fps = 15;
+        constexpr double seconds_per_frame = 60.0;
+        constexpr double flight_step = 1.0 / 60.0;
+        constexpr int flight_ticks_per_weather_update = 45;
+        constexpr int flight_ticks_per_frame = static_cast<int>(seconds_per_frame / flight_step);
+        constexpr double heading = 155.0;
+        constexpr double airspeed = 100.0;
+        const double altitude = std::max(3200.0, start_ap->elev_m + 1200.0);
+        const auto output = std::filesystem::path(weather_map_timelapse_dir);
+        std::filesystem::create_directories(output / "world");
+        std::filesystem::create_directories(output / "flight");
+        std::ofstream trace(output / "samples.csv");
+        if (!trace) return 1;
+        trace << "frame,simulation_seconds,weather_generation,latitude,longitude,altitude_msl_m,regional_cloud_pct,regional_mean_rain_mm_hr,regional_rainy_cells_pct,local_rainy_cells_pct\n";
+        frontend.set_demo_view(0, start_ap->lat, start_ap->lon, 1.0f, start_ap->id, false);
+        frontend.focus_weather(reg_atmo.map_grid().geo);
+        ac_hud.reset_flight(start_ap->lat, start_ap->lon, altitude, heading, airspeed, false);
+        ac_hud.state().view_mode = 0;
+        ac_hud.state().menu_open = ac_hud.state().paused = false;
+        update_environment();
+        // Give the ordinary terrain streamer a continuous first view to fill.
+        render_one_frame(false, 4);
+        streamer.flush_pending_sync(64, 1.0);
+        const auto rainy_area = [](const WeatherMapGrid &grid) {
+            if (grid.pixels.empty()) return 0.0;
+            size_t count = 0;
+            for (size_t i = 3; i < grid.pixels.size(); i += 4)
+                count += grid.pixels[i] > 0x3266; // RGBA16F rain above 0.2 mm/h
+            return 400.0 * count / grid.pixels.size();
+        };
+        const int frames = fps * weather_video_seconds;
+        for (int frame = 0; frame < frames; ++frame) {
+            if (frame > 0) {
+                for (int tick = 1; tick <= flight_ticks_per_frame; ++tick) {
+                    const auto &state = ac_hud.jsb_state();
+                    const double roll = std::clamp(std::remainder(heading - state.heading_deg, 360.0) / 28.0, -0.50, 0.50);
+                    const double target_vsi = std::clamp((altitude - state.alt_msl_m) * 0.025, -3.0, 3.0);
+                    const double pitch = std::clamp((target_vsi - state.vsi_mps) * 0.18, -0.40, 0.40);
+                    const double throttle = std::clamp(0.68 + (airspeed - state.ias_kt) * 0.035, 0.28, 1.0);
+                    sim_time += flight_step;
+                    ac_hud.step_autonomous_assist(flight_step, roll, pitch, throttle, 0.0,
+                                                 sky_clouds.atmo(), reg_atmo, sim_time);
+                    if (tick % flight_ticks_per_weather_update == 0) {
+                        // Snap exact weather cadence boundaries to the QA tick schedule.
+                        sim_time = (frame - 1) * seconds_per_frame + tick * flight_step;
+                        update_environment();
+                    }
+                }
+            }
+            const auto &state = ac_hud.jsb_state();
+            if (state.on_ground || ac_hud.state().paused) {
+                std::fprintf(stderr, "[WEATHER-PAIR] Scripted flight stopped at T+%.1f s\n", sim_time);
+                return 1;
+            }
+            step_flight_world_transition(state.lat_deg, state.lon_deg, state.vel_east_mps, state.vel_north_mps);
+            char name[32];
+            std::snprintf(name, sizeof(name), "weather_%04d.png", frame);
+            const auto cockpit_path = output / "flight" / name;
+            render_one_frame(true, 4, cockpit_path.string());
+            if (!std::filesystem::exists(cockpit_path) ||
+                !frontend.capture_world(ac_hud, sky_clouds, win, tod_slot, &reg_atmo,
+                                        (output / "world" / name).string(), sim_time)) return 1;
+            const auto &map = reg_atmo.map_grid();
+            trace << frame << ',' << sim_time << ',' << reg_atmo.model_generation() << ',' <<
+                state.lat_deg << ',' << state.lon_deg << ',' << state.alt_msl_m << ',' <<
+                map.mean_cloud * 100.0f << ',' << map.mean_precip_mm_hr << ',' << rainy_area(map) << ',' <<
+                rainy_area(reg_atmo.local_map_grid()) << '\n';
+            if (frame % fps == 0 || frame + 1 == frames) {
+                std::printf("[WEATHER-PAIR] Frame %d/%d, T+%.0f s, generation %llu\n",
+                    frame + 1, frames, sim_time, static_cast<unsigned long long>(reg_atmo.model_generation()));
+                trace.flush();
+            }
+        }
+        profiler.finish();
+        return 0;
+    }
 
     if (quick_profile) {
         tod_slot = (weather_arg == "fog") ? 0 : 2;
@@ -2333,6 +2652,10 @@ int main(int argc, char **argv) {
                  0.0f, -7.0f, 0.0, -0.25, false);
             snap("cockpit_side_rain.png", 42.53131, 0.47676, 110.0, 160.0, 0.0, 0, 0.0,
                  82.0f, -16.0f, 0.0, 0.0, false);
+            snap("cockpit_other_side_rain.png", 42.53131, 0.47676, 110.0, 160.0, 0.0, 0, 0.0,
+                 -82.0f, -16.0f, 0.0, 0.0, false);
+            snap("cockpit_side_rain_parked.png", 42.53131, 0.47676, 2.0, 160.0, 0.0, 0, 0.0,
+                 82.0f, -16.0f, 0.0, 0.0, false, false, true, 0.0);
             snap("cockpit_rain_parked.png", 42.53131, 0.47676, 2.0, 160.0, 2.0, 0, 0.0,
                  0.0f, -7.0f, 0.0, 0.0, false, false, true, 0.0);
             snap("cockpit_rain_banked.png", 42.53131, 0.47676, 150.0, 160.0, 10.0, 0, 0.0,
@@ -2382,10 +2705,10 @@ int main(int argc, char **argv) {
                 reg_atmo.set_regime(location->regime);
                 reg_atmo.set_solver_seed(0x4F50534Bu, true);
                 wx_advance = location->weather;
-                reg_atmo.set_grid_detail(graphics_settings.weather_grid_detail, lat, lon);
+                reg_atmo.update_refinement_center(lat, lon);
 
                 FlightSimState &state = ac_hud.state();
-                const double cam_agl_m = graphics_settings.weather_grid_detail > 0 ? 6500.0 : 12800.0;
+                const double cam_agl_m = 6500.0;
                 ac_hud.reset_flight(lat, lon, ground + cam_agl_m, 0.0, 0.0, false);
                 state.paused = true;
                 state.slew_fast = false;
@@ -2496,7 +2819,8 @@ int main(int argc, char **argv) {
                 };
 
                 auto warm_scene = [&](double lat, double lon, double alt_agl = 400.0,
-                                      double hdg_deg = 0.0, double leg_dist_m = 1800.0) {
+                                      double hdg_deg = 0.0, double leg_dist_m = 1800.0,
+                                      bool preserve_weather = false) {
                     const bool wants_online = (pack.online_provider() == OnlineOrthoProvider::PNOA);
                     double mlat = 111132.0, mlon = 82000.0;
                     nspain::meters_per_degree(lat, mlat, mlon);
@@ -2519,7 +2843,7 @@ int main(int argc, char **argv) {
                         }
                     }
 
-                    transition_world(lat, lon);
+                    transition_world(lat, lon, nullptr, preserve_weather);
                     pack.set_online_camera(lat, lon);
                     ac_hud.reset_flight(lat, lon, pack.sample_elevation(lat, lon) + alt_agl, hdg_deg, 95.0, false);
                     ac_hud.state().paused = true;
@@ -2548,12 +2872,15 @@ int main(int argc, char **argv) {
                                 pack.online_tiles_fetched(), terrain.last_stats().max_active_lod);
                 };
 
-                auto save_sim_frame = [&](bool draw_hud_flag = false, bool wx_overlay = false) {
+                auto next_frame_path = [&] {
                     char fp[512];
                     std::snprintf(fp, sizeof(fp), "%s/frame_%05d.ppm", frames_dir.string().c_str(), video_frame++);
+                    return std::string(fp);
+                };
+                auto save_sim_frame = [&](bool draw_hud_flag = false, bool wx_overlay = false) {
                     const float fov = (ac_hud.state().view_mode == 0 && portrait_promo) ? 62.0f
                                     : (ac_hud.state().view_mode == 0 ? 54.0f : 50.0f);
-                    capture_frame(kFrameDt, draw_hud_flag, 96, fp, fov, wx_overlay);
+                    capture_frame(kFrameDt, draw_hud_flag, 96, next_frame_path(), fov, wx_overlay);
                 };
 
                 auto step_physics_frame = [&](double roll_c, double pitch_c, double thr_t, double brk_c) {
@@ -2571,9 +2898,298 @@ int main(int argc, char **argv) {
                     streamer.flush_pending_sync(8, 0.015);
                 };
 
-                reg_atmo.set_manual_weather_override(true);
+                // The weather showcase exercises the same Dynamic model as gameplay;
+                // other scripted promos may use Manual input for deterministic QA scenes.
+                const bool cloud_manual_capture = cloud_structure_capture && weather_arg != "auto";
+                reg_atmo.set_manual_weather_override(cloud_manual_capture ||
+                    (promo_clip != "engine_weather_cloud_terrain" &&
+                     promo_clip != "regional_scenery_035" && !weather_release_capture));
 
-                if (promo_clip == "galicia_coast") {
+                if (weather_overhead_capture) {
+                    struct Site {
+                        const char *name;
+                        double latitude, longitude, height_agl;
+                    };
+                    constexpr Site sites[] = {
+                        {"Castejon de Sos", 42.53131, 0.47676, 3850.0},
+                        {"Embalse de Mediano", 42.31200, 0.19400, 4200.0},
+                        {"Costa Brava", 41.95450, 3.24200, 4200.0},
+                        {"Hondarribia", 43.3690, -1.7920, 1200.0},
+                        {"Taull", 42.5209, 0.8464, 1050.0},
+                    };
+                    constexpr int shot_frames = 150;
+                    constexpr int solve_batches_per_frame = 2;
+                    constexpr double model_duration = 900.0;
+                    constexpr double batch_dt = model_duration /
+                        (std::size(sites) * shot_frames * solve_batches_per_frame);
+                    std::ofstream trace(std::filesystem::path(autotest_dir) / "overhead.csv");
+                    if (!trace) return 1;
+                    trace << "site,frame,simulation_seconds,utc_minute,generation\n";
+                    reg_atmo.set_solver_seed(0x1725, true);
+                    show_diagnostics = false;
+                    auto &state = ac_hud.state();
+                    for (const auto &site : sites) {
+                        const double lat = site.latitude, lon = site.longitude;
+                        if (!pack.find_region_at(lat, lon)) {
+                            std::fprintf(stderr, "[WX-OVERHEAD] No scenery for %s\n", site.name);
+                            return 1;
+                        }
+                        pack.prefetch_online_box(lat, lon, 6100.0, 14);
+                        pack.prefetch_online_box(lat, lon, 1700.0, 16);
+                        transition_world(lat, lon, nullptr, true);
+                        pack.set_online_camera(lat, lon);
+                        const double ground = pack.sample_elevation(lat, lon);
+                        ac_hud.reset_flight(lat, lon, ground + site.height_agl, 0.0, 0.0, false);
+                        state.paused = true;
+                        state.view_mode = 2;
+                        state.pitch_deg = -88.0;
+                        state.roll_deg = 0.0;
+                        state.heading_deg = -11.0;
+                        state.look_yaw_deg = state.look_pitch_deg = 0.0f;
+                        state.free_cam_off_m = {};
+                        sky_clouds.reset_temporal_history();
+                        update_environment();
+                        for (int warm = 0; warm < 48 && !win.should_close(); ++warm) {
+                            win.poll_events();
+                            render_one_frame(false, 32, "", 50.0f);
+                            streamer.flush_pending_sync(16, 0.04);
+                            if (warm > 24 && streamer.stats().queued_jobs == 0) break;
+                        }
+                        std::printf("[WX-OVERHEAD] %s | %s used=%d | gen=%llu\n", site.name,
+                                    pack.online_provider_name(), pack.online_tiles_used(),
+                                    static_cast<unsigned long long>(reg_atmo.model_generation()));
+                        std::fflush(stdout);
+                        for (int f = 0; f < shot_frames && !win.should_close(); ++f) {
+                            win.poll_events();
+                            state.heading_deg = std::lerp(-11.0, 11.0, f / double(shot_frames - 1));
+                            // Keep each update within the solver's normal catch-up window.
+                            for (int batch = 1; batch <= solve_batches_per_frame; ++batch) {
+                                sim_time = (video_frame * solve_batches_per_frame + batch) * batch_dt;
+                                update_environment();
+                            }
+                            render_one_frame(false, 32, next_frame_path(), 50.0f, false, true);
+                            const auto date_time = simulation_date_time(sim_time);
+                            trace << site.name << ',' << video_frame - 1 << ',' << sim_time << ','
+                                  << date_time.utc_minute() << ',' << reg_atmo.model_generation() << '\n';
+                        }
+                        trace.flush();
+                    }
+                } else if (weather_release_capture) {
+                    if (!start_ap) return 1;
+                    constexpr double lat = 42.536, lon = 0.479, heading = 340.0;
+                    constexpr double altitude = 2800.0;
+                    auto &st = ac_hud.state();
+                    show_diagnostics = false;
+                    if (!cloud_structure_capture) {
+                        const auto output = std::filesystem::path(autotest_dir);
+                        const auto map_dir = output / "world";
+                        std::filesystem::create_directories(map_dir);
+                        std::ofstream trace(output / "weather.csv");
+                        if (!trace) return 1;
+                        trace << "sample,sim_s,generation,cloud_percent,mean_rain_mm_h,wet_cells_percent,"
+                                 "wind_e_m_s,wind_n_m_s\n";
+                        warm_scene(lat, lon, altitude - pack.sample_elevation(lat, lon), heading, 1000.0);
+                        ac_hud.systems().reset_to_running_default();
+                        ac_hud.reset_flight(lat, lon, altitude, heading, 90.0, false);
+                        st.menu_open = st.paused = false;
+                        st.view_mode = 1;
+                        st.chase_dist_m = 14.0f;
+                        constexpr int wind_frames = 300;
+                        for (int f = 0; f < wind_frames && !win.should_close(); ++f) {
+                            win.poll_events();
+                            constexpr int overhead_start = 120;
+                            if (wind_only_capture && f >= overhead_start) {
+                                if (f == overhead_start) {
+                                    ac_hud.reset_flight(lat, lon, pack.sample_elevation(lat, lon) + 3600.0,
+                                                        0.0, 95.0, false);
+                                    st.paused = true;
+                                    st.view_mode = 2;
+                                    st.pitch_deg = -88.0;
+                                    st.roll_deg = 0.0;
+                                    st.look_yaw_deg = st.look_pitch_deg = 0.0f;
+                                    st.free_cam_off_m = {};
+                                    sky_clouds.reset_temporal_history();
+                                }
+                                st.heading_deg = std::lerp(-8.0, 12.0, (f - overhead_start) / double(wind_frames - overhead_start - 1));
+                                sim_time += kFrameDt;
+                                update_environment();
+                                render_one_frame(false, 32, next_frame_path(), 50.0f, false, true);
+                            } else {
+                                st.look_yaw_deg = std::lerp(22.0f, -23.0f, f / float(wind_frames - 1));
+                                st.look_pitch_deg = -11.0f;
+                                step_physics_frame(0.0, 0.03, 0.70, 0.0);
+                                save_sim_frame(false, true);
+                            }
+                            push_audio(false);
+                        }
+                        if (wind_only_capture) {
+                            if (!AudioEngine::write_wav((output / "cockpit_audio.wav").string(), audio_timeline, kFrameDt))
+                                return 1;
+                            std::printf("[WX-WIND] Captured %d frames at %d FPS\n", video_frame, kVideoFps);
+                            return win.should_close() ? 1 : 0;
+                        }
+
+                        // Integrate the full adaptive grids between map samples.
+                        // Hold the aircraft while recording map views from the publication.
+                        st.menu_open = st.paused = true;
+                        reg_atmo.set_solver_seed(0x1725, true);
+                        sky_clouds.resize_if_needed(GAME_OUTPUT_W, GAME_OUTPUT_H, quality, 100,
+                                                    graphics_settings.aa_mode, graphics_settings.weather_detail);
+                        frontend.set_demo_view(0, lat, lon, 32.0f, start_ap->id, true);
+                        frontend.focus_weather(reg_atmo.map_grid().geo);
+                        constexpr int samples = 9;
+                        constexpr int updates_per_sample = 8;
+                        const double map_start = sim_time;
+                        for (int frame = 0; frame < samples && !win.should_close(); ++frame) {
+                            for (int tick = 1; frame > 0 && tick <= updates_per_sample; ++tick) {
+                                sim_time = map_start + ((frame - 1) * updates_per_sample + tick) * 0.75;
+                                update_environment();
+                            }
+                            char filename[32];
+                            std::snprintf(filename, sizeof(filename), "map_%03d.png", frame);
+                            if (!frontend.capture_world(ac_hud, sky_clouds, win, tod_slot, &reg_atmo,
+                                                        (map_dir / filename).string(), sim_time)) return 1;
+                            const auto &map = reg_atmo.map_grid();
+                            size_t wet = 0;
+                            for (size_t i = 3; i < map.pixels.size(); i += 4)
+                                wet += map.pixels[i] > 0x3266; // rain above 0.2 mm/h
+                            const double wet_pct = map.pixels.empty() ? 0.0 : 400.0 * wet / map.pixels.size();
+                            const auto air = reg_atmo.sample_published_at(lat, lon, altitude);
+                            trace << frame << ',' << sim_time << ',' << reg_atmo.model_generation() << ','
+                                  << 100.0f * map.mean_cloud << ',' << map.mean_precip_mm_hr << ',' << wet_pct << ','
+                                  << (air ? air->wind_east_mps : 0.0) << ','
+                                  << (air ? air->wind_north_mps : 0.0) << std::endl;
+                            std::printf("[WX-PROMO] Map %d/%d T+%.1fs, %.3f mm/h mean rain\n",
+                                        frame + 1, samples, sim_time - map_start, map.mean_precip_mm_hr);
+                            std::fflush(stdout);
+                        }
+                        reg_atmo.set_solver_seed(0x1725, false);
+                    }
+                    // Scout the published cloud field for a dense column over scenery.
+                    // Moving the QA aircraft here keeps the weather solve intact.
+                    const auto &map = reg_atmo.map_grid();
+                    double cloud_lat = cloud_manual_capture ? 42.34 : lat;
+                    double cloud_lon = cloud_manual_capture ? 0.22 : lon;
+                    float best_cloud = -1.0f;
+                    for (int row = 2; !cloud_manual_capture && row < map.height - 2; row += 3) {
+                        const double y = map.geo.y + double(row) / ((map.height - 1) * map.geo.w);
+                        for (int col = 2; col < map.width - 2; col += 3) {
+                            const double x = map.geo.x + double(col) / ((map.width - 1) * map.geo.z);
+                            if (!pack.find_region_at(y, x)) continue;
+                            const auto column = reg_atmo.map_cloud_rain_at(y, x);
+                            if (column && column->x > best_cloud) {
+                                best_cloud = column->x;
+                                cloud_lat = y;
+                                cloud_lon = x;
+                            }
+                        }
+                    }
+                    if (cloud_manual_capture) {
+                        const auto column = reg_atmo.map_cloud_rain_at(cloud_lat, cloud_lon);
+                        if (column) best_cloud = column->x;
+                    }
+                    const double ground = pack.sample_elevation(cloud_lat, cloud_lon);
+                    const auto &deck = reg_atmo.weather();
+                    const double deck_offset = cloud_manual_capture ? deck.cloud_thick_m + 500.0 :
+                        cloud_structure_capture ? deck.cloud_thick_m + 230.0 : 180.0;
+                    const double cloud_alt = std::max(ground + 750.0, deck.cloud_base_m + deck_offset);
+                    std::printf("[WX-PROMO] Cloud column at %.4f, %.4f, %.0f%% cloud; flight altitude %.0f m\n",
+                                cloud_lat, cloud_lon, 100.0f * best_cloud, cloud_alt);
+                    std::fflush(stdout);
+                    warm_scene(cloud_lat, cloud_lon, cloud_alt - ground, 270.0, 1000.0, true);
+                    ac_hud.systems().reset_to_running_default();
+                    ac_hud.reset_flight(cloud_lat, cloud_lon, cloud_alt, 270.0, 90.0, false);
+                    st.menu_open = st.paused = false;
+                    sky_clouds.reset_temporal_history();
+                    const int cloud_frames = cloud_structure_capture ? 300 : 420;
+                    for (int f = 0; f < cloud_frames && !win.should_close(); ++f) {
+                        win.poll_events();
+                        st.view_mode = cloud_structure_capture || f < 210 ? 1 : 0;
+                        st.look_yaw_deg = st.view_mode == 1
+                            ? std::lerp(-38.0f, 18.0f, f / float(cloud_structure_capture ? cloud_frames - 1 : 209)) : 0.0f;
+                        st.look_pitch_deg = cloud_manual_capture ? -31.0f :
+                            cloud_structure_capture ? -22.0f : f < 210 ? -8.0f : -4.0f;
+                        step_physics_frame(0.0, 0.08, 0.72, 0.0);
+                        save_sim_frame();
+                        push_audio(st.view_mode == 0);
+                    }
+                } else if (promo_clip == "regional_scenery_035") {
+                    struct Flyby {
+                        const char *name;
+                        double lat, lon, heading, agl;
+                        int frames;
+                    };
+                    constexpr Flyby flybys[] = {
+                        {"Hondarribia", 43.36920, -1.78980, 259.0, 130.0, 156},
+                        {"Taull", 42.52065, 0.84453, 78.0, 150.0, 150},
+                    };
+                    show_diagnostics = false;
+                    auto &st = ac_hud.state();
+                    for (const auto &shot : flybys) {
+                        if (!pack.find_region_at(shot.lat, shot.lon)) {
+                            std::fprintf(stderr, "[SCENERY-PROMO] No installed pack for %s\n", shot.name);
+                            return 1;
+                        }
+                        profiler.set_scene(std::string(shot.name) + " warmup");
+                        warm_scene(shot.lat, shot.lon, shot.agl, shot.heading, 450.0, true);
+                        const double altitude = pack.sample_elevation(shot.lat, shot.lon) + shot.agl;
+                        auto stage_flyby = [&] {
+                            ac_hud.systems().reset_to_running_default();
+                            ac_hud.reset_flight(shot.lat, shot.lon, altitude, shot.heading, 76.0, false);
+                            st.paused = false;
+                            st.view_mode = 1;
+                            st.chase_dist_m = 11.0f;
+                            st.look_pitch_deg = -25.0f;
+                            st.look_yaw_deg = 11.0f;
+                            sky_clouds.reset_temporal_history();
+                        };
+                        auto advance_flyby = [&](int f) {
+                            st.look_yaw_deg = std::lerp(11.0f, -12.0f, f / float(shot.frames - 1));
+                            step_physics_frame(0.0, 0.03, 0.50, 0.0);
+                        };
+
+                        // The generic warm-up uses the cockpit. Rehearse the actual chase
+                        // camera so its terrain and imagery are resident before frame zero.
+                        stage_flyby();
+                        for (int f = 0; f < shot.frames && !win.should_close(); ++f) {
+                            win.poll_events();
+                            advance_flyby(f);
+                            if (f % 3 == 0 || f == shot.frames - 1)
+                                capture_frame(3.0 * kFrameDt, false, 96);
+                        }
+                        stage_flyby();
+                        streamer.flush_pending_sync(96, 0.25);
+                        int quiet_frames = 0;
+                        StreamStats stream = streamer.stats();
+                        // Give the opening camera one full texture fade after the last upload.
+                        constexpr int fade_frames = 48;
+                        constexpr int max_settle_frames = 240;
+                        for (int f = 0; f < max_settle_frames && quiet_frames < fade_frames && !win.should_close(); ++f) {
+                            win.poll_events();
+                            capture_frame(kFrameDt, false, 96);
+                            streamer.flush_pending_sync(24, 0.04);
+                            const StreamStats current = streamer.stats();
+                            if (current.queued_jobs == 0 && current.total_uploads == stream.total_uploads)
+                                ++quiet_frames;
+                            else
+                                quiet_frames = 0;
+                            stream = current;
+                        }
+                        std::printf("[SCENERY-PRELOAD] %s | resident=%d queued=%d quiet=%d/%d lod=%d\n",
+                                    shot.name, stream.resident_pages, stream.queued_jobs, quiet_frames,
+                                    fade_frames, terrain.last_stats().max_active_lod);
+                        std::fflush(stdout);
+                        profiler.set_scene(shot.name);
+                        for (int f = 0; f < shot.frames && !win.should_close(); ++f) {
+                            win.poll_events();
+                            advance_flyby(f);
+                            save_sim_frame();
+                            push_audio(false);
+                        }
+                        std::printf("[SCENERY-PROMO] %s | %s used=%d | total=%d frames\n",
+                                    shot.name, pack.online_provider_name(), pack.online_tiles_used(), video_frame);
+                    }
+                } else if (promo_clip == "galicia_coast") {
                     season_override = 2; tod_slot = 2; wx_advance = 0.04f;
                     reg_atmo.set_season(2); reg_atmo.set_regime(WindRegime::PYRENEAN_THERMAL);
                     const double lat0 = 43.3860, lon0 = -8.4060; // A Coruna Peninsula, Tower of Hercules & Coast
@@ -3047,67 +3663,137 @@ int main(int argc, char **argv) {
                     promo_inspect_stage = nullptr;
                     profiler.set_overlay(false);
                     st.slew_fast = false;
-                } else if (promo_clip == "engine_weather_cloud_terrain") {
+                } else if (promo_clip == "engine_weather_cloud_terrain" || promo_clip == "weather_windshield_035") {
                     season_override = 2; tod_slot = 2; wx_advance = 0.50f;
                     reg_atmo.set_season(2); reg_atmo.set_regime(WindRegime::CONVECTIVE_STORM);
-                    weather_refinement_override = 2;
-                    reg_atmo.set_grid_detail(2, 42.3400, 0.2200);
+                    reg_atmo.update_refinement_center(42.3400, 0.2200);
                     show_diagnostics = true;
                     promo_inspect_mode = PromoInspectMode::WeatherCloudsWindshield;
-                    // Act 1 (0..220): Panoramic 3D weather solver + RK2 streamlines condensing across Pyrenean ridges
-                    const double lat0 = 42.5150, lon0 = 0.4810;
-                    warm_scene(lat0, lon0, 320.0, 0.0, 1200.0);
-                    ac_hud.systems().reset_to_running_default();
-                    ac_hud.reset_flight(lat0, lon0, pack.sample_elevation(lat0, lon0) + 320.0, 0.0, 95.0, false);
                     auto &st = ac_hud.state();
-                    st.paused = false; st.view_mode = 2; st.free_cam_off_m = {0.0f, 50.0f, 0.0f};
-                    for (int f = 0; f < 220 && !win.should_close(); ++f) {
-                        win.poll_events();
-                        const double u = f / 219.0;
-                        wx_advance = static_cast<float>(std::lerp(0.32, 0.88, u));
-                        promo_inspect_stage = "384x288x4 + LOCAL 8KM SOLVER";
-                        st.look_yaw_deg = static_cast<float>(std::lerp(-18.0, 18.0, u * u * (3.0 - 2.0 * u)));
-                        st.look_pitch_deg = -5.0f;
-                        step_physics_frame(0.0, 0.0, 0.78, 0.0);
-                        save_sim_frame(true, true);
-                        push_audio(false);
+                    if (promo_clip == "engine_weather_cloud_terrain") {
+                        // Act 1 (0..220): Panoramic 3D weather solver + RK2 streamlines condensing across Pyrenean ridges
+                        const double lat0 = 42.5150, lon0 = 0.4810;
+                        warm_scene(lat0, lon0, 320.0, 0.0, 1200.0);
+                        ac_hud.systems().reset_to_running_default();
+                        ac_hud.reset_flight(lat0, lon0, pack.sample_elevation(lat0, lon0) + 320.0, 0.0, 95.0, false);
+                        st.paused = false; st.view_mode = 2; st.free_cam_off_m = {0.0f, 50.0f, 0.0f};
+                        char solver_stage[96]{};
+                        for (int f = 0; f < 220 && !win.should_close(); ++f) {
+                            win.poll_events();
+                            const double u = f / 219.0;
+                            std::snprintf(solver_stage, sizeof(solver_stage), "R0 %dx%dx%d | R1 %dx%d LOCAL",
+                                          reg_atmo.grid_width(), reg_atmo.grid_height(), kWeatherLevelCount,
+                                          reg_atmo.local_grid_width(), reg_atmo.local_grid_height());
+                            promo_inspect_stage = solver_stage;
+                            st.look_yaw_deg = static_cast<float>(std::lerp(-18.0, 18.0, u * u * (3.0 - 2.0 * u)));
+                            st.look_pitch_deg = -5.0f;
+                            step_physics_frame(0.0, 0.0, 0.78, 0.0);
+                            save_sim_frame(true, true);
+                            push_audio(false);
+                        }
+                        // Act 2 (220..390): Chase pass entering dense opaque storm cumulus bank (true zero-vis IMC!)
+                        wx_advance = 0.96f;
+                        warm_scene(42.5360, 0.4790, 1180.0, 340.0, 900.0);
+                        ac_hud.reset_flight(42.5360, 0.4790, pack.sample_elevation(42.5360, 0.4790) + 1180.0, 340.0, 102.0, false);
+                        st.paused = false; st.view_mode = 1; st.chase_dist_m = 13.0f;
+                        sky_clouds.reset_temporal_history();
+                        for (int f = 0; f < 170 && !win.should_close(); ++f) {
+                            win.poll_events();
+                            const double u = f / 169.0;
+                            promo_inspect_stage = "3D RAYMARCHED STORM CLOUDS";
+                            st.look_yaw_deg = static_cast<float>(std::lerp(-34.0, 30.0, u * u * (3.0 - 2.0 * u)));
+                            st.look_pitch_deg = -5.5f;
+                            step_physics_frame(0.08 * std::sin(PI_D * u), 0.02, 0.82, 0.0);
+                            save_sim_frame(true, true);
+                            push_audio(false);
+                        }
                     }
-                    // Act 2 (220..390): Chase pass entering dense opaque storm cumulus bank (true zero-vis IMC!)
-                    wx_advance = 0.96f;
-                    warm_scene(42.5360, 0.4790, 1180.0, 340.0, 900.0);
-                    ac_hud.reset_flight(42.5360, 0.4790, pack.sample_elevation(42.5360, 0.4790) + 1180.0, 340.0, 102.0, false);
-                    st.paused = false; st.view_mode = 1; st.chase_dist_m = 13.0f;
-                    sky_clouds.reset_temporal_history();
-                    for (int f = 0; f < 170 && !win.should_close(); ++f) {
-                        win.poll_events();
-                        const double u = f / 169.0;
-                        promo_inspect_stage = "3D RAYMARCHED STORM CLOUDS";
-                        st.look_yaw_deg = static_cast<float>(std::lerp(-34.0, 30.0, u * u * (3.0 - 2.0 * u)));
-                        st.look_pitch_deg = -5.5f;
-                        step_physics_frame(0.08 * std::sin(PI_D * u), 0.02, 0.82, 0.0);
-                        save_sim_frame(true, true);
-                        push_audio(false);
-                    }
-                    // Act 3 (390..690): Storm Cockpit showing live 256x160 GL_RGBA16F Windshield PDE PiP + 3D Wipers + Airflow/Wind!
-                    wx_advance = 0.96f;
-                    sim_time += 45.0;
-                    reg_atmo.update_field(sky_clouds.atmo().sun_dir, sim_time, true, wx_advance);
-                    warm_scene(42.5313, 0.4768, 180.0, 160.0, 900.0);
-                    ac_hud.reset_flight(42.5313, 0.4768, pack.sample_elevation(42.5313, 0.4768) + 180.0, 160.0, 58.0, false);
-                    st.paused = false; st.view_mode = 0; st.throttle = 0.25; st.wiper_mode = 0;
-                    sky_clouds.reset_temporal_history();
-                    for (int f = 0; f < 300 && !win.should_close(); ++f) {
-                        win.poll_events();
-                        if (f < 80) promo_inspect_stage = "LOW SPEED WET FILM ACCUM";
-                        else if (f < 185) promo_inspect_stage = "3D PANTOGRAPH WIPER SWEEP";
-                        else promo_inspect_stage = "HIGH AIRSPEED + XWIND SHEAR";
-                        if (f == 75) st.wiper_mode = 3;
-                        const double thr = (f < 85) ? 0.30 : 1.0;
-                        const double rcmd = (f >= 150 && f <= 265) ? 0.32 : 0.0;
-                        st.look_yaw_deg = 0.0f; st.look_pitch_deg = -7.0f;
-                        step_physics_frame(rcmd, 0.0, thr, 0.0);
-                        save_sim_frame(true, false);
-                        push_audio(true);
+                    if (promo_clip == "weather_windshield_035") {
+                        show_diagnostics = false;
+                        promo_inspect_mode = PromoInspectMode::None;
+                        promo_inspect_stage = nullptr;
+                        wx_advance = 0.08f;
+                        reg_atmo.set_season(2);
+                        reg_atmo.set_regime(WindRegime::CONVECTIVE_STORM);
+                        reg_atmo.update_field(sky_clouds.atmo().sun_dir, sim_time, true, wx_advance);
+                        warm_scene(42.5313, 0.4768, 230.0, 160.0, 1500.0, true);
+                        ac_hud.systems().reset_to_running_default();
+                        ac_hud.reset_flight(42.5313, 0.4768, pack.sample_elevation(42.5313, 0.4768) + 230.0, 160.0, 78.0, false);
+                        st.paused = false; st.view_mode = 0; st.throttle = 0.55; st.wiper_mode = 0;
+                        sky_clouds.reset_temporal_history();
+                        auto smooth_rng = [](int f, int f0, int f1, float a, float b) {
+                            const float u = std::clamp(float(f - f0) / float(std::max(1, f1 - f0)), 0.0f, 1.0f);
+                            return std::lerp(a, b, u * u * (3.0f - 2.0f * u));
+                        };
+                        for (int f = 0; f < 720 && !win.should_close(); ++f) {
+                            win.poll_events();
+                            if (f <= 95) wx_advance = smooth_rng(f, 0, 95, 0.08f, 0.58f);
+                            else if (f <= 210) wx_advance = smooth_rng(f, 95, 210, 0.58f, 1.00f);
+                            else wx_advance = 1.00f;
+                            if (f == 370) st.wiper_mode = 3;
+                            if (f < 110) {
+                                st.look_yaw_deg = smooth_rng(f, 0, 109, 0.0f, 24.0f);
+                                st.look_pitch_deg = smooth_rng(f, 0, 109, -5.5f, -3.5f);
+                            } else if (f < 240) {
+                                st.look_yaw_deg = smooth_rng(f, 110, 239, 24.0f, 66.0f);
+                                st.look_pitch_deg = smooth_rng(f, 110, 239, -3.5f, 1.5f);
+                            } else if (f < 310) {
+                                st.look_yaw_deg = smooth_rng(f, 240, 309, 66.0f, 58.0f);
+                                st.look_pitch_deg = 1.5f;
+                            } else if (f < 400) {
+                                st.look_yaw_deg = smooth_rng(f, 310, 399, 58.0f, 0.0f);
+                                st.look_pitch_deg = smooth_rng(f, 310, 399, 1.5f, -6.0f);
+                            } else if (f < 480) {
+                                st.look_yaw_deg = smooth_rng(f, 400, 479, 0.0f, -12.0f);
+                                st.look_pitch_deg = -6.0f;
+                            } else if (f < 590) {
+                                st.look_yaw_deg = smooth_rng(f, 480, 589, -12.0f, -60.0f);
+                                st.look_pitch_deg = smooth_rng(f, 480, 589, -6.0f, -1.0f);
+                            } else if (f < 655) {
+                                st.look_yaw_deg = smooth_rng(f, 590, 654, -60.0f, 14.0f);
+                                st.look_pitch_deg = smooth_rng(f, 590, 654, -1.0f, -5.5f);
+                            } else {
+                                st.look_yaw_deg = smooth_rng(f, 655, 719, 14.0f, 0.0f);
+                                st.look_pitch_deg = -5.5f;
+                            }
+                            const double thr = (f >= 400 && f < 590) ? 0.95 : 0.62;
+                            const double rcmd = (f >= 480 && f < 590) ? 0.22 : 0.0;
+                            step_physics_frame(rcmd, 0.0, thr, 0.0);
+                            if ((f <= 260 && (f % 4) == 0) || (f % 10) == 0) {
+                                update_environment(true);
+                            }
+                            if (f == 0 || f == 120 || f == 240 || f == 360 || f == 480 || f == 600 || f == 719) {
+                                std::printf("[WX-WINDSHIELD] f=%d wx=%.2f rain=%.2f mm/h yaw=%.1f wiper=%d\n",
+                                            f, wx_advance, ac_hud.last_air().precipitation_mm_hr,
+                                            st.look_yaw_deg, st.wiper_mode);
+                                std::fflush(stdout);
+                            }
+                            save_sim_frame(false, false);
+                            push_audio(true);
+                        }
+                    } else {
+                        // Storm cockpit with the selected film buffer, wipers and airflow.
+                        wx_advance = 0.96f;
+                        sim_time += 45.0;
+                        reg_atmo.update_field(sky_clouds.atmo().sun_dir, sim_time, true, wx_advance);
+                        warm_scene(42.5313, 0.4768, 180.0, 160.0, 900.0);
+                        ac_hud.systems().reset_to_running_default();
+                        ac_hud.reset_flight(42.5313, 0.4768, pack.sample_elevation(42.5313, 0.4768) + 180.0, 160.0, 58.0, false);
+                        st.paused = false; st.view_mode = 0; st.throttle = 0.25; st.wiper_mode = 0;
+                        sky_clouds.reset_temporal_history();
+                        for (int f = 0; f < 300 && !win.should_close(); ++f) {
+                            win.poll_events();
+                            if (f < 80) promo_inspect_stage = "LOW SPEED WET FILM ACCUM";
+                            else if (f < 185) promo_inspect_stage = "3D PANTOGRAPH WIPER SWEEP";
+                            else promo_inspect_stage = "HIGH AIRSPEED + XWIND SHEAR";
+                            if (f == 75) st.wiper_mode = 3;
+                            const double thr = (f < 85) ? 0.30 : 1.0;
+                            const double rcmd = (f >= 150 && f <= 265) ? 0.32 : 0.0;
+                            st.look_yaw_deg = 0.0f; st.look_pitch_deg = -7.0f;
+                            step_physics_frame(rcmd, 0.0, thr, 0.0);
+                            save_sim_frame(true, false);
+                            push_audio(true);
+                        }
                     }
                     promo_inspect_mode = PromoInspectMode::None;
                     promo_inspect_stage = nullptr;
@@ -3530,9 +4216,8 @@ int main(int argc, char **argv) {
                 quality = q;
                 GraphicsSettings bench_settings = graphics_settings;
                 apply_graphics_profile(bench_settings, q);
-                if (weather_refinement_override >= 0) bench_settings.weather_grid_detail = weather_refinement_override;
                 ac_hud.set_graphics_settings(bench_settings);
-                reg_atmo.set_grid_detail(bench_settings.weather_grid_detail, lat, lon);
+                reg_atmo.update_refinement_center(lat, lon);
                 profiler.set_scene(std::string(tag) + " warmup");
                 FlightSimState &s = ac_hud.state();
                 s.view_mode = 0;
@@ -3816,8 +4501,8 @@ int main(int argc, char **argv) {
     };
 
     SimulationClock clock;
+    int time_scale = 1;
     bool update_delivered = false;
-    int last_season_applied = season_override;
     while (!win.should_close()) {
         double now = PlatformWindow::now_sec();
         const double frame_sec = now - last_t;
@@ -3839,17 +4524,6 @@ int main(int argc, char **argv) {
         if (!update_delivered && update_checker.finished()) {
             frontend.set_update_notice(update_checker.notice());
             update_delivered = true;
-        }
-        // Settings can change the season mid-session; rebase the solar clock and
-        // weather solver so the new season affects physics, not just the label.
-        const int ui_season = ac_hud.graphics_settings().weather_season;
-        if (ui_season != last_season_applied) {
-            last_season_applied = ui_season;
-            season_override = ui_season;
-            graphics_settings.weather_season = ui_season;
-            reg_atmo.set_season(ui_season);
-            sky_clouds.reset_cycle_clock();
-            sky_clouds.reset_temporal_history();
         }
         // Mouse wheel zoom only in the cockpit: narrower FOV inspects instruments,
         // wider FOV restores situational awareness. R or a view change resets it.
@@ -3890,14 +4564,13 @@ int main(int argc, char **argv) {
             case GameFrontend::Request::Park:
                 if (frontend.can_park(ac_hud)) {
                     if (const auto *airport = pack.find_nearest_airport(ac_hud.state().lat_deg, ac_hud.state().lon_deg)) {
+                        const auto *departure = frontend.parked_airport();
+                        enter_region(*airport);
+                        if (!frontend.park(ac_hud, *airport)) break;
                         if (recorded_route.frames.size() >= 10 && !route_video_path.empty()) {
-                            if (const auto *dep = frontend.parked_airport()) {
-                                recorded_route.title = dep->id + " -> " + airport->id;
-                            }
+                            if (departure) recorded_route.title = departure->id + " -> " + airport->id;
                             if (save_route_video(route_video_path, recorded_route)) frontend.set_replay_available(true);
                         }
-                        enter_region(*airport);
-                        frontend.park(ac_hud, *airport);
                         prepare_airfield(*airport);
                     }
                 }
@@ -4006,7 +4679,7 @@ int main(int argc, char **argv) {
             rs.visual_rpm_override = rf.rpm;
             rs.visual_flaps_deg = rf.flaps_deg;
             sim_time = sample_t;
-            update_environment();
+            update_environment(false);
             step_flight_world_transition(rs.lat_deg, rs.lon_deg, rs.vel_east_mps, rs.vel_north_mps);
             render_one_frame(false, 1, "", 50.0f, true);
             push_audio_state(dt, true);
@@ -4028,19 +4701,9 @@ int main(int argc, char **argv) {
         }
         if (ac_hud.state().menu_open && (!frontend.walking() || !airfield_pages.empty())) {
             clock.pause();
-            if (now - menu_clock_refresh >= 0.5) {
-                const FlightSimState &menu_state = ac_hud.state();
-                const bool menu_walking = frontend.walking();
-                const double menu_lat = menu_walking ? frontend.walker().lat : menu_state.lat_deg;
-                const double menu_lon = menu_walking ? frontend.walker().lon : menu_state.lon_deg;
-                const double menu_ground = menu_walking ? frontend.walker().alt - 1.68 : menu_state.ground_m;
-                const WeatherSnapshot *menu_weather = reg_atmo.has_weather() ? &reg_atmo.weather() : nullptr;
-                const double cycle_elapsed = std::max(0.0, now - cycle_clock_origin);
-                sky_clouds.update_solar_and_weather(menu_lat, menu_lon, menu_ground, tod_slot, sim_time,
-                    regime_fog_mult(), wx_advance, menu_weather, season_override, cycle_elapsed,
-                    nullptr, &ac_hud.last_air());
-                reg_atmo.update_field(sky_clouds.atmo().sun_dir, sim_time, false, wx_advance);
-                menu_clock_refresh = now;
+            if (now - menu_weather_poll >= 0.5) {
+                update_environment();
+                menu_weather_poll = now;
             }
             frontend.draw_menu(ac_hud, sky_clouds, win, !airfield_pages.empty(), tod_slot, &reg_atmo, sim_time);
             quality = ac_hud.graphics_settings().quality_preset;
@@ -4058,9 +4721,18 @@ int main(int argc, char **argv) {
             push_audio_state(dt, true);
             continue;
         }
+        // Time is monotonic: Esc opens the menu and pauses, P only accelerates
+        // forward. There is no time-of-day scrub or weather override in gameplay.
+        if (win.key_pressed(KEY_P)) {
+            static constexpr int kTimeScales[] = {1, 2, 4, 8};
+            int idx = 0;
+            while (idx < 3 && time_scale > kTimeScales[idx]) ++idx;
+            time_scale = kTimeScales[(idx + 1) % 4];
+            std::printf("[TIME] Simulation speed %dx\n", time_scale);
+        }
         if (frontend.walking()) {
             if (win.key_pressed(KEY_U)) audio.set_muted(!audio.is_muted());
-            sim_time += dt;
+            sim_time += clock.consume(frame_sec, time_scale);
             update_environment();
             render_one_frame(true);
             push_audio_state(dt, false);
@@ -4070,11 +4742,8 @@ int main(int argc, char **argv) {
         if (win.key_pressed(KEY_T)) frontend.toggle_tutorial();
         auto set_quality_preset = [&](int q) {
             auto s = ac_hud.graphics_settings();
-            const int old_grid = s.weather_grid_detail;
             apply_graphics_profile(s, q);
             quality = s.quality_preset;
-            if (s.weather_grid_detail != old_grid)
-                reg_atmo.set_grid_detail(s.weather_grid_detail, ac_hud.state().lat_deg, ac_hud.state().lon_deg);
             set_vsync(s.vsync);
             ac_hud.set_graphics_settings(s);
             save_graphics_settings(s);
@@ -4085,16 +4754,6 @@ int main(int argc, char **argv) {
         if (win.key_pressed(KEY_F4)) set_quality_preset(3);
         if (win.key_pressed(KEY_F5)) profiler.set_overlay(!profiler.overlay());
         if (win.key_pressed(KEY_F7)) physics_debug = !physics_debug;
-        if (win.key_pressed(KEY_L)) {
-            tod_slot = (tod_slot < 0) ? 2 : -1;
-            graphics_settings.time_of_day = tod_slot;
-            save_graphics_settings(graphics_settings);
-        }
-        if (win.key_pressed(KEY_P)) {
-            tod_slot = (tod_slot < 0 || tod_slot >= 10) ? 0 : (tod_slot + 1);
-            graphics_settings.time_of_day = tod_slot;
-            save_graphics_settings(graphics_settings);
-        }
         if (win.key_pressed(KEY_O)) { // Toggle distance-tiered PNOA online ortho streaming.
             auto settings = ac_hud.graphics_settings();
             settings.terrain_streaming = !settings.terrain_streaming;
@@ -4108,10 +4767,31 @@ int main(int argc, char **argv) {
             audio.set_muted(!audio.is_muted());
             std::printf("[AUDIO] %s\n", audio.is_muted() ? "Muted" : "Unmuted");
         }
-        const double simulated = clock.consume(frame_sec);
-        sim_time += simulated;
+        if (!ac_hud.state().menu_open && (win.key_pressed(KEY_ESC) || win.key_pressed(KEY_SPACE))) {
+            ac_hud.state().menu_open = ac_hud.state().paused = true;
+            clock.pause();
+            continue;
+        }
+        // The simulation clock is monotonic: pause halts it and acceleration only
+        // adds forward time. Physics is stepped in <=50 ms blocks so JSBSim keeps
+        // its fixed 120 Hz integration rate at every speed.
+        const bool time_running = !ac_hud.state().paused && !ac_hud.state().menu_open && !route_play.active;
+        double simulated = 0.0;
+        if (time_running) {
+            int ticks = clock.consume_ticks(frame_sec, time_scale);
+            while (ticks > 0) {
+                const int block_ticks = std::min(ticks, 6);
+                const double block = block_ticks * nspain::FlightModel::step_sec;
+                sim_time += block;
+                simulated += block;
+                step_flight(block);
+                if (ac_hud.state().paused) break;
+                ticks -= block_ticks;
+            }
+        } else {
+            clock.pause();
+        }
         update_environment();
-        step_flight(simulated);
         frontend.step_flight(ac_hud, simulated);
         if (!ac_hud.state().menu_open && !ac_hud.state().paused && simulated > 0.0 &&
             (last_record_sim_t < 0.0 || sim_time - last_record_sim_t >= 0.20) &&

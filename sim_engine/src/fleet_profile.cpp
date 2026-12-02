@@ -18,7 +18,7 @@ bool read_profile(std::istream &in, FleetProfile &profile) {
     int version = 0;
     auto &care = profile.care_;
     size_t route_count = 0;
-    if (!(in >> version) || (version < 1 || version > 4) ||
+    if (!(in >> version) || (version < 1 || version > 5) ||
         !(in >> std::quoted(profile.parked_id_)) || profile.parked_id_.size() > 64) return false;
     if (version >= 4) {
         if (!(in >> std::quoted(profile.aircraft_id_)) || profile.aircraft_id_.empty() || profile.aircraft_id_.size() > 48 ||
@@ -31,7 +31,7 @@ bool read_profile(std::istream &in, FleetProfile &profile) {
     for (size_t i = 0; i < route_count; ++i) {
         FleetRoutePoint point{};
         if (!(in >> std::quoted(point.label) >> point.lat >> point.lon) ||
-            point.label.size() > 32 || !valid_position(point.lat, point.lon)) return false;
+            point.label.size() > max_route_label_bytes || !valid_position(point.lat, point.lon)) return false;
         profile.route_.push_back(std::move(point));
     }
 
@@ -48,16 +48,19 @@ bool read_profile(std::istream &in, FleetProfile &profile) {
               profile.total_landings_ >> profile.best_landing_fpm_) ||
             !valid_position(pos.lat, pos.lon) || !std::isfinite(pos.heading) ||
             profile.last_park_epoch_ < 0 || profile.total_landings_ < 0) return false;
+        // v5 persists parking altitude. v1-v4 keep reading without this field.
+        if (version >= 5 && (!(in >> pos.alt) || !std::isfinite(pos.alt))) return false;
         care.chocks_on = chocks;
         care.pitot_cover_on = pitot;
         care.tie_downs_on = tied;
-        // Keep the parked restart cold and dark. The original on-disk fields remain readable.
-        care.master_on = care.avionics_on = care.engine_running = false;
+        // The parked master switch is needed to account for battery drain before boarding.
+        care.master_on = master;
+        care.avionics_on = care.engine_running = false;
         care.magnetos = 0;
         profile.has_custom_park_ = custom_park;
 
         size_t count = 0;
-        if (!(in >> count) || count > 128) return false;
+        if (!(in >> count) || count > max_passport_stamps) return false;
         for (size_t i = 0; i < count; ++i) {
             FleetPassportStamp stamp;
             if (!(in >> std::quoted(stamp.airport_id) >> stamp.visits >> stamp.best_fpm) ||
@@ -139,7 +142,7 @@ bool write_fleet_profile(const std::filesystem::path &path, const FleetProfile &
     std::ofstream out(pattern, std::ios::trunc);
     const auto &c = profile.care_;
     const auto &pos = profile.parking_spot_;
-    out << std::setprecision(12) << 4 << '\n' << std::quoted(profile.parked_id_) << '\n'
+    out << std::setprecision(12) << 5 << '\n' << std::quoted(profile.parked_id_) << '\n'
         << std::quoted(profile.aircraft_id_) << '\n'
         << c.left_fuel_gal << ' ' << c.right_fuel_gal << ' ' << c.airframe_damage << ' ' << profile.hours_ << '\n'
         << profile.route_.size() << '\n';
@@ -151,7 +154,7 @@ bool write_fleet_profile(const std::filesystem::path &path, const FleetProfile &
         << c.avionics_on << ' ' << c.magnetos << ' ' << c.fuel_selector << ' ' << c.mixture << ' ' << c.flaps_deg
         << ' ' << c.carb_heat << ' ' << c.engine_running << '\n'
         << profile.has_custom_park_ << ' ' << pos.lat << ' ' << pos.lon << ' ' << pos.heading << '\n'
-        << profile.last_park_epoch_ << ' ' << profile.total_landings_ << ' ' << profile.best_landing_fpm_ << '\n'
+        << profile.last_park_epoch_ << ' ' << profile.total_landings_ << ' ' << profile.best_landing_fpm_ << ' ' << pos.alt << '\n'
         << profile.passport_.size() << '\n';
     for (const auto &s : profile.passport_)
         out << std::quoted(s.airport_id) << ' ' << s.visits << ' ' << s.best_fpm << '\n';
@@ -161,7 +164,13 @@ bool write_fleet_profile(const std::filesystem::path &path, const FleetProfile &
             << e.minutes << ' ' << e.distance_nm << ' ' << e.fuel_gal << ' ' << e.touchdown_fpm << ' ' << e.crosswind_kt << '\n';
     out << c.windshield_crack << ' ' << c.dmg_nose << ' ' << c.dmg_wing_l << ' ' << c.dmg_wing_r << ' ' << c.dmg_tail << '\n';
     out.close();
-    if (!out || !atomic_replace_file(pattern, path)) {
+    FleetProfile verified;
+    if (!out || read_fleet_profile(pattern, verified) != ProfileLoad::Loaded) {
+        std::filesystem::remove(pattern, ec);
+        error = "Could not validate the aircraft save. The previous save has been kept.";
+        return false;
+    }
+    if (!atomic_replace_file(pattern, path)) {
         std::filesystem::remove(pattern, ec);
         error = "Could not save the aircraft. The previous save has been kept.";
         return false;

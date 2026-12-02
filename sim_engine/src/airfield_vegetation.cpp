@@ -1,4 +1,5 @@
 #include "airfield_vegetation.hpp"
+#include "regional_scenery.hpp"
 #include "../third_party/stb_image.h"
 
 #include <algorithm>
@@ -241,12 +242,21 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
             const uint32_t s2 = mix_bits(seed ^ 0x517cc1b7u);
             const float height = std::clamp(eff_h * (0.86f + frac01(s2) * 0.28f), 4.5f, 13.5f);
 
-            // Species distribution tailored to Northern Spain / Pyrenees valleys:
-            // 0 = Holm Oak, 1 = Scots Pine, 2 = Valley Poplar, 3 = Maquis Shrub
+            // Existing LiDAR and exclusion masks choose the tree positions.
+            // Regional habitat only selects the crown, never the placement.
             int species = 0;
-            if (ground > 820.0f && ((s2 >> 18) & 3u) != 0) species = 1;       // Pyrenean Scots Pine
-            else if (eff_h >= 8.2f && ((s2 >> 20) & 3u) == 0) species = 2;    // Tall river/hedgerow Poplar
-            else if (((s2 >> 22) & 7u) == 0) species = 1;                     // Scattered foothill Pine
+            const auto *region = pack.find_region_at(lat, lon);
+            if (region && region->region_id == "es_navarra_euskadi" && in_basque_atlantic_zone(lat, lon)) {
+                const float beech_share = std::clamp((ground - 250.0f) / 650.0f, 0.12f, 0.82f);
+                species = frac01(s2 >> 12) < beech_share ? 5 : 4;
+                if (ground < 110.0f && eff_h >= 8.2f && ((s2 >> 20) & 7u) == 0) species = 2;
+            } else if (region && region->region_id == "es_catalonia_pyrenees" && ground >= 1100.0f) {
+                // Fir favors sheltered mid elevations; mountain pine gains share toward the treeline.
+                const float pine_share = std::clamp((ground - 1400.0f) / 660.0f, 0.20f, 0.95f);
+                species = frac01(s2 >> 12) < pine_share ? 6 : 7;
+            } else if (ground > 820.0f && ((s2 >> 18) & 3u) != 0) species = 1;
+            else if (eff_h >= 8.2f && ((s2 >> 20) & 3u) == 0) species = 2;
+            else if (((s2 >> 22) & 7u) == 0) species = 1;
 
             const Vec3 pnoa = pack.sample_imagery_rgb(lat, lon);
             const float sp_seed = static_cast<float>(species) + std::clamp(frac01(s2 >> 8), 0.001f, 0.995f);
@@ -317,10 +327,10 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
 
     std::vector<TreeVolGpu> upload;
     upload.reserve(cands.size());
-    int sp_counts[4] = {};
+    int sp_counts[8] = {};
     for (const auto &c : cands) {
         upload.push_back(c.gpu);
-        sp_counts[c.species & 3]++;
+        sp_counts[c.species]++;
     }
     if (out_upload) {
         *out_upload = std::move(upload);
@@ -331,8 +341,10 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
         glNamedBufferSubData(ssbo_, 0, static_cast<GLsizeiptr>(upload.size() * sizeof(TreeVolGpu)), upload.data());
     }
     if (label) {
-        std::printf("[VEG] %s: %d volumetric impostors (oak=%d pine=%d poplar=%d shrub=%d, 0 3D meshes)\n",
-                    label, count_, sp_counts[0], sp_counts[1], sp_counts[2], sp_counts[3]);
+        std::printf("[VEG] %s: %d crowns | oak=%d pine=%d poplar=%d shrub=%d "
+                    "Atlantic oak=%d beech=%d mountain pine=%d fir=%d\n",
+                    label, count_, sp_counts[0], sp_counts[1], sp_counts[2], sp_counts[3],
+                    sp_counts[4], sp_counts[5], sp_counts[6], sp_counts[7]);
     }
 }
 

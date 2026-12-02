@@ -38,7 +38,7 @@ Captured in OpenSky at 1920×1080 with Ultra quality and a 200% terrain LOD radi
 
 ### Weather in flight
 
-These scenes use preset inputs to the regional weather model. The first view exposes a published model snapshot as 3D wind vectors across all four altitude layers; marker size shows cloud fraction and blue marks precipitation. Volumetric clouds in the scene use that weather state. The cockpit view shows precipitation reaching the windshield.
+These scenes use preset inputs to the regional weather model. The first view shows 3D wind flow at multiple heights in a published snapshot. Marker size shows cloud fraction and blue marks precipitation. Volumetric clouds use the same weather state. The cockpit view shows precipitation reaching the windshield.
 
 | 3D weather-model layers over the Pyrenees | Model-driven rain near Castejón de Sos |
 |---|---|
@@ -48,30 +48,32 @@ These scenes use preset inputs to the regional weather model. The first view exp
 
 Five `1080×1920` vertical @ 60 FPS technical clips recorded directly from the simulator (`OpenSky.exe --promo-clip ...`) with live synchronized stereo audio:
 
-- [Load balancing & adaptive resolution (`FlightFrameBudget` keeping Balanced 60 FPS on integrated Radeon GPU)](docs/videos/opensky-engine-01-load-balancing.mp4)
-- [Async terrain & city streaming (`AsyncTerrainStreamer` CDLOD L7–L9 pages & 350 kt urban chunks)](docs/videos/opensky-engine-02-tile-loading.mp4)
-- [Weather, clouds, terrain & windshield rain (`384×384` solver, orographic clouds & 2D GPU water-film/wipers)](docs/videos/opensky-engine-03-weather-cloud-terrain.mp4)
-- [Aircraft systems simulation (cold & dark 28V electrical bus, starter voltage dip, avionics & checklist)](docs/videos/opensky-engine-04-aircraft-systems.mp4)
-- [Aircraft physics simulation (120 Hz JSBSim 6-DOF vectors, `WOW` strut compression, takeoff & braking)](docs/videos/opensky-engine-05-aircraft-physics.mp4)
+- [Load balancing & adaptive resolution (`FlightFrameBudget` keeping Balanced 60 FPS on integrated Radeon GPU)](docs/videos/general-promo/opensky-engine-01-load-balancing.mp4)
+- [Async terrain & city streaming (`AsyncTerrainStreamer` CDLOD L7–L9 pages & 350 kt urban chunks)](docs/videos/general-promo/opensky-engine-02-tile-loading.mp4)
+- [Weather, clouds, terrain & windshield rain (`384×384` solver, orographic clouds & 2D GPU water-film/wipers)](docs/videos/general-promo/opensky-engine-03-weather-cloud-terrain.mp4)
+- [Aircraft systems simulation (cold & dark 28V electrical bus, starter voltage dip, avionics & checklist)](docs/videos/general-promo/opensky-engine-04-aircraft-systems.mp4)
+- [Aircraft physics simulation (120 Hz JSBSim 6-DOF vectors, `WOW` strut compression, takeoff & braking)](docs/videos/general-promo/opensky-engine-05-aircraft-physics.mp4)
 
 ### Promo flight videos
 
+See the [0.3.5 release videos](docs/RELEASE_0.3.5.md#videos) for the versioned weather and scenery clips.
+
 All six 1080×1920 vertical regional promos below were captured at **60 fps** using real 120 Hz JSBSim physics, live streamed IGN PNOA ortho imagery, and in-game audio:
 
-- [Galicia coast (`STG` VOR — A Coruña harbor & Atlantic coastline)](docs/videos/opensky-promo-galicia-coast.mp4)
-- [Picos de Europa convective weather (`ASN` VOR — animated windshield raindrop impacts & streaks)](docs/videos/opensky-promo-picos-ridge-weather.mp4)
-- [Basque Country departure (`LEBB` Bilbao — rolling takeoff, climbout & 2-axis autopilot engage)](docs/videos/opensky-promo-basque-bilbao-takeoff.mp4)
-- [Castilla y León & Teruel (`VLL` / `TER` — live OLED `VOR1` tracking, `ALT ARM` capture & golden-hour chase)](docs/videos/opensky-promo-castilla-aragon-autopilot.mp4)
-- [Full ownership loop (`ES-0205` -> `LECI` — 3D walkaround, highlighted cold-start sequence, takeoff & landing)](docs/videos/opensky-promo-ownership-loop.mp4)
-- [Main menu & World UI (baked terrain relief, live GPU wind streamlines, route planner, logbook & credits)](docs/videos/opensky-promo-world-menu-ui.mp4)
+- [Galicia coast (`STG` VOR — A Coruña harbor & Atlantic coastline)](docs/videos/general-promo/opensky-promo-galicia-coast.mp4)
+- [Picos de Europa convective weather (`ASN` VOR — animated windshield raindrop impacts & streaks)](docs/videos/general-promo/opensky-promo-picos-ridge-weather.mp4)
+- [Basque Country departure (`LEBB` Bilbao — rolling takeoff, climbout & 2-axis autopilot engage)](docs/videos/general-promo/opensky-promo-basque-bilbao-takeoff.mp4)
+- [Castilla y León & Teruel (`VLL` / `TER` — live OLED `VOR1` tracking, `ALT ARM` capture & golden-hour chase)](docs/videos/general-promo/opensky-promo-castilla-aragon-autopilot.mp4)
+- [Full ownership loop (`ES-0205` -> `LECI` — 3D walkaround, highlighted cold-start sequence, takeoff & landing)](docs/videos/general-promo/opensky-promo-ownership-loop.mp4)
+- [Main menu & World UI (baked terrain relief, live GPU wind streamlines, route planner, logbook & credits)](docs/videos/general-promo/opensky-promo-world-menu-ui.mp4)
 
 Additional clips:
 
-- [Original 15-second vertical flight promo (Aragón & Catalunya)](docs/videos/opensky-flight-promo-vertical.mp4)
-- [15-second top-down weather-model time-lapse](docs/videos/opensky-weather-model-topdown-vertical.mp4)
-- [20-second local refinement: Pyrenees valley](docs/videos/opensky-weather-pyrenees-local-20s.mp4)
-- [20-second local refinement: Embalse de Mediano](docs/videos/opensky-weather-mediano-local-20s.mp4)
-- [20-second local refinement: Costa Brava](docs/videos/opensky-weather-costa-brava-local-20s.mp4)
+- [Original 15-second vertical flight promo (Aragón & Catalunya)](docs/videos/general-promo/opensky-flight-promo-vertical.mp4)
+- [15-second top-down weather-model time-lapse](docs/videos/general-promo/opensky-weather-model-topdown-vertical.mp4)
+- [20-second local refinement: Pyrenees valley](docs/videos/general-promo/opensky-weather-pyrenees-local-20s.mp4)
+- [20-second local refinement: Embalse de Mediano](docs/videos/general-promo/opensky-weather-mediano-local-20s.mp4)
+- [20-second local refinement: Costa Brava](docs/videos/general-promo/opensky-weather-costa-brava-local-20s.mp4)
 
 Scenery imagery in these captures: © Instituto Geográfico Nacional de España (IGN), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); PNOA imagery has been cropped and rendered in the simulator. Source: [IGN Spain PNOA](https://pnoa.ign.es/pnoa-imagen/visualizadores-y-servicios-web). City and building data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL 1.0.
 
@@ -180,7 +182,7 @@ On **Windows 10 (build 19044+)** or **Windows 11**, you can also run the Linux b
 
 On a new save the aircraft is based at Castejón de Sos. Open **World** to explore installed airports and landmarks. Select an airfield or landmark and add route points if you want a plan. Choose **Walk to aircraft** to inspect and board at the saved stand. After landing, taxi clear of the runway, shut down, and use **Esc → Park** to save a temporary base.
 
-The optional live weather boundary feed can be disabled with `./run_sim.sh --no-live-weather`. Online PNOA imagery is controlled separately in Settings or with `./run_sim.sh --online-ortho off`.
+Weather is fully self-contained and offline; there is no live feed. Online PNOA imagery is controlled separately in Settings or with `./run_sim.sh --online-ortho off`. Press `Esc` to pause and `P` to accelerate time (1x/2x/4x/8x); the simulation starts at a fixed date and only moves forward.
 
 A first-flight guide introduces these steps. During flight the interface overlays are hidden by default; turn them back on in **Settings → In-flight overlays**, or press `T` to show the controls guide. Display mode can be set to windowed, fullscreen, or fullscreen windowed in Settings (applied on restart), while **VSync**, **FPS limit**, and **Flight Yoke & Pedals** settings apply live.
 
@@ -197,14 +199,14 @@ The function keys apply the same presets as the graphics settings screen.
 ```mermaid
 flowchart LR
     Builder[Builder and World Editor] --> Protocol[Pack protocols]
-    Protocol --> Packs[Regional scenery and weather packs]
+    Protocol --> Packs[Regional scenery packs]
     Packs --> Reader[PackReader and immutable WorldFrame]
     Reader --> Streamer[Async terrain streamer]
     Streamer --> Renderer[OpenGL terrain and world renderer]
     Main[Simulation loop] --> Clock[120 Hz simulation clock]
     Clock --> Aircraft[AircraftAndHud and piston systems]
     Aircraft --> JSBSim[JSBSim flight dynamics]
-    Weather[Seasonal climate and Open-Meteo inputs] --> Model[RegionalAtmosphere worker]
+    Clock --> Weather[Fixed-date dynamic climate] --> Model[RegionalAtmosphere worker]
     Model --> Snapshot[Published weather snapshots]
     Snapshot --> Aircraft
     Snapshot --> Renderer
@@ -213,7 +215,7 @@ flowchart LR
     Main --> Frontend
 ```
 
-`sim_engine/` owns the player executable, world rendering, asset streaming, interface and runtime coordination. `engine/` contains the JSBSim adapter, aircraft systems and geodesy. `builder/` turns licensed source data into installable scenery and weather packs. `protocol/` defines the pack formats shared by the C++ reader and Python builder. The architecture and thread boundaries are described in [architecture](docs/ARCHITECTURE.md); responsibilities for each runtime system are in [systems](docs/SYSTEMS.md).
+`sim_engine/` owns the player executable, world rendering, asset streaming, interface and runtime coordination. `engine/` contains the JSBSim adapter, aircraft systems and geodesy. `builder/` turns licensed source data into installable scenery packs. `protocol/` defines the pack formats shared by the C++ reader and Python builder. See the [architecture](docs/ARCHITECTURE.md) and [system responsibilities](docs/SYSTEMS.md).
 
 ## The game engine
 
@@ -227,13 +229,13 @@ See [system descriptions](docs/SYSTEMS.md) for aircraft ownership, terrain strea
 
 ## Weather system
 
-Weather displayed as current or historical comes from a published in-game model snapshot. When live input is available, Open-Meteo supplies boundary conditions; the local model then evolves wind, cloud, turbulence and precipitation through four terrain-following vertical layers with orographic terrain deflection and valley channeling. The World screen maps surface wind, column cloud cover and surface precipitation inside the published model domain. Its legend identifies the input source and season. Select a completed Outlook card to map +1, +3 or +5 simulation minutes under fixed inputs, or select **Map now** to return to current weather.
+Weather displayed as current or historical comes from a published in-game model snapshot. There is no external feed: the self-contained model evolves wind, cloud, turbulence and precipitation through four terrain-following vertical layers with orographic deflection and valley channeling from a fixed start date and the advancing clock. The World screen maps surface wind, column cloud cover and surface precipitation inside the published model domain. Its legend identifies the input source. Select a completed Outlook card to map +1, +3 or +5 simulation minutes under fixed inputs, or select **Map now** to return to current weather.
 
-The regional CPU solver uses a 384 × 288 × 4 grid, roughly 400 m per horizontal cell in the default corridor. Settings can add an 8 km aircraft-following terrain refinement tile at about 42 m or 21 m spacing. The debug animation's accumulated lines are pathlines traced through published wind values; line placement and flow markers do not imply centimetre-scale physics. Resolution limits, snapshot publication and data provenance are covered in [weather system](docs/WEATHER.md).
+The regional CPU grid covers the entire Iberian Peninsula using bundled elevation and coastline data. Atlantic, North African and Mediterranean inflow drives the same regional model with any installed scenery set. Eight logarithmically spaced levels cover 10 to 4,500 m AGL. Installed packs supply terrain for the aircraft-following R1 tile. The debug animation traces pathlines through published winds. See the [weather system](docs/WEATHER.md).
 
 ## Make and install mods
 
-Aircraft are distributed as self-contained folders with a manifest, JSBSim flight data and exterior/cockpit GLB models. The current package format has a shared single-piston systems profile. It does not execute aircraft scripts yet, so a model and scripts alone are not currently a complete aircraft mod. Region mods are `.nspack` files with optional relief, city, scenery and weather companions.
+Aircraft are distributed as self-contained folders with a manifest, JSBSim flight data and exterior/cockpit GLB models. The current package format has a shared single-piston systems profile. It does not execute aircraft scripts yet, so a model and scripts alone are not currently a complete aircraft mod. Region mods are `.nspack` files with optional relief, city and scenery companions.
 
 - [Aircraft package format and first package](docs/MODDING.md#aircraft-packages)
 - [Building a region pack](docs/MODDING.md#regional-content)
@@ -283,8 +285,8 @@ OpenSky supports plug-and-play USB HID flight yokes, joysticks, rudder pedals (i
 
 ## Data and licenses
 
-OpenSky uses openly licensed or documented sources and retains required attribution. Inputs include IGN Spain PNOA, MDT05/MDT25 and INSPIRE Hidrografía (CC BY 4.0), OurAirports (public domain), OpenStreetMap (ODbL), Poly Haven (CC0) and Open-Meteo subject to its data and service terms. See [third-party licenses](THIRD_PARTY_LICENSES.md) and the [airport source notes](docs/airport-data-sources.md). Esri imagery, GPL aircraft assets and assets without documented redistribution rights are not allowed in release packages.
+OpenSky uses openly licensed or documented sources and retains required attribution. Inputs include IGN Spain PNOA, MDT05/MDT25 and INSPIRE Hidrografía (CC BY 4.0), OurAirports (public domain), OpenStreetMap (ODbL) and Poly Haven (CC0). Weather is generated in-game with no external service. See [third-party licenses](THIRD_PARTY_LICENSES.md) and the [airport source notes](docs/airport-data-sources.md). Esri imagery, GPL aircraft assets and assets without documented redistribution rights are not allowed in release packages.
 
 Project code and original game assets are MIT licensed (`LICENSE`). Bundled third-party license texts live in `LICENSES/` (`CC-BY-4.0.txt`, `ODbL-1.0.txt`, `OFL-1.1.txt`) and `engine/thirdparty/jsbsim/COPYING.LGPL-2.1`. Generated OpenStreetMap-derived packs (`.nscity`, `.nsscn`) are offered under ODbL 1.0 Share-Alike.
 
-OpenSky VFR is an independent open-source simulation project and is not affiliated with or endorsed by any aircraft or avionics manufacturer. Live Open-Meteo boundary weather defaults to the non-commercial API tier (disable anytime via `--no-live-weather`).
+OpenSky VFR is an independent open-source simulation project and is not affiliated with or endorsed by any aircraft or avionics manufacturer. Weather is a self-contained in-game model and never contacts an external service.

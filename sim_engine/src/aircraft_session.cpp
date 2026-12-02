@@ -167,6 +167,9 @@ void AircraftSession::service(AircraftService action) {
 bool AircraftSession::add_route_point(FleetRoutePoint point) {
     auto &route = profile_.route_;
     if (flight_active_ || route.size() >= max_route_points ||
+        point.label.size() > max_route_label_bytes ||
+        !std::isfinite(point.lat) || std::abs(point.lat) > 90.0 ||
+        !std::isfinite(point.lon) || std::abs(point.lon) > 180.0 ||
         (!route.empty() && nspain::haversine_m(route.back().lat, route.back().lon, point.lat, point.lon) < 30))
         return false;
     route.push_back(std::move(point));
@@ -226,7 +229,7 @@ std::string AircraftSession::begin_walkaround(const AirportInfo &ap, const Local
                 if (notice.empty()) notice = "Moisture while parked - drain wing fuel sumps.";
             }
             if (!profile_.care_.tie_downs_on && wind_kt > 16.0) {
-                profile_.care_.airframe_damage = std::min(0.65, profile_.care_.airframe_damage + 0.06);
+                profile_.care_.airframe_damage += std::min(0.06, std::max(0.0, 0.65 - profile_.care_.airframe_damage));
                 notice = "Gusty wind buffeted untied aircraft! Inspect tail & tie down.";
             }
         }
@@ -257,8 +260,11 @@ void AircraftSession::board(AircraftAndHud &aircraft, double ambient_temp_c) {
     has_touchdown_ = false;
     td_banner_s_ = 0.0;
     // Always board at the parked location; taxi manually to the runway for departure.
+    auto boarding_care = profile_.care_;
+    boarding_care.master_on = boarding_care.avionics_on = boarding_care.engine_running = false;
+    boarding_care.magnetos = 0;
     aircraft.start_owned_flight(profile_.parking_spot_.lat, profile_.parking_spot_.lon, profile_.parking_spot_.alt,
-        profile_.parking_spot_.heading, profile_.care_, ambient_temp_c, false);
+        profile_.parking_spot_.heading, boarding_care, ambient_temp_c, false);
 }
 
 bool AircraftSession::can_park(const AircraftAndHud &aircraft) const {
@@ -277,10 +283,11 @@ bool AircraftSession::park(AircraftAndHud &aircraft, const AirportInfo &airport)
     if (!can_park(aircraft)) return false;
     const auto *nearest = pack_->find_nearest_airport(aircraft.state().lat_deg, aircraft.state().lon_deg);
     if (nearest != &airport) return false;
-    aircraft.sync_care_snapshot(profile_.care_);
-    flight_active_ = false;
-    profile_.parked_id_ = airport.id;
-    profile_.last_park_epoch_ = static_cast<int64_t>(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+    if (preserve_invalid_profile_) return false;
+    FleetProfile parked = profile_;
+    aircraft.sync_care_snapshot(parked.care_);
+    parked.parked_id_ = airport.id;
+    parked.last_park_epoch_ = static_cast<int64_t>(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
 
     // Log completed flight & stamp the Aragon Airfield Passport if the aircraft actually flew
     if (flight_airborne_total_s_ >= 10.0) {
@@ -290,32 +297,38 @@ bool AircraftSession::park(AircraftAndHud &aircraft, const AirportInfo &airport)
         entry.grade = has_touchdown_ ? td_grade_ : "LOGGED";
         entry.minutes = std::max(1.0, flight_elapsed_s_ / 60.0);
         entry.distance_nm = flight_dist_m_ / nm_m;
-        entry.fuel_gal = std::max(0.0, flight_start_fuel_ - (profile_.care_.left_fuel_gal + profile_.care_.right_fuel_gal));
+        entry.fuel_gal = std::max(0.0, flight_start_fuel_ - (parked.care_.left_fuel_gal + parked.care_.right_fuel_gal));
         entry.touchdown_fpm = has_touchdown_ ? td_fpm_ : 0.0;
         entry.crosswind_kt = has_touchdown_ ? td_xwind_kt_ : 0.0;
-        profile_.logbook_.insert(profile_.logbook_.begin(), entry);
-        if (profile_.logbook_.size() > 20) profile_.logbook_.resize(20);
+        parked.logbook_.insert(parked.logbook_.begin(), entry);
+        if (parked.logbook_.size() > 20) parked.logbook_.resize(20);
 
-        auto st = std::find_if(profile_.passport_.begin(), profile_.passport_.end(), [&](const auto &stamp) {
+        auto st = std::find_if(parked.passport_.begin(), parked.passport_.end(), [&](const auto &stamp) {
             return stamp.airport_id == airport.id;
         });
-        if (st == profile_.passport_.end()) {
-            profile_.passport_.push_back({airport.id, 0, 9999.0});
-            st = std::prev(profile_.passport_.end());
+        if (st == parked.passport_.end() && parked.passport_.size() < max_passport_stamps) {
+            parked.passport_.push_back({airport.id, 0, 9999.0});
+            st = std::prev(parked.passport_.end());
         }
-        st->visits += 1;
-        if (has_touchdown_ && td_fpm_ > 0.0 && td_fpm_ < st->best_fpm) st->best_fpm = td_fpm_;
+        if (st != parked.passport_.end()) {
+            ++st->visits;
+            if (has_touchdown_ && td_fpm_ > 0.0 && td_fpm_ < st->best_fpm) st->best_fpm = td_fpm_;
+        }
     }
 
     // Keep the aircraft right where the pilot taxied and parked it (no teleporting).
     const auto &s = aircraft.state();
-    profile_.parking_spot_ = {s.lat_deg, s.lon_deg, sample_aircraft_ground(*pack_, s.lat_deg, s.lon_deg, s.heading_deg) + 1.38, s.heading_deg, 0};
-    profile_.has_custom_park_ = true;
+    parked.parking_spot_ = {s.lat_deg, s.lon_deg, sample_aircraft_ground(*pack_, s.lat_deg, s.lon_deg, s.heading_deg) + 1.38, s.heading_deg, 0};
+    parked.has_custom_park_ = true;
+    if (!profile_file_.empty() && !write_fleet_profile(profile_file_, parked, profile_error_)) return false;
+    profile_ = std::move(parked);
+    flight_active_ = false;
     return true;
 }
 
 void AircraftSession::step_flight(AircraftAndHud &aircraft, double dt) {
     if (!flight_active_) return;
+    if (!std::isfinite(dt) || dt <= 0.0) return;
     aircraft.sync_care_snapshot(profile_.care_);
     if (aircraft.state().paused || aircraft.state().slew_fast) return;
 
@@ -417,7 +430,7 @@ void AircraftSession::step_flight(AircraftAndHud &aircraft, double dt) {
             const double pull_dir = (flight.roll_deg >= 0.0) ? 1.0 : -1.0;
             profile_.care_.gear_alignment = std::clamp(profile_.care_.gear_alignment + pull_dir * excess * 0.14, -1.0, 1.0);
         }
-    if (sink_mps > 3.0) {
+        if (sink_mps > 3.0) {
             profile_.care_.airframe_damage = std::min(1.0, profile_.care_.airframe_damage + (sink_mps - 3.0) * 0.10);
             if (sink_mps > 4.2)
                 profile_.care_.windshield_crack = std::min(1.0, profile_.care_.windshield_crack + (sink_mps - 4.2) * 0.12);

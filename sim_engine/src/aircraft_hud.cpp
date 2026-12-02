@@ -69,23 +69,7 @@ bool AircraftAndHud::init(const PackReader *pack, const std::string &asset_root,
         u_ws_env_ = glGetUniformLocation(win_sim_prog_, "u_env_params");
         u_ws_pane_ = glGetUniformLocation(win_sim_prog_, "u_sim_pane");
         glCreateVertexArrays(1, &win_sim_vao_);
-        static const float kZero4[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        for (int pane = 0; pane < 3; ++pane) {
-            const int tw = pane == 0 ? 256 : 128;
-            const int th = pane == 0 ? 160 : 80;
-            glCreateTextures(GL_TEXTURE_2D, 2, windshield_sim_tex_[pane]);
-            glCreateFramebuffers(2, windshield_sim_fbo_[pane]);
-            for (int i = 0; i < 2; ++i) {
-                glTextureStorage2D(windshield_sim_tex_[pane][i], 1, GL_RGBA16F, tw, th);
-                glTextureParameteri(windshield_sim_tex_[pane][i], GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                glTextureParameteri(windshield_sim_tex_[pane][i], GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                glTextureParameteri(windshield_sim_tex_[pane][i], GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glTextureParameteri(windshield_sim_tex_[pane][i], GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                glClearTexImage(windshield_sim_tex_[pane][i], 0, GL_RGBA, GL_FLOAT, kZero4);
-                glNamedFramebufferTexture(windshield_sim_fbo_[pane][i], GL_COLOR_ATTACHMENT0,
-                                          windshield_sim_tex_[pane][i], 0);
-            }
-        }
+        update_windshield_sim_buffers();
     }
     u_ac_dmg_zones_ = glGetUniformLocation(ac_prog_, "u_dmg_zones");
     u_ac_dmg_extra_ = glGetUniformLocation(ac_prog_, "u_dmg_extra");
@@ -190,7 +174,7 @@ bool AircraftAndHud::init(const PackReader *pack, const std::string &asset_root,
                          windshield_node.c_str());
     }
 
-    // Load crisp HiDPI TrueType monospace font atlas (1024x576, 16x6 cells, white glyph + dark outline drop-shadow!)
+    // Load the League Spartan SemiBold HiDPI atlas (1024x576, 16x6 cells, with a soft dark drop shadow).
     {
         int fw = 0, fh = 0, fch = 0;
         std::string fpath = asset_root + "/pbr/hud_font.png";
@@ -322,6 +306,7 @@ void AircraftAndHud::shutdown() {
     }
     if (win_sim_vao_) { glDeleteVertexArrays(1, &win_sim_vao_); win_sim_vao_ = 0; }
     if (win_sim_prog_) { glDeleteProgram(win_sim_prog_); win_sim_prog_ = 0; }
+    win_sim_quality_ = win_sim_requested_quality_ = -1;
 }
 
 void AircraftAndHud::reset_flight(double lat, double lon, double alt_m, double hdg_deg, double ias_kt, bool on_ground) {
@@ -343,7 +328,9 @@ void AircraftAndHud::reset_flight(double lat, double lon, double alt_m, double h
     throttle_hw_last_ = mixture_hw_last_ = -1.0;
     st_.ap_master = false;
     st_.ap_vs_hold = false;
+    st_.ap_alt_hold = false;
     st_.ap_alt_arm = false;
+    st_.ap_vs_fpm = 0.0;
     st_.ap_disconnect_warn_s = 0.0f;
     st_.ap_trim_annunc = 0;
     st_.ap_hdg_deg = hdg_deg;
@@ -740,25 +727,18 @@ void AircraftAndHud::poll_saitek_panels(double sim_time_sec) {
         switch (saitek_multi_mode_) {
             case nspain::MODE_ALT:
                 st_.ap_alt_ft = std::clamp(st_.ap_alt_ft + delta * 100.0, 1000.0, 14500.0);
-                st_.ap_alt_hold = true;
-                st_.ap_vs_hold = false;
                 break;
             case nspain::MODE_VS:
                 st_.ap_vs_fpm = std::clamp(st_.ap_vs_fpm + delta * 100.0, -1500.0, 1200.0);
-                st_.ap_vs_hold = true;
-                st_.ap_alt_hold = false;
                 break;
             case nspain::MODE_HDG:
                 st_.ap_hdg_deg = std::fmod(st_.ap_hdg_deg + delta + 360.0, 360.0);
-                st_.ap_hdg_hold = true;
-                st_.ap_nav_hold = false;
                 break;
             case nspain::MODE_CRS:
-                systems_.set_nav_obs_deg(0, std::clamp(systems_.get_nav_obs_deg(0) + delta, 0, 359));
+                systems_.set_nav_obs_deg(1, systems_.get_nav_obs_deg(1) + delta);
                 break;
             case nspain::MODE_IAS:
                 saitek_target_ias_kt_ = std::clamp(saitek_target_ias_kt_ + delta * 1.0, 50.0, 160.0);
-                saitek_autothrottle_ = true;
                 break;
             default: break;
         }
@@ -814,10 +794,22 @@ void AircraftAndHud::poll_saitek_panels(double sim_time_sec) {
                         if (!st_.ap_vs_hold) st_.ap_alt_ft = std::round(st_.ind_alt_ft / 100.0) * 100.0;
                     }
                     break;
-                case nspain::BTN_HDG: st_.ap_hdg_hold = true; st_.ap_nav_hold = false; break;
-                case nspain::BTN_NAV: st_.ap_nav_hold = true; st_.ap_hdg_hold = false; break;
-                case nspain::BTN_ALT: st_.ap_alt_hold = !st_.ap_alt_hold; break;
-                case nspain::BTN_VS: st_.ap_vs_hold = true; st_.ap_alt_hold = false; break;
+                case nspain::BTN_HDG:
+                    st_.ap_hdg_hold = !st_.ap_hdg_hold;
+                    if (st_.ap_hdg_hold) st_.ap_nav_hold = false;
+                    break;
+                case nspain::BTN_NAV:
+                    st_.ap_nav_hold = !st_.ap_nav_hold;
+                    if (st_.ap_nav_hold) st_.ap_hdg_hold = false;
+                    break;
+                case nspain::BTN_ALT:
+                    st_.ap_alt_hold = !st_.ap_alt_hold;
+                    if (st_.ap_alt_hold) st_.ap_vs_hold = st_.ap_alt_arm = false;
+                    break;
+                case nspain::BTN_VS:
+                    st_.ap_vs_hold = !st_.ap_vs_hold;
+                    if (st_.ap_vs_hold) st_.ap_alt_hold = false;
+                    break;
                 case nspain::BTN_IAS: saitek_autothrottle_ = !saitek_autothrottle_; break;
                 case nspain::BTN_APR: st_.ap_nav_source = 1; break;
                 case nspain::BTN_REV: st_.ap_nav_source = 0; break;
@@ -878,7 +870,7 @@ void AircraftAndHud::poll_saitek_panels(double sim_time_sec) {
         const int vs_bug = static_cast<int>(std::lround(st_.ap_vs_fpm));
         const int ias_bug = static_cast<int>(std::lround(saitek_target_ias_kt_));
         const int hdg_bug = static_cast<int>(std::lround(st_.ap_hdg_deg)) % 360;
-        const int crs_bug = static_cast<int>(std::lround(systems_.get_nav_obs_deg(0))) % 360;
+        const int crs_bug = static_cast<int>(std::lround(systems_.get_nav_obs_deg(1))) % 360;
         saitek_panels_.set_multi_display(saitek_multi_mode_, alt_bug, vs_bug,
                                          ias_bug, hdg_bug, crs_bug, annunciators);
     }
@@ -1224,7 +1216,6 @@ void AircraftAndHud::step_inputs_and_physics(const PlatformWindow &win, double d
         if (win.key_down(KEY_SHIFT)) set_parking_brake(true);
         else set_parking_brake(false);
     }
-    if (st_.parking_brake && st_.throttle >= .08) set_parking_brake(false);
     st_.service_brake = win.key_down(KEY_B) || yk.brake_held;
     const double brake_eff = std::clamp(1.0 - 0.55 * brake_wear_, 0.35, 1.0);
     if (chocks_on_ || tie_downs_on_) {
@@ -2614,14 +2605,7 @@ void AircraftAndHud::update_davtron_and_steam_textures(float sim_time_sec, const
             const int oat_c = int(std::lround(last_air_.oat_c));
             const int v10 = int(std::lround(systems_.get_bus_volts() * 10.0));
             const int baro_i = int(std::lround(systems_.get_baro_hpa()));
-            int utc_min = ((int(std::lround(atmo.day_cycle_phase * 1440.0)) % 1440) + 1440) % 1440;
-            if (auto pos = atmo.hud_wx_line.find(':'); pos != std::string::npos && pos >= 2 && pos + 2 < atmo.hud_wx_line.size()) {
-                const char h0 = atmo.hud_wx_line[pos - 2], h1 = atmo.hud_wx_line[pos - 1];
-                const char m0 = atmo.hud_wx_line[pos + 1], m1 = atmo.hud_wx_line[pos + 2];
-                if (h0 >= '0' && h0 <= '9' && h1 >= '0' && h1 <= '9' && m0 >= '0' && m0 <= '9' && m1 >= '0' && m1 <= '9') {
-                    utc_min = ((h0 - '0') * 10 + (h1 - '0')) * 60 + ((m0 - '0') * 10 + (m1 - '0'));
-                }
-            }
+            const int utc_min = atmo.utc_minute;
             char dkey[64];
             std::snprintf(dkey, sizeof(dkey), "%d|%d|%d|%d|%d", pwr ? 1 : 0, oat_c, v10, utc_min, baro_i);
             if (dkey != davtron_last_key_) {
@@ -3018,13 +3002,76 @@ void AircraftAndHud::update_wipers(float rdt, float rain_mm) {
     wiper_idx_count_ = static_cast<GLsizei>(ibuf.size());
 }
 
+void AircraftAndHud::update_windshield_sim_buffers() {
+    if (!win_sim_prog_) return;
+    const int quality = std::clamp(graphics_settings_.windshield_fx_quality, 0, kWindshieldFxPresetCount - 1);
+    if (quality == win_sim_requested_quality_) return;
+    win_sim_requested_quality_ = quality;
+    if (quality == win_sim_quality_) return;
+
+    const auto &next = windshield_fx_preset(quality);
+    const auto &old = windshield_fx_preset(win_sim_quality_);
+    GLuint textures[3][2]{}, framebuffers[3][2]{};
+    constexpr float clear[4]{};
+    bool complete = true;
+    for (int pane = 0; pane < 3; ++pane) {
+        const int divisor = pane == 2 ? 2 : 1;
+        glCreateTextures(GL_TEXTURE_2D, 2, textures[pane]);
+        glCreateFramebuffers(2, framebuffers[pane]);
+        for (int i = 0; i < 2; ++i) {
+            const GLuint texture = textures[pane][i];
+            const GLuint framebuffer = framebuffers[pane][i];
+            if (!texture || !framebuffer) {
+                complete = false;
+                continue;
+            }
+            glTextureStorage2D(texture, 1, GL_RGBA16F, next.width / divisor, next.height / divisor);
+            glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTextureParameteri(texture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTextureParameteri(texture, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, texture, 0);
+            if (glCheckNamedFramebufferStatus(framebuffer, GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+                glClearTexImage(texture, 0, GL_RGBA, GL_FLOAT, clear);
+            else
+                complete = false;
+        }
+    }
+    if (complete) {
+        for (int pane = 0; pane < 3; ++pane) {
+            const int divisor = pane == 2 ? 2 : 1;
+            if (win_sim_valid_[pane] && windshield_sim_fbo_[pane][win_sim_ping_[pane]]) {
+                // Resize the wet layer without restarting the rain or wiper state.
+                glBlitNamedFramebuffer(windshield_sim_fbo_[pane][win_sim_ping_[pane]], framebuffers[pane][0],
+                                       0, 0, old.width / divisor, old.height / divisor,
+                                       0, 0, next.width / divisor, next.height / divisor,
+                                       GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            }
+            for (int i = 0; i < 2; ++i) {
+                std::swap(windshield_sim_tex_[pane][i], textures[pane][i]);
+                std::swap(windshield_sim_fbo_[pane][i], framebuffers[pane][i]);
+            }
+            win_sim_ping_[pane] = 0;
+        }
+        win_sim_quality_ = quality;
+        std::printf("[GLASS-FX] %s | windshield and sides %dx%d, rear %dx%d\n",
+                    next.name, next.width, next.height, next.width / 2, next.height / 2);
+    } else {
+        std::fprintf(stderr, "[GLASS-FX] Could not allocate %dx%d buffers\n", next.width, next.height);
+    }
+    for (int pane = 0; pane < 3; ++pane) {
+        glDeleteFramebuffers(2, framebuffers[pane]);
+        glDeleteTextures(2, textures[pane]);
+    }
+}
+
 void AircraftAndHud::step_windshield_sim(int pane, float rdt, float rain_mm, float relative_airspeed,
                                         float sim_time_sec, float defrost_clear,
                                         const Vec2 &flow_vel, float cross_mps, float propwash) {
     const int p = std::clamp(pane, 0, 2);
     if (!win_sim_prog_ || !windshield_sim_fbo_[p][0] || !win_sim_vao_) return;
     const bool was_valid = win_sim_valid_[p];
-    if (rain_mm >= 0.70f) {
+    if (rain_mm >= 0.20f) {
         win_sim_dry_s_[p] = 0.0f;
         win_sim_valid_[p] = true;
     } else if (win_sim_valid_[p]) {
@@ -3057,7 +3104,9 @@ void AircraftAndHud::step_windshield_sim(int pane, float rdt, float rain_mm, flo
 
     // Only the windshield has wipers and a defroster; side/rear panes use the
     // same PDE with their own flow and no wipe holes.
-    const int n_steps = (!was_valid && rain_mm >= 0.70f) ? 32 : 1;
+    const int n_steps = (!was_valid && rain_mm >= 4.0f) ? 32 : 1;
+    const auto &size = windshield_fx_preset(win_sim_quality_);
+    const int divisor = p == 2 ? 2 : 1;
     for (int s = 0; s < n_steps; ++s) {
         const float step_dt = (n_steps > 1) ? 0.028f : std::clamp(rdt, 0.002f, 0.040f);
         const float step_t = (n_steps > 1) ? (sim_time_sec - static_cast<float>(n_steps - 1 - s) * 0.028f) : sim_time_sec;
@@ -3065,7 +3114,7 @@ void AircraftAndHud::step_windshield_sim(int pane, float rdt, float rain_mm, flo
         const float wp1 = (n_steps > 1) ? (wiper_pos_ * static_cast<float>(s + 1) / static_cast<float>(n_steps)) : wiper_pos_;
         const int dst = 1 - win_sim_ping_[p];
         glBindFramebuffer(GL_FRAMEBUFFER, windshield_sim_fbo_[p][dst]);
-        glViewport(0, 0, p == 0 ? 256 : 128, p == 0 ? 160 : 80);
+        glViewport(0, 0, size.width / divisor, size.height / divisor);
         if (u_ws_flow_ >= 0) glUniform4f(u_ws_flow_, flow_vel.x, flow_vel.y, step_dt, rain_mm);
         if (u_ws_wiper_ >= 0) glUniform4f(u_ws_wiper_, wp0, wp1, p == 0 ? wiper_park_age_s_ : 999.0f, step_t);
         glBindTextureUnit(0, windshield_sim_tex_[p][win_sim_ping_[p]]);
@@ -3359,6 +3408,7 @@ void AircraftAndHud::render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, con
                                         bool output_resolution, GLuint output_lut_tex,
                                         GLuint backdrop_hdr_tex) {
     if (st_.view_mode == 2) return; // Free cam
+    update_windshield_sim_buffers();
     Mat4 ac_rot = Mat4::rotate_yxz(
         static_cast<float>(-st_.heading_deg * DEG2RAD_D),
         static_cast<float>(st_.pitch_deg * DEG2RAD_D),
@@ -3436,9 +3486,10 @@ void AircraftAndHud::render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, con
             grav_front_u * 0.16f + q_cross * 0.85f,
             grav_front_v * 0.18f - q_front * 0.34f + gust_v * 0.08f
         };
+        // Side simulation U points aft and V points down in aircraft space.
         rain_vel_side_ = {
             0.09f * body_fwd.y + q_side * 0.38f + gust_u * 0.06f,
-            0.16f * (-body_up.y) - q_side * 0.045f + gust_v * 0.06f
+            0.16f * body_up.y + gust_v * 0.06f
         };
         if (last_air_.precipitation_mm_hr >= 0.35) {
             auto wrap = [](float v) {
@@ -3450,7 +3501,7 @@ void AircraftAndHud::render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, con
             rain_flow_side_.x  = wrap(rain_flow_side_.x  + rain_vel_side_.x  * rdt);
             rain_flow_side_.y  = wrap(rain_flow_side_.y  + rain_vel_side_.y  * rdt);
         }
-        const float glass_rain = (last_air_.precipitation_mm_hr >= 0.70) ? static_cast<float>(last_air_.precipitation_mm_hr) : 0.0f;
+        const float glass_rain = (last_air_.precipitation_mm_hr >= 0.20) ? static_cast<float>(last_air_.precipitation_mm_hr) : 0.0f;
         update_wipers(rdt, glass_rain);
         const float defrost_c = std::clamp(static_cast<float>((systems_.get_oil_temp_f() - 120.0) / 55.0), 0.0f, 1.0f);
         step_windshield_sim(0, rdt, glass_rain, v_total_front, sim_time_sec, defrost_c,
@@ -4006,7 +4057,7 @@ void AircraftAndHud::render_hud(
 
     } else if (!st_.menu_open && !promo_custom) {
         char flight[128];
-        const char *season_tag = wx_snap ? WeatherLibrary::season_name(wx_snap->season) : "AUTO";
+        const char *season_tag = wx_snap ? weather_season_name(wx_snap->season) : "AUTO";
         std::snprintf(flight, sizeof(flight), "%.0f KT  %.0f FT MSL  HDG %03d  %s",
                       kt, st_.alt_msl_m * 3.28084, static_cast<int>(std::round(st_.heading_deg)) % 360, season_tag);
         const float band = 365.0f * ui;

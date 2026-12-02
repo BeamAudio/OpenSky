@@ -1,5 +1,7 @@
 #include "regional_atmosphere.hpp"
 #include "platform_io.hpp"
+#include "simulation_date_time.hpp"
+#include "stb_image.h"
 #include "weather_dynamics.hpp"
 
 #include <algorithm>
@@ -13,19 +15,94 @@
 #include <ctime>
 #include <chrono>
 #include <cstddef>
+#include <numeric>
 #include <utility>
 #if defined(__AVX2__)
 #include <immintrin.h>
+#endif
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)
+#include <xmmintrin.h>
 #endif
 
 namespace nsim {
 
 namespace {
 
+struct ScopedFlushDenormals {
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)
+    unsigned int prev_csr = 0;
+    ScopedFlushDenormals() noexcept : prev_csr(_mm_getcsr()) {
+        // Set FTZ (bit 15) and DAZ (bit 6) so near-zero cloud/rain/vapor tails do not trap.
+        _mm_setcsr(prev_csr | 0x8040u);
+    }
+    ~ScopedFlushDenormals() noexcept {
+        _mm_setcsr(prev_csr);
+    }
+    ScopedFlushDenormals(const ScopedFlushDenormals &) = delete;
+    ScopedFlushDenormals &operator=(const ScopedFlushDenormals &) = delete;
+#endif
+};
+
+inline constexpr float mixf(float a, float b, float t) noexcept {
+    return a + (b - a) * t;
+}
+
+constexpr int kRainTextureLayers = (kWeatherLevelCount + 3) / 4;
+constexpr int kWeatherTextureLayers = kWeatherLevelCount + kRainTextureLayers + 2;
+constexpr int kCloudLowerLevel = 5, kCloudMidLevel = 6, kCloudUpperLevel = 7;
+// Demo captures publish one field every 900 s, but evolve it in bounded
+// increments so a single large step cannot skip transport or saturate the
+// cloud/rain adjustments. Gameplay does not use this path.
+constexpr float kDemoSolveSubstepSec = 30.0f;
+constexpr float layer_wind_scale(float agl) {
+    return std::lerp(0.82f, 1.28f, agl / kWeatherLevelAglM.back());
+}
+
+constexpr float layer_depth_m(int level) {
+    if (level == 0) return 0.5f * (kWeatherLevelAglM[0] + kWeatherLevelAglM[1]);
+    if (level == kWeatherLevelCount - 1) return kWeatherLevelAglM[level] - kWeatherLevelAglM[level - 1];
+    return 0.5f * (kWeatherLevelAglM[level + 1] - kWeatherLevelAglM[level - 1]);
+}
+constexpr double kIberiaWest = -11.25, kIberiaEast = 5.25;
+constexpr double kIberiaSouth = 34.75, kIberiaNorth = 44.50;
+
+// Seed broad moist and dry air masses. The solver advects the moisture after initialization.
+float moisture_noise(double east, double north, double scale, uint32_t seed) {
+    const double x = east / scale, y = north / scale;
+    const int ix = static_cast<int>(std::floor(x)), iy = static_cast<int>(std::floor(y));
+    const auto corner = [seed](int col, int row) {
+        uint32_t h = static_cast<uint32_t>(col) * 0x9e3779b9u ^
+                     static_cast<uint32_t>(row) * 0x85ebca6bu ^ seed;
+        h = (h ^ (h >> 16)) * 0x7feb352du;
+        h = (h ^ (h >> 15)) * 0x846ca68bu;
+        return static_cast<float>((h ^ (h >> 16)) & 65535u) / 32767.5f - 1.0f;
+    };
+    const auto blend = [](float a) { return a * a * (3.0f - 2.0f * a); };
+    const float tx = blend(static_cast<float>(x - ix)), ty = blend(static_cast<float>(y - iy));
+    return std::lerp(std::lerp(corner(ix, iy), corner(ix + 1, iy), tx),
+                     std::lerp(corner(ix, iy + 1), corner(ix + 1, iy + 1), tx), ty);
+}
+
+float air_mass_moisture(double east, double north, uint32_t seed) {
+    // Broad SW–NE moisture bands with smaller embedded patches. Integrated
+    // wind displacement carries the bands through the open boundaries.
+    const double along_band = 0.60 * east + 0.80 * north;
+    const double across_band = 0.80 * east - 0.60 * north;
+    return 0.78f * moisture_noise(across_band, along_band * 0.24, 47000.0, seed) +
+           0.22f * moisture_noise(east, north, 18000.0, seed ^ 0x9747b28cu);
+}
+
 inline float smooth01(float e0, float e1, float x) {
     float d = e1 - e0;
     float t = std::abs(d) > 1e-5f ? std::clamp((x - e0) / d, 0.0f, 1.0f) : (x >= e1 ? 1.0f : 0.0f);
     return t * t * (3.0f - 2.0f * t);
+}
+
+float mediterranean_fraction(double lat, double lon) {
+    // Broad separation of the Atlantic-connected waters from the western
+    // Mediterranean. The Bay of Biscay stays on the Atlantic side.
+    return smooth01(-6.0f, -1.0f, static_cast<float>(lon)) *
+           (1.0f - smooth01(42.5f, 43.4f, static_cast<float>(lat)));
 }
 
 inline float saturation_vapor_pressure_hpa(float temp_c) {
@@ -65,89 +142,30 @@ inline float saturation_mixing_ratio_gkg(float temp_c, float pressure_hpa) {
     return std::clamp(621.97f * e / std::max(120.0f, pressure_hpa - 0.378f * e), 0.02f, 40.0f);
 }
 
-bool json_number(const char *json, const char *key, double &value) {
-    char needle[96];
-    std::snprintf(needle, sizeof(needle), "\"%s\"", key);
-    const char *p = json;
-    while ((p = std::strstr(p, needle)) != nullptr) {
-        const char *colon = std::strchr(p + std::strlen(needle), ':');
-        if (!colon) return false;
-        char *end = nullptr;
-        double candidate = std::strtod(colon + 1, &end);
-        if (end != colon + 1 && std::isfinite(candidate)) {
-            value = candidate;
-            return true;
-        }
-        p += std::strlen(needle);
-    }
-    return false;
+struct WeatherLevels {
+    int lower, upper;
+    float weight;
+};
+
+WeatherLevels weather_levels_at(double agl_m) {
+    int l0 = 0;
+    while (l0 < kWeatherLevelCount - 2 && agl_m > kWeatherLevelAglM[l0 + 1]) ++l0;
+    const int l1 = std::min(kWeatherLevelCount - 1, l0 + 1);
+    const float tz = static_cast<float>(std::clamp(
+        (agl_m - kWeatherLevelAglM[l0]) /
+        std::max(1.0f, kWeatherLevelAglM[l1] - kWeatherLevelAglM[l0]), 0.0, 1.0));
+    return {l0, l1, tz};
 }
 
-double json_or(const char *json, const char *key, double fallback) {
-    double v = fallback;
-    return json_number(json, key, v) ? v : fallback;
-}
-
-std::string json_object_text(const char *json, const char *key) {
-    char needle[96];
-    std::snprintf(needle, sizeof(needle), "\"%s\"", key);
-    const char *p = std::strstr(json, needle);
-    if (!p) return {};
-    p = std::strchr(p + std::strlen(needle), ':');
-    if (!p) return {};
-    while (*++p && std::isspace(static_cast<unsigned char>(*p))) {}
-    if (*p != '{') return {};
-    const char *begin = p;
-    int depth = 0;
-    bool quoted = false, escaped = false;
-    for (; *p; ++p) {
-        if (quoted) {
-            if (escaped) escaped = false;
-            else if (*p == '\\') escaped = true;
-            else if (*p == '"') quoted = false;
-            continue;
-        }
-        if (*p == '"') quoted = true;
-        else if (*p == '{') ++depth;
-        else if (*p == '}' && --depth == 0) return std::string(begin, p + 1);
-    }
-    return {};
-}
-
-WeatherSnapshot parse_live_weather(const char *json, double elevation_m) {
-    WeatherSnapshot w{};
-    const std::string current = json_object_text(json, "current");
-    const char *source = current.empty() ? json : current.c_str();
-    const double temp = json_or(source, "temperature_2m", 16.0);
-    const double dew = json_or(source, "dew_point_2m", temp - 7.0);
-    const double cover = std::clamp(json_or(source, "cloud_cover", 35.0), 0.0, 100.0);
-    const double mm = std::max(json_or(source, "precipitation", 0.0),
-                               json_or(source, "rain", 0.0) + json_or(source, "showers", 0.0));
-    const int code = static_cast<int>(json_or(source, "weather_code", 0.0));
-    float precip = static_cast<float>(std::clamp(mm / 1.2, 0.0, 1.0));
-    if (code >= 95) precip = std::max(precip, 0.78f);
-    else if (code >= 80) precip = std::max(precip, 0.52f);
-    else if (code >= 51) precip = std::max(precip, 0.18f);
-    w.cloud_cov = static_cast<float>(cover / 100.0);
-    w.precip = precip;
-    w.precip_mm_hr = static_cast<float>(std::clamp(mm, 0.0, 120.0));
-    // Open-Meteo temperature_2m/dew_point_2m are local surface values. The
-    // simulator stores sea-level references and applies elevation per column.
-    w.oat_sl_c = static_cast<float>(temp + elevation_m * 0.0065);
-    w.dewpoint_sl_c = static_cast<float>(dew + elevation_m * 0.0017);
-    w.qnh_hpa = static_cast<float>(std::clamp(json_or(source, "pressure_msl", 1015.0), 940.0, 1060.0));
-    w.wind_dir_from_deg = static_cast<float>(std::fmod(json_or(source, "wind_direction_10m", 270.0) + 360.0, 360.0));
-    w.wind_speed_10m_mps = static_cast<float>(std::clamp(json_or(source, "wind_speed_10m", 4.0), 0.0, 45.0));
-    w.cloud_base_m = static_cast<float>(elevation_m + std::clamp(125.0 * (temp - dew), 150.0, 3400.0));
-    w.cloud_thick_m = std::lerp(850.0f, 3000.0f, std::clamp(0.56f * w.cloud_cov + 0.74f * precip, 0.0f, 1.0f));
-    w.storm_int = std::clamp(std::max(precip, code >= 95 ? 0.80f : 0.0f), 0.0f, 1.0f);
-    w.turb_scale = std::clamp(0.18f + w.wind_speed_10m_mps / 38.0f + w.storm_int * 0.40f, 0.15f, 1.0f);
-    w.visibility_m = std::clamp(40000.0f - w.cloud_cov * 7000.0f - precip * 27000.0f, 900.0f, 40000.0f);
-    w.haze_mult = std::clamp(1.0f + w.cloud_cov * 0.30f + precip * 0.55f, 0.8f, 2.0f);
-    w.label = "LIVE OPEN-METEO | " + std::to_string(static_cast<int>(cover)) + "% cloud";
-    w.summary = "OPEN-METEO CURRENT | WMO " + std::to_string(code) + " | T " +
-                std::to_string(static_cast<int>(std::round(temp))) + "C";
-    return w;
+double pressure_factor_at(double agl_m) {
+    static const auto factors = [] {
+        std::array<double, kWeatherLevelCount> values{};
+        for (int i = 0; i < kWeatherLevelCount; ++i)
+            values[i] = std::exp(-kWeatherLevelAglM[i] / 8500.0);
+        return values;
+    }();
+    const auto [lower, upper, weight] = weather_levels_at(agl_m);
+    return std::lerp(factors[lower], factors[upper], weight);
 }
 
 // Compute smoothed macro-terrain slopes with an O(1) separable box filter so
@@ -191,111 +209,245 @@ void build_flow_slopes(const std::vector<float> &height, int w, int h, float dx,
     }
 }
 
+struct SynopticCoarseTable {
+    static constexpr int kW = 25, kH = 19;
+    std::array<IberianSynopticSample, kW * kH> samples{};
+    float inv_span_e = 1.0f, inv_span_n = 1.0f;
+    double min_e = 0.0, min_n = 0.0;
+
+    void fill(double anchor_lat, double anchor_lon, double m_lat, double m_lon,
+              double domain_min_e, double domain_min_n, double span_e, double span_n,
+              float agl, double hours, int season, uint32_t seed, double year_frac = -1.0) {
+        min_e = domain_min_e;
+        min_n = domain_min_n;
+        inv_span_e = static_cast<float>((kW - 1) / std::max(1.0, span_e));
+        inv_span_n = static_cast<float>((kH - 1) / std::max(1.0, span_n));
+        for (int y = 0; y < kH; ++y) {
+            const double n = domain_min_n + span_n * y / (kH - 1);
+            const double lat = anchor_lat + n / m_lat;
+            for (int x = 0; x < kW; ++x) {
+                const double e = domain_min_e + span_e * x / (kW - 1);
+                const double lon = anchor_lon + e / m_lon;
+                samples[static_cast<size_t>(y) * kW + x] =
+                    sample_iberian_synoptic(lat, lon, agl, hours, season, seed, year_frac);
+            }
+        }
+    }
+
+    void coord_x(double e, int &x0, float &tx) const noexcept {
+        const float gx = std::clamp(static_cast<float>(e - min_e) * inv_span_e, 0.0f, static_cast<float>(kW - 1));
+        x0 = std::min(kW - 2, static_cast<int>(gx));
+        tx = gx - static_cast<float>(x0);
+    }
+    void coord_y(double n, int &y0, float &ty) const noexcept {
+        const float gy = std::clamp(static_cast<float>(n - min_n) * inv_span_n, 0.0f, static_cast<float>(kH - 1));
+        y0 = std::min(kH - 2, static_cast<int>(gy));
+        ty = gy - static_cast<float>(y0);
+    }
+    IberianSynopticSample sample_uv(int x0, int y0, float w00, float w10, float w01, float w11) const noexcept {
+        const auto &a = samples[static_cast<size_t>(y0) * kW + x0];
+        const auto &b = samples[static_cast<size_t>(y0) * kW + x0 + 1];
+        const auto &c = samples[static_cast<size_t>(y0 + 1) * kW + x0];
+        const auto &d = samples[static_cast<size_t>(y0 + 1) * kW + x0 + 1];
+        return {
+            {a.wind_mps.x * w00 + b.wind_mps.x * w10 + c.wind_mps.x * w01 + d.wind_mps.x * w11,
+             a.wind_mps.y * w00 + b.wind_mps.y * w10 + c.wind_mps.y * w01 + d.wind_mps.y * w11},
+            a.msl_pressure_hpa * w00 + b.msl_pressure_hpa * w10 + c.msl_pressure_hpa * w01 + d.msl_pressure_hpa * w11,
+            a.sea_level_temp_c * w00 + b.sea_level_temp_c * w10 + c.sea_level_temp_c * w01 + d.sea_level_temp_c * w11,
+            a.dewpoint_depression_c * w00 + b.dewpoint_depression_c * w10 + c.dewpoint_depression_c * w01 + d.dewpoint_depression_c * w11,
+            a.synoptic_w_mps * w00 + b.synoptic_w_mps * w10 + c.synoptic_w_mps * w01 + d.synoptic_w_mps * w11
+        };
+    }
+    float sample_temp_uv(int x0, int y0, float w00, float w10, float w01, float w11) const noexcept {
+        const auto &a = samples[static_cast<size_t>(y0) * kW + x0];
+        const auto &b = samples[static_cast<size_t>(y0) * kW + x0 + 1];
+        const auto &c = samples[static_cast<size_t>(y0 + 1) * kW + x0];
+        const auto &d = samples[static_cast<size_t>(y0 + 1) * kW + x0 + 1];
+        return a.sea_level_temp_c * w00 + b.sea_level_temp_c * w10 + c.sea_level_temp_c * w01 + d.sea_level_temp_c * w11;
+    }
+    IberianSynopticSample sample(double e, double n) const noexcept {
+        int x0 = 0, y0 = 0;
+        float tx = 0.0f, ty = 0.0f;
+        coord_x(e, x0, tx);
+        coord_y(n, y0, ty);
+        const float w00 = (1.0f - tx) * (1.0f - ty), w10 = tx * (1.0f - ty);
+        const float w01 = (1.0f - tx) * ty,          w11 = tx * ty;
+        return sample_uv(x0, y0, w00, w10, w01, w11);
+    }
+};
+
+class SolverThreadPool {
+public:
+    static SolverThreadPool &instance() {
+        static SolverThreadPool pool;
+        return pool;
+    }
+
+    size_t worker_count() const noexcept { return workers_.size(); }
+
+    template <typename Fn>
+    void parallel_range(int begin, int end, size_t cells, Fn &&fn) {
+        if (end <= begin) return;
+        const int count = end - begin;
+        if (cells < 16384 || count < 2 || workers_.empty()) {
+            fn(begin, end);
+            return;
+        }
+        std::unique_lock<std::mutex> dispatch_lk(dispatch_mtx_, std::try_to_lock);
+        if (!dispatch_lk.owns_lock()) {
+            fn(begin, end);
+            return;
+        }
+        const int chunks = (count <= kWeatherLevelCount)
+            ? count
+            : std::min<int>(count, static_cast<int>(workers_.size() + 1) * 4);
+        {
+            std::lock_guard<std::mutex> lk(work_mtx_);
+            begin_ = begin;
+            count_ = count;
+            chunks_ = chunks;
+            next_chunk_.store(0, std::memory_order_relaxed);
+            active_workers_ = static_cast<int>(workers_.size());
+            task_fn_ = [](void *ctx, int a, int b) { (*static_cast<Fn *>(ctx))(a, b); };
+            task_ctx_ = &fn;
+            ++epoch_;
+        }
+        cv_work_.notify_all();
+        drain_chunks();
+        std::unique_lock<std::mutex> lk(work_mtx_);
+        cv_done_.wait(lk, [&] { return active_workers_ == 0; });
+        task_fn_ = nullptr;
+        task_ctx_ = nullptr;
+    }
+
+private:
+    SolverThreadPool() {
+        const unsigned int hw = std::thread::hardware_concurrency();
+        const unsigned int n = (hw > 1) ? std::min(hw, 12u) - 1u : 0u;
+        workers_.reserve(n);
+        for (unsigned int i = 0; i < n; ++i)
+            workers_.emplace_back(&SolverThreadPool::worker_loop, this);
+    }
+    ~SolverThreadPool() {
+        {
+            std::lock_guard<std::mutex> lk(work_mtx_);
+            stop_ = true;
+            ++epoch_;
+        }
+        cv_work_.notify_all();
+        for (auto &w : workers_) {
+            if (w.joinable()) w.join();
+        }
+    }
+    void drain_chunks() {
+        for (;;) {
+            const int c = next_chunk_.fetch_add(1, std::memory_order_relaxed);
+            if (c >= chunks_) break;
+            const int a = begin_ + static_cast<int>((static_cast<int64_t>(c) * count_) / chunks_);
+            const int b = begin_ + static_cast<int>((static_cast<int64_t>(c + 1) * count_) / chunks_);
+            task_fn_(task_ctx_, a, b);
+        }
+    }
+    void worker_loop() {
+        ScopedFlushDenormals worker_ftz_guard;
+        uint64_t seen = 0;
+        for (;;) {
+            std::unique_lock<std::mutex> lk(work_mtx_);
+            cv_work_.wait(lk, [&] { return stop_ || epoch_ != seen; });
+            if (stop_) return;
+            seen = epoch_;
+            lk.unlock();
+            drain_chunks();
+            std::lock_guard<std::mutex> dlk(work_mtx_);
+            if (--active_workers_ == 0) cv_done_.notify_one();
+        }
+    }
+    std::mutex dispatch_mtx_;
+    std::mutex work_mtx_;
+    std::condition_variable cv_work_, cv_done_;
+    std::vector<std::thread> workers_;
+    void (*task_fn_)(void *, int, int) = nullptr;
+    void *task_ctx_ = nullptr;
+    int begin_ = 0, count_ = 0, chunks_ = 0;
+    std::atomic<int> next_chunk_{0};
+    int active_workers_ = 0;
+    uint64_t epoch_ = 0;
+    bool stop_ = false;
+};
+
+template <typename Fn>
+void run_parallel_rows(int y_begin, int y_end, size_t cells, Fn &&fn) {
+    SolverThreadPool::instance().parallel_range(y_begin, y_end, cells, std::forward<Fn>(fn));
+}
+
 } // namespace
 
 RegionalAtmosphere::~RegionalAtmosphere() {
     shutdown();
 }
 
-bool RegionalAtmosphere::init(const PackReader *pack, bool create_gpu_tex, const std::string &weather_path, bool enable_live_weather) {
+bool RegionalAtmosphere::init(const PackReader *pack, bool create_gpu_tex) {
     shutdown();
     pack_ = pack;
     gpu_enabled_ = create_gpu_tex;
     if (!pack_) return false;
-    weather_world_frame_ = pack_->world_frame();
-    min_e_ = pack_->corridor_min_e();
-    min_n_ = pack_->corridor_min_n();
-    span_e_ = pack_->corridor_span_e();
-    span_n_ = pack_->corridor_span_n();
-    live_lat_ = pack_->anchor_lat();
-    live_lon_ = pack_->anchor_lon();
-    if (const auto *region = pack_->find_region_at(live_lat_, live_lon_)) active_region_id_ = region->region_id;
-    else active_region_id_.clear();
-    live_elevation_m_ = pack_->sample_elevation(live_lat_, live_lon_);
+    // The shipped climate terrain is required even in a one-pack installation.
+    constexpr char climate_path[] = "game/assets/weather/iberia_etopo60.png";
+    std::unique_ptr<stbi_us, decltype(&stbi_image_free)> relief(
+        stbi_load_16(climate_path, &climate_width_, &climate_height_, nullptr, 1), stbi_image_free);
+    if (!relief || climate_width_ != 990 || climate_height_ != 585) {
+        std::fprintf(stderr, "[WX] Missing or invalid Iberian climate terrain: %s\n", climate_path);
+        return false;
+    }
+    climate_elevation_.assign(relief.get(), relief.get() + climate_width_ * climate_height_);
+    // Fixed climate coordinates and terrain are independent of installed scenery.
+    auto domain = std::make_shared<PackReader::WorldFrame>();
+    domain->anchor_lat = std::midpoint(kIberiaSouth, kIberiaNorth);
+    domain->anchor_lon = std::midpoint(kIberiaWest, kIberiaEast);
+    nspain::meters_per_degree(domain->anchor_lat, domain->metres_lat, domain->metres_lon);
+    weather_world_frame_ = domain;
+    min_e_ = (kIberiaWest - domain->anchor_lon) * domain->metres_lon;
+    min_n_ = (kIberiaSouth - domain->anchor_lat) * domain->metres_lat;
+    span_e_ = (kIberiaEast - kIberiaWest) * domain->metres_lon;
+    span_n_ = (kIberiaNorth - kIberiaSouth) * domain->metres_lat;
+    domain_id_ = "ALL";
+    active_lat_ = pack_->anchor_lat();
+    active_lon_ = pack_->anchor_lon();
+    const auto *region = pack_->find_region_at(active_lat_, active_lon_);
+    active_region_id_ = region ? region->region_id : "";
+    active_elevation_m_ = pack_->sample_elevation(active_lat_, active_lon_);
     last_model_history_sec_ = -1.0;
     model_history_.clear();
-    live_last_success_utc_.store(0, std::memory_order_release);
-    live_overlay_applied_ = false;
-    last_live_climate_refresh_ = -1.0;
 
+    choose_adaptive_grid();
     allocate_weather_textures();
-    std::printf("[WX] Dynamic analytic climate + live CPU mesoscale solver\n");
+    std::printf("[WX] Self-contained dynamic climate + CPU mesoscale solver\n");
     dirty_ = true;
-    manual_weather_override_ = false;
     if (solver_seed_) {
         dryden_filter_ = StochasticDrydenFilter{};
         dryden_filter_.set_seed(*solver_seed_);
     }
     active_weather_init_ = false;
     active_weather_time_ = -1.0;
-    if (weather_grid_detail_ > 0) update_refinement_center(refinement_center_lat_, refinement_center_lon_);
-    update_field(normalize(Vec3(0.86f, 0.32f, 0.38f)), 0.0, true, 0.28f);
-    live_enabled_ = enable_live_weather;
-    live_stop_.store(false, std::memory_order_release);
-    if (live_enabled_) live_thread_ = std::thread(&RegionalAtmosphere::live_weather_worker, this);
+    update_refinement_center(active_lat_, active_lon_);
+    solver_.season_override_ = season_override_;
+    local_solver_.season_override_ = season_override_;
+    const auto sun = simulation_sun(simulation_date_time(0.0, season_override_), active_lat_, active_lon_);
+    update_field(sun.direction, 0.0, true, 0.28f);
     return true;
 }
 
 void RegionalAtmosphere::sync_region(double lat_deg, double lon_deg) {
     if (!pack_) return;
-    const auto world = pack_->world_frame();
-    const auto *region = pack_->find_region_at(world->anchor_lat, world->anchor_lon);
+    const auto *region = pack_->find_region_at(lat_deg, lon_deg);
     const std::string region_id = region ? region->region_id : "";
+    const double elevation = pack_->sample_elevation(lat_deg, lon_deg);
     const bool region_changed = region_id != active_region_id_;
-    const bool frame_changed = world != weather_world_frame_;
-    if (frame_changed || region_changed) {
-        if (weather_init_future_.valid()) {
-            weather_init_future_.wait();
-            try { weather_init_future_.get(); } catch (...) {}
-        }
-        weather_init_pending_ = false;
-        weather_terrain_upload_pending_ = false;
-        stop_weather_worker();
-        if (has_model()) {
-            latch_weather();
-            // Keep the outgoing field available for flight sampling and interpolation while the new grid starts.
-            handoff_weather_ = std::move(frame_weather_);
-            handoff_start_time_ = -1.0;
-        }
-        weather_world_frame_ = world;
-        min_e_ = world->min_e;
-        min_n_ = world->min_n;
-        span_e_ = world->span_e;
-        span_n_ = world->span_n;
-        dirty_ = true;
-        weather_model_ready_ = false;
-        weather_textures_ready_ = false;
-        weather_model_time_ = -1.0;
-        weather_model_accum_ = 0.0;
-        active_weather_ = {};
-        frame_weather_ = {};
-        pending_weather_ = {};
-        staging_weather_ = {};
-        uploaded_weather_generation_ = 0;
-        field_transition_start_ = -1.0;
-        uploaded_local_weather_generation_ = 0;
-        uploaded_local_terrain_generation_ = 0;
-    }
-    {
-        std::lock_guard<std::mutex> lk(live_mtx_);
-        if (region_changed || std::abs(live_lat_ - lat_deg) > 0.015 || std::abs(live_lon_ - lon_deg) > 0.015) {
-            live_lat_ = lat_deg;
-            live_lon_ = lon_deg;
-            live_elevation_m_ = pack_->sample_elevation(lat_deg, lon_deg);
-            live_force_fetch_ = true;
-            ++live_request_id_;
-        }
-        // A completed live input stays usable until it expires or the new request succeeds.
-    }
-    live_cv_.notify_one();
-    if (region_changed) {
-        active_region_id_ = region_id;
-        active_weather_init_ = false;
-        live_overlay_applied_ = false;
-        synoptic_weather_ = {};
-        dirty_ = true;
-    }
-    if (weather_grid_detail_ > 0) update_refinement_center(lat_deg, lon_deg);
+    active_lat_ = lat_deg;
+    active_lon_ = lon_deg;
+    if (region_changed || std::abs(active_elevation_m_ - elevation) > 1.0) active_elevation_m_ = elevation;
+    active_region_id_ = region_id;
+    // The flight loop reanchors the local tile. Scenery transitions leave R0 in place.
 }
 
 void RegionalAtmosphere::shutdown() {
@@ -306,16 +458,6 @@ void RegionalAtmosphere::shutdown() {
     weather_init_pending_ = false;
     weather_terrain_upload_pending_ = false;
     stop_weather_worker();
-    live_stop_.store(true, std::memory_order_release);
-    live_cv_.notify_all();
-    if (live_thread_.joinable()) live_thread_.join();
-    live_enabled_ = false;
-    live_available_.store(false, std::memory_order_release);
-    live_last_success_utc_.store(0, std::memory_order_release);
-    {
-        std::lock_guard<std::mutex> lk(live_mtx_);
-    }
-    live_overlay_applied_ = false;
     if (field_tex_) { glDeleteTextures(1, &field_tex_); field_tex_ = 0; }
     if (previous_field_tex_) glDeleteTextures(1, &previous_field_tex_);
     if (previous_local_field_tex_) glDeleteTextures(1, &previous_local_field_tex_);
@@ -339,6 +481,8 @@ void RegionalAtmosphere::shutdown() {
     handoff_weather_ = {};
     handoff_start_time_ = -1.0;
     weather_world_frame_.reset();
+    climate_elevation_.clear();
+    terrain_upload_.clear();
 }
 
 bool RegionalAtmosphere::poll_weather_model_initialization() {
@@ -377,52 +521,8 @@ void RegionalAtmosphere::finish_weather_model_initialization() {
         handoff_start_time_ = frame_weather_.solved_time;
 }
 
-void RegionalAtmosphere::live_weather_worker() {
-    while (!live_stop_.load(std::memory_order_acquire)) {
-        double lat = 0.0, lon = 0.0, elevation_m = 0.0;
-        uint64_t request_id = 0;
-        {
-            std::unique_lock<std::mutex> lk(live_mtx_);
-            if (live_stop_.load(std::memory_order_acquire)) break;
-            live_force_fetch_ = false;
-            lat = live_lat_;
-            lon = live_lon_;
-            elevation_m = live_elevation_m_;
-            request_id = live_request_id_;
-        }
-
-        char url[1200];
-        std::snprintf(url, sizeof(url),
-            "https://api.open-meteo.com/v1/forecast?latitude=%.5f&longitude=%.5f"
-            "&current=temperature_2m,relative_humidity_2m,dew_point_2m,precipitation,rain,showers,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
-            "&wind_speed_unit=ms&timezone=UTC", lat, lon);
-        std::string response;
-        const bool success = http_get_to_string(
-            url, "OpenSky-VFR/0.3 (+https://github.com/BeamAudio/OpenSky)", 3000, 8000, response) &&
-            response.size() > 32 && response.find("\"current\"") != std::string::npos;
-        if (success) {
-            const int64_t refreshed = static_cast<int64_t>(std::time(nullptr));
-            WeatherSnapshot fresh = parse_live_weather(response.c_str(), elevation_m);
-            {
-                std::lock_guard<std::mutex> lk(live_mtx_);
-                if (request_id == live_request_id_) {
-                    live_target_ = std::move(fresh);
-                    live_last_success_utc_.store(refreshed, std::memory_order_release);
-                    live_available_.store(true, std::memory_order_release);
-                    std::printf("[WX] Open-Meteo current conditions refreshed for %.3f, %.3f\n", lat, lon);
-                }
-            }
-        } else {
-            std::fprintf(stderr, "[WX] Open-Meteo fetch failed; retaining the last available weather.\n");
-        }
-        std::unique_lock<std::mutex> lk(live_mtx_);
-        live_cv_.wait_for(lk, std::chrono::minutes(success ? 10 : 3), [&]() {
-            return live_stop_.load(std::memory_order_acquire) || live_force_fetch_;
-        });
-    }
-}
-
 void RegionalAtmosphere::set_regime(WindRegime r) {
+    set_manual_weather_override(true);
     if (r != regime_) { regime_ = r; dirty_ = true; }
 }
 
@@ -431,10 +531,12 @@ void RegionalAtmosphere::cycle_regime() {
 }
 
 const char *RegionalAtmosphere::regime_name() const {
+    if (!manual_weather_override_) return "Terrain-driven circulation";
     if (regime_ == WindRegime::WINTER_ICING) return "Pyrenean Winter Icing & Snow";
-    return WeatherLibrary::type_name(static_cast<int>(regime_));
+    return weather_regime_name(static_cast<int>(regime_));
 }
 const char *RegionalAtmosphere::regime_short() const {
+    if (!manual_weather_override_) return "DYNAMIC";
     switch (regime_) {
         case WindRegime::PYRENEAN_THERMAL: return "THERMAL";
         case WindRegime::CIERZO_NW:        return "CIERZO NW";
@@ -538,9 +640,10 @@ void RegionalAtmosphere::WeatherSolver::spawn_dynamic_cell(DynamicCell &c, bool 
         int ry = 12 + static_cast<int>(u01(solver_rng_) * (grid_h_ - 24));
         size_t idx = static_cast<size_t>(ry) * grid_w_ + rx;
         float score = u01(solver_rng_) * 2.2f;
-        if (idx < terrain_ridge_exposure_.size()) score += terrain_ridge_exposure_[idx] * 2.4f;
         if (weather_grid_.size() >= (l2_off + cells)) {
-            score += weather_grid_[idx].vapor_gkg * 0.25f + std::max(0.0f, weather_grid_[cells + idx].w) * 1.4f;
+            const auto &mid = weather_grid_[l2_off + idx];
+            score += 1.8f * mid.cloud_fraction + 0.5f * mid.liquid_gkg +
+                     0.35f * std::clamp(mid.w, 0.0f, 2.0f);
         }
         if (score > best_score) {
             best_score = score;
@@ -570,6 +673,10 @@ void RegionalAtmosphere::WeatherSolver::spawn_dynamic_cell(DynamicCell &c, bool 
 }
 
 void RegionalAtmosphere::WeatherSolver::seed_dynamic_cells() {
+    if (source == WeatherSource::Dynamic) {
+        dyn_cell_count_ = 0;
+        return;
+    }
     const bool storm = (regime_ == WindRegime::CONVECTIVE_STORM) || (synoptic_weather_.storm_int > 0.48f);
     const bool winter = (regime_ == WindRegime::WINTER_ICING);
     const bool foehn = (regime_ == WindRegime::FOEHN_SUR);
@@ -703,7 +810,7 @@ float RegionalAtmosphere::field_blend(double sim_time) const {
 static GLuint allocate_field_texture(int width, int height) {
     GLuint tex = 0;
     glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &tex);
-    glTextureStorage3D(tex, 1, GL_RGBA16F, width, height, nspain::NSWX_LEVELS + 3);
+    glTextureStorage3D(tex, 1, GL_RGBA16F, width, height, kWeatherTextureLayers);
     glTextureParameteri(tex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTextureParameteri(tex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTextureParameteri(tex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -723,13 +830,13 @@ void RegionalAtmosphere::upload_field(double sim_time, bool reset) {
     const bool interpolate = !reset && !new_tile && uploaded_weather_generation_ != 0;
     field_transition_start_ = interpolate ? sim_time : -1.0;
     std::swap(field_tex_, previous_field_tex_);
-    glTextureSubImage3D(field_tex_, 0, 0, 0, 0, frame.grid_w, frame.grid_h, nspain::NSWX_LEVELS + 3,
+    glTextureSubImage3D(field_tex_, 0, 0, 0, 0, frame.grid_w, frame.grid_h, kWeatherTextureLayers,
                         GL_RGBA, GL_HALF_FLOAT, frame.field.data());
     ++field_uploads_;
     if (local_field_tex_ && !frame.local_field.empty()) {
         std::swap(local_field_tex_, previous_local_field_tex_);
         glTextureSubImage3D(local_field_tex_, 0, 0, 0, 0, frame.local_grid_w, frame.local_grid_h,
-                            nspain::NSWX_LEVELS + 3, GL_RGBA, GL_HALF_FLOAT, frame.local_field.data());
+                            kWeatherTextureLayers, GL_RGBA, GL_HALF_FLOAT, frame.local_field.data());
         if (new_tile || !uploaded_local_weather_generation_) {
             glTextureSubImage2D(local_terrain_tex_, 0, 0, 0, frame.local_grid_w, frame.local_grid_h,
                                 GL_RED, GL_FLOAT, frame.local_terrain.data());
@@ -791,45 +898,141 @@ void RegionalAtmosphere::allocate_local_weather_textures() {
     uploaded_local_terrain_generation_ = 0;
 }
 
-void RegionalAtmosphere::set_grid_detail(int detail, double aircraft_lat, double aircraft_lon) {
-    detail = std::clamp(detail, 0, 4);
-    if (detail == weather_grid_detail_) {
-        update_refinement_center(aircraft_lat, aircraft_lon);
-        return;
+Vec2 RegionalAtmosphere::sample_climate_terrain(double latitude, double longitude) const {
+    const double x = std::clamp((longitude - kIberiaWest) / (kIberiaEast - kIberiaWest) *
+                                climate_width_ - 0.5, 0.0, climate_width_ - 1.0);
+    const double y = std::clamp((kIberiaNorth - latitude) / (kIberiaNorth - kIberiaSouth) *
+                                climate_height_ - 0.5, 0.0, climate_height_ - 1.0);
+    const int ix = std::min(static_cast<int>(x), climate_width_ - 2);
+    const int iy = std::min(static_cast<int>(y), climate_height_ - 2);
+    const float tx = static_cast<float>(x - ix), ty = static_cast<float>(y - iy);
+    const auto *pixels = climate_elevation_.data() + static_cast<size_t>(iy) * climate_width_ + ix;
+    // Sea pixels store zero. Land pixels store rounded elevation plus one.
+    const auto decode = [](uint16_t cell) -> Vec2 {
+        return cell ? Vec2{static_cast<float>(cell - 1), 0.0f} : Vec2{0.0f, 1.0f};
+    };
+    const Vec2 nw = decode(pixels[0]), ne = decode(pixels[1]);
+    const Vec2 sw = decode(pixels[climate_width_]), se = decode(pixels[climate_width_ + 1]);
+    return {std::lerp(std::lerp(nw.x, ne.x, tx), std::lerp(sw.x, se.x, tx), ty),
+            std::lerp(std::lerp(nw.y, ne.y, tx), std::lerp(sw.y, se.y, tx), ty)};
+}
+
+double RegionalAtmosphere::compute_terrain_complexity() const {
+    // Coarse DEM probe. Flat terrain needs fewer points; folded high-relief terrain
+    // needs more. Sampling is local/offline and never uses an external weather feed.
+    constexpr int sx = 25, sy = 19;
+    std::vector<float> height(static_cast<size_t>(sx) * sy);
+    for (int y = 0; y < sy; ++y) {
+        const double lat = std::lerp(kIberiaSouth, kIberiaNorth, static_cast<double>(y) / (sy - 1));
+        for (int x = 0; x < sx; ++x) {
+            const double lon = std::lerp(kIberiaWest, kIberiaEast, static_cast<double>(x) / (sx - 1));
+            height[static_cast<size_t>(y) * sx + x] = sample_climate_terrain(lat, lon).x;
+        }
     }
-    finish_pending_initialization();
-    stop_weather_worker();
-    weather_grid_detail_ = detail;
-    // Levels 3/4 densify the regional grid itself; 0..2 only add the local tile.
-    const int gw = detail >= 4 ? 576 : (detail >= 3 ? 512 : GRID_W);
-    const int gh = detail >= 4 ? 432 : (detail >= 3 ? 384 : GRID_H);
-    if (gw != grid_w_ || gh != grid_h_) {
-        grid_w_ = gw;
-        grid_h_ = gh;
-        weather_model_ready_ = false;
-        weather_textures_ready_ = false;
-        dirty_ = true;
-        allocate_weather_textures();
+    const double dx = span_e_ / (sx - 1);
+    const double dy = span_n_ / (sy - 1);
+    double slope_sum = 0.0;
+    double hmin = height.front(), hmax = height.front();
+    int samples = 0;
+    for (int y = 0; y < sy; ++y) {
+        for (int x = 0; x < sx; ++x) {
+            const size_t i = static_cast<size_t>(y) * sx + x;
+            hmin = std::min(hmin, static_cast<double>(height[i]));
+            hmax = std::max(hmax, static_cast<double>(height[i]));
+            const int xl = std::max(0, x - 1), xr = std::min(sx - 1, x + 1);
+            const int yd = std::max(0, y - 1), yu = std::min(sy - 1, y + 1);
+            const double gx = (height[static_cast<size_t>(y) * sx + xr] - height[static_cast<size_t>(y) * sx + xl]) /
+                              std::max(1.0, dx * (xr - xl));
+            const double gy = (height[static_cast<size_t>(yu) * sx + x] - height[static_cast<size_t>(yd) * sx + x]) /
+                              std::max(1.0, dy * (yu - yd));
+            slope_sum += std::hypot(gx, gy);
+            ++samples;
+        }
     }
-    local_refinement_pending_ = true;
-    if (detail > 0) update_refinement_center(aircraft_lat, aircraft_lon);
+    const double mean_slope = samples > 0 ? slope_sum / samples : 0.0;
+    const double relief = (hmax - hmin) / 1200.0;
+    return std::clamp(0.62 * mean_slope / 0.12 + 0.38 * relief, 0.0, 1.0);
+}
+
+void RegionalAtmosphere::choose_adaptive_grid() {
+    const double complexity = compute_terrain_complexity();
+
+    int gw = GRID_W, gh = GRID_H;
+    if (complexity < 0.30) { gw = 256; gh = 192; }
+    else if (complexity < 0.72) { gw = 384; gh = 288; }
+    else { gw = 512; gh = 384; }
+    terrain_complexity_ = complexity;
+    adaptive_local_enabled_ = map_export_step_sec_ == 0.0f;
+    local_terrain_complexity_ = complexity;
+    local_resolution_ = 192;
+    local_span_m_ = 8000.0;
+
+    grid_w_ = gw;
+    grid_h_ = gh;
+    std::printf("[WX] Terrain-adaptive mesh: complexity %.2f -> R0 %dx%d\n",
+                complexity, grid_w_, grid_h_);
+}
+
+double RegionalAtmosphere::compute_local_terrain_complexity(double center_lat, double center_lon, double span_m) const {
+    if (!pack_) return terrain_complexity_;
+    constexpr int s = 13;
+    std::vector<float> height(static_cast<size_t>(s) * s);
+    double m_lat = 111132.0, m_lon = 85000.0;
+    nspain::meters_per_degree(center_lat, m_lat, m_lon);
+    const double d_lat = span_m / m_lat;
+    const double d_lon = span_m / m_lon;
+    for (int y = 0; y < s; ++y) {
+        const double lat = center_lat + ((static_cast<double>(y) / (s - 1)) - 0.5) * d_lat;
+        for (int x = 0; x < s; ++x) {
+            const double lon = center_lon + ((static_cast<double>(x) / (s - 1)) - 0.5) * d_lon;
+            height[static_cast<size_t>(y) * s + x] = pack_->find_region_at(lat, lon)
+                ? static_cast<float>(pack_->sample_elevation(lat, lon))
+                : sample_climate_terrain(lat, lon).x;
+        }
+    }
+    const double dx = span_m / (s - 1);
+    double slope_sum = 0.0;
+    double hmin = height.front(), hmax = height.front();
+    for (int y = 0; y < s; ++y) {
+        for (int x = 0; x < s; ++x) {
+            const size_t i = static_cast<size_t>(y) * s + x;
+            hmin = std::min(hmin, static_cast<double>(height[i]));
+            hmax = std::max(hmax, static_cast<double>(height[i]));
+            const int xl = std::max(0, x - 1), xr = std::min(s - 1, x + 1);
+            const int yd = std::max(0, y - 1), yu = std::min(s - 1, y + 1);
+            const double gx = (height[static_cast<size_t>(y) * s + xr] - height[static_cast<size_t>(y) * s + xl]) /
+                              std::max(1.0, dx * (xr - xl));
+            const double gy = (height[static_cast<size_t>(yu) * s + x] - height[static_cast<size_t>(yd) * s + x]) /
+                              std::max(1.0, dx * (yu - yd));
+            slope_sum += std::hypot(gx, gy);
+        }
+    }
+    const double mean_slope = slope_sum / static_cast<double>(s * s);
+    const double relief = (hmax - hmin) / 900.0;
+    return std::clamp(0.62 * mean_slope / 0.14 + 0.38 * relief, 0.0, 1.0);
 }
 
 void RegionalAtmosphere::update_refinement_center(double aircraft_lat, double aircraft_lon) {
-    if (weather_grid_detail_ <= 0 || weather_init_pending_) return;
+    if (weather_init_pending_ || !adaptive_local_enabled_) return;
     refinement_center_lat_ = aircraft_lat;
     refinement_center_lon_ = aircraft_lon;
     if (!pack_) {
         local_refinement_pending_ = true;
         return;
     }
-    const auto frame = pack_->world_frame();
+    const auto &frame = weather_world_frame_;
     if (!frame) return;
+    const bool terrain_available = aircraft_lon >= kIberiaWest && aircraft_lon <= kIberiaEast &&
+        aircraft_lat >= kIberiaSouth && aircraft_lat <= kIberiaNorth && pack_->find_region_at(aircraft_lat, aircraft_lon);
+    if (!terrain_available) {
+        if (frame_weather_.local_grid_w > 0) local_refinement_pending_ = true;
+        return;
+    }
     const double east = (aircraft_lon - frame->anchor_lon) * frame->metres_lon;
     const double north = (aircraft_lat - frame->anchor_lat) * frame->metres_lat;
-    // Keep the high-resolution tile tightly around the aircraft so its grid
-    // resolves valley-scale terrain instead of spending cells on a broad area.
-    constexpr double kLocalSpanM = 8000.0;
+    // Keep the terrain-adaptive high-resolution tile tightly around the aircraft
+    // so its grid resolves valley-scale terrain instead of spending cells broadly.
+    const double kLocalSpanM = local_span_m_;
     const bool same_anchor = std::abs(frame_weather_.anchor_lat - frame->anchor_lat) < 1e-7 &&
                              std::abs(frame_weather_.anchor_lon - frame->anchor_lon) < 1e-7;
     const bool inside = frame_weather_.local_grid_w > 0 && same_anchor &&
@@ -847,20 +1050,94 @@ void RegionalAtmosphere::update_refinement_center(double aircraft_lat, double ai
 Vec4 RegionalAtmosphere::local_domain_bounds() const {
     if (!weather_textures_ready_ || frame_weather_.local_grid_w <= 0 || frame_weather_.local_span_e <= 0.0 ||
         frame_weather_.local_span_n <= 0.0) return {};
-    return {static_cast<float>(frame_weather_.local_min_e), static_cast<float>(frame_weather_.local_min_n),
-            static_cast<float>(1.0 / frame_weather_.local_span_e),
-            static_cast<float>(1.0 / frame_weather_.local_span_n)};
+    return render_domain_bounds(frame_weather_.local_min_e, frame_weather_.local_min_n,
+                                frame_weather_.local_span_e, frame_weather_.local_span_n);
+}
+
+Vec4 RegionalAtmosphere::domain_bounds() const {
+    if (!weather_textures_ready_) return {};
+    return render_domain_bounds(frame_weather_.min_e, frame_weather_.min_n,
+                                frame_weather_.span_e, frame_weather_.span_n);
+}
+
+RegionalAtmosphere::RenderTransform RegionalAtmosphere::render_transform() const {
+    const auto terrain = pack_->world_frame();
+    const auto &f = frame_weather_;
+    return {(f.anchor_lon - terrain->anchor_lon) * terrain->metres_lon,
+            (f.anchor_lat - terrain->anchor_lat) * terrain->metres_lat,
+            terrain->metres_lon / f.metres_lon, terrain->metres_lat / f.metres_lat};
+}
+
+Vec4 RegionalAtmosphere::render_domain_bounds(double e, double n, double span_e, double span_n) const {
+    const auto t = render_transform();
+    return {static_cast<float>(t.e_offset + e * t.e_scale), static_cast<float>(t.n_offset + n * t.n_scale),
+            static_cast<float>(1.0 / (span_e * t.e_scale)), static_cast<float>(1.0 / (span_n * t.n_scale))};
 }
 
 void RegionalAtmosphere::refresh_climate_field() {
     make_dynamic_climate_field(solver_.flow_slope_e_, solver_.flow_slope_n_, synoptic_weather_, climate_field_);
 }
 
+void RegionalAtmosphere::build_thermal_surface(WeatherSolver &solver, double west, double south,
+                                               double width, double height) {
+    const auto &world = *weather_world_frame_;
+    const int w = solver.grid_w_, h = solver.grid_h_;
+    // Weather samples the local pack masks once per tile. Interpolate representative
+    // patches so the solver never decodes a scenery tile while advancing.
+    const bool local = solver.suppress_dynamic_advance_;
+    const int cols = local ? std::clamp(static_cast<int>(std::ceil(width / 250.0)) + 1, 2, w) : w;
+    const int rows = local ? std::clamp(static_cast<int>(std::ceil(height / 250.0)) + 1, 2, h) : h;
+    std::vector<Vec3> mask(static_cast<size_t>(cols) * rows);
+    for (int y = 0; y < rows; ++y) {
+        const double lat = world.anchor_lat + (south + height * y / (rows - 1)) / world.metres_lat;
+        for (int x = 0; x < cols; ++x) {
+            const double lon = world.anchor_lon + (west + width * x / (cols - 1)) / world.metres_lon;
+            Vec3 &surface = mask[static_cast<size_t>(y) * cols + x];
+            if (local && pack_->find_region_at(lat, lon)) {
+                surface = pack_->sample_surface(lat, lon);
+            } else {
+                const float water = sample_climate_terrain(lat, lon).y;
+                surface = {0.25f * (1.0f - water), 0.0f, water};
+            }
+        }
+    }
+    solver.surface_.resize(static_cast<size_t>(w) * h);
+    const double init_yf = simulation_year_fraction(simulation_date_time(std::max(0.0, weather_model_time_), season_override_));
+    const double sst_yf = std::fmod(init_yf + 1.0 - 0.11, 1.0);
+    const float marine_sst_bias = seasonal_cycle(sst_yf, 1.4f, -0.6f, -0.5f, 1.8f);
+    for (int y = 0; y < h; ++y) {
+        const float gy = static_cast<float>(y * (rows - 1)) / (h - 1);
+        const int iy = std::min(rows - 2, static_cast<int>(gy));
+        const float ty = gy - iy;
+        for (int x = 0; x < w; ++x) {
+            const float gx = static_cast<float>(x * (cols - 1)) / (w - 1);
+            const int ix = std::min(cols - 2, static_cast<int>(gx));
+            const float tx = gx - ix;
+            const auto *corner = mask.data() + static_cast<size_t>(iy) * cols + ix;
+            const Vec3 surface = (corner[0] * (1.0f - tx) + corner[1] * tx) * (1.0f - ty) +
+                                 (corner[cols] * (1.0f - tx) + corner[cols + 1] * tx) * ty;
+            const size_t i = static_cast<size_t>(y) * w + x;
+            const float air_c = synoptic_weather_.oat_sl_c - (solver.terrain_height_[i] + 10.0f) * 0.0065f;
+            float initial_skin = air_c;
+            if (!local && surface.z > 0.0f) {
+                const double lat = world.anchor_lat + (south + height * y / (h - 1)) / world.metres_lat;
+                const double lon = world.anchor_lon + (west + width * x / (w - 1)) / world.metres_lon;
+                const float med_f = mediterranean_fraction(lat, lon);
+                const float marine = std::lerp(synoptic_weather_.iberian_air[Atlantic].air.sea_level_temp_c,
+                    synoptic_weather_.iberian_air[Mediterranean].air.sea_level_temp_c,
+                    med_f);
+                initial_skin = std::lerp(air_c, marine + marine_sst_bias * (0.6f + 0.4f * med_f), surface.z);
+            }
+            solver.surface_[i] = make_weather_surface(surface.x, surface.z, initial_skin);
+        }
+    }
+}
+
 void RegionalAtmosphere::build_weather_texture_field(const WeatherSolver &source, std::vector<uint16_t> *field, WeatherMapGrid &map) const {
     const int width = source.grid_w_, height = source.grid_h_;
     const size_t cells = static_cast<size_t>(width) * height;
-    const size_t rain_offset = cells * nspain::NSWX_LEVELS * 4;
-    const size_t sim_offset  = rain_offset + cells * 4;
+    const size_t rain_offset = cells * kWeatherLevelCount * 4;
+    const size_t sim_offset  = rain_offset + cells * 4 * kRainTextureLayers;
     const size_t dyn_offset  = sim_offset + cells * 4;
     if (field) field->resize(dyn_offset + cells * 4);
     map.width = width;
@@ -872,6 +1149,8 @@ void RegionalAtmosphere::build_weather_texture_field(const WeatherSolver &source
     map.pixels.resize(cells * 4);
     uint16_t *out = field ? field->data() : nullptr;
     double total_cloud = 0.0, total_rain = 0.0;
+    double land_cells = 0.0, rainy_land_cells = 0.0;
+    const bool have_surface = source.surface_.size() == cells;
     const float de = static_cast<float>(source.span_e_ / (width - 1.0));
     const float dn = static_cast<float>(source.span_n_ / (height - 1.0));
     const bool dawn_fog = source.regime_ == WindRegime::KATABATIC_DAWN;
@@ -911,34 +1190,47 @@ void RegionalAtmosphere::build_weather_texture_field(const WeatherSolver &source
                 cell_rain += active[ci].rain * core;
                 cell_w += (active[ci].up - active[ci].down) * core;
             }
-            if (out) for (int level = 0; level < nspain::NSWX_LEVELS; ++level) {
+            float sky_trans = 1.0f;
+            float low_mist = 0.0f;
+            for (int level = 0; level < kWeatherLevelCount; ++level) {
                 const size_t k = static_cast<size_t>(level) * cells + i;
                 const SimWeatherCell &c = source.weather_grid_[k];
-                const float rain_h = (level <= 2) ? 1.0f : 0.25f;
+                const float rain_h = level <= kCloudMidLevel ? 1.0f : 0.25f;
                 const float fog_add = (level == 0 && dawn_fog) ? (basin * 0.70f) : 0.0f;
                 const float c_frac = std::clamp(c.cloud_fraction + cell_cloud + fog_add, 0.0f, 1.0f);
-                out[k * 4 + 0] = float_to_half(c.u);
-                out[k * 4 + 1] = float_to_half(c.v);
-                out[k * 4 + 2] = float_to_half(c.w + cell_w * rain_h);
-                out[k * 4 + 3] = float_to_half(c_frac);
-                out[rain_offset + i * 4 + level] = float_to_half(std::clamp(c.rain_mm_hr + cell_rain * rain_h, 0.0f, 48.0f));
+                if (level >= 2) sky_trans *= (1.0f - c_frac);
+                else low_mist = std::max(low_mist, c_frac);
+                if (out) {
+                    out[k * 4 + 0] = float_to_half(c.u);
+                    out[k * 4 + 1] = float_to_half(c.v);
+                    out[k * 4 + 2] = float_to_half(c.w + cell_w * rain_h);
+                    out[k * 4 + 3] = float_to_half(c_frac);
+                    const size_t rain_index = rain_offset + (static_cast<size_t>(level / 4) * cells + i) * 4 + level % 4;
+                    out[rain_index] = float_to_half(std::clamp(c.rain_mm_hr + cell_rain * rain_h, 0.0f, 48.0f));
+                }
             }
+            const float col_cloud = std::clamp(1.0f - sky_trans * (1.0f - 0.35f * low_mist), 0.0f, 1.0f);
             const auto cs = have_cloud_sim
                 ? source.cloud_sim_[i]
                 : CloudSimCell{
-                      std::clamp(source.weather_grid_[cells + i].cloud_fraction, 0.0f, 1.0f),
+                      col_cloud,
                       0.56f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.22f};
             const float cell_storm = std::clamp(cell_rain / 16.0f, 0.0f, 1.0f);
-            const float sim_mass = std::clamp(std::max(cs.mass, cell_cloud * 0.90f), 0.0f, 1.2f);
+            const float sim_mass = std::clamp(std::max({cs.mass, col_cloud, cell_cloud * 0.90f}), 0.0f, 1.2f);
             const float sim_top = std::clamp(std::max(cs.top_h, cell_cloud * 0.95f), 0.14f, 1.0f);
             const float sim_base = std::clamp(cs.base_off - cell_cloud * 0.08f, -0.20f, 0.25f);
             const float sim_age = std::clamp(std::max(cs.precip_age, cell_storm), 0.0f, 1.0f);
             const float sim_anvil = std::clamp(std::max(cs.anvil, cell_storm * 0.65f), 0.0f, 1.0f);
             const auto &surface = source.weather_grid_[i];
-            const float cover = std::clamp(sim_mass, 0.0f, 1.0f);
             const float rain = std::clamp(surface.rain_mm_hr + cell_rain, 0.0f, 48.0f);
+            const float cover = std::clamp(std::max(sim_mass, smooth01(0.15f, 1.4f, rain) * 0.55f), 0.0f, 1.0f);
             total_cloud += cover;
             total_rain += rain;
+            if (have_surface) {
+                const float land = 1.0f - source.surface_[i].water;
+                land_cells += land;
+                if (rain >= 1.0f) rainy_land_cells += land;
+            }
             map.pixels[i * 4] = float_to_half(surface.u);
             map.pixels[i * 4 + 1] = float_to_half(surface.v);
             map.pixels[i * 4 + 2] = float_to_half(cover);
@@ -956,6 +1248,7 @@ void RegionalAtmosphere::build_weather_texture_field(const WeatherSolver &source
     }
     map.mean_cloud = static_cast<float>(total_cloud / cells);
     map.mean_precip_mm_hr = static_cast<float>(total_rain / cells);
+    map.land_rain_coverage = land_cells > 0.0 ? static_cast<float>(rainy_land_cells / land_cells) : 0.0f;
 }
 
 void RegionalAtmosphere::publish_weather_model() {
@@ -977,7 +1270,7 @@ void RegionalAtmosphere::publish_weather_model() {
         staging_weather_.local_span_e = local_solver_.span_e_;
         staging_weather_.local_span_n = local_solver_.span_n_;
         staging_weather_.local_terrain_generation = local_terrain_generation_;
-        if (gpu_enabled_) build_weather_texture_field(local_solver_, &staging_weather_.local_field, staging_weather_.local_map);
+        build_weather_texture_field(local_solver_, gpu_enabled_ ? &staging_weather_.local_field : nullptr, staging_weather_.local_map);
     } else {
         staging_weather_.local_grid_w = staging_weather_.local_grid_h = 0;
         staging_weather_.local_grid.clear();
@@ -995,6 +1288,7 @@ void RegionalAtmosphere::publish_weather_model() {
     staging_weather_.summary = solver_.weather_worker_active_;
     staging_weather_.forcing = solver_.synoptic_weather_;
     staging_weather_.source = solver_.source;
+    staging_weather_.sun = solver_.sun;
     staging_weather_.regime = solver_.regime_;
     staging_weather_.solved_time = solver_.solved_time;
     staging_weather_.region_id = solver_.region_id;
@@ -1012,9 +1306,10 @@ void RegionalAtmosphere::publish_weather_model() {
 }
 
 WeatherModelHistoryEntry RegionalAtmosphere::summarize(double time, const WeatherSnapshot &model,
-                                                       const std::string &region, const WeatherMapGrid &map) {
+                                                       const std::string &region, const WeatherMapGrid &map,
+                                                       WeatherSource source) {
     return {time, model.oat_sl_c, model.wind_dir_from_deg, model.wind_speed_10m_mps,
-            map.mean_cloud * 100.0f, map.mean_precip_mm_hr, region};
+            map.mean_cloud * 100.0f, map.mean_precip_mm_hr, region, source};
 }
 
 void RegionalAtmosphere::latch_weather() {
@@ -1025,7 +1320,7 @@ void RegionalAtmosphere::latch_weather() {
     }
     active_weather_ = frame_weather_.summary;
     const auto &frame = frame_weather_;
-    const auto history_row = [&] { return summarize(frame.solved_time, frame.summary, frame.region_id, frame.map); };
+    const auto history_row = [&] { return summarize(frame.solved_time, frame.summary, frame.region_id, frame.map, frame.source); };
     const bool same_region = !model_history_.empty() && frame.region_id == model_history_.back().region_id;
     if (same_region && frame.solved_time == last_model_history_sec_) {
         model_history_.back() = history_row();
@@ -1086,7 +1381,7 @@ void RegionalAtmosphere::weather_worker_loop() {
     uint64_t request = 0;
     int projection_steps = 0;
     while (!weather_worker_stop_.load(std::memory_order_acquire)) {
-        int live_steps = 0;
+        int queued_steps = 0;
         bool start_projection = false;
         WeatherSnapshot forcing;
         Vec3 sun;
@@ -1098,8 +1393,8 @@ void RegionalAtmosphere::weather_worker_loop() {
             });
             if (weather_worker_stop_.load(std::memory_order_acquire)) break;
             if (request != outlook_request_id_) projection.reset();
-            live_steps = std::exchange(weather_pending_steps_, 0);
-            if (live_steps > 0) {
+            queued_steps = std::exchange(weather_pending_steps_, 0);
+            if (queued_steps > 0) {
                 forcing = weather_worker_forcing_;
                 sun = weather_worker_sun_;
                 solver_.regime_ = weather_worker_regime_;
@@ -1114,10 +1409,10 @@ void RegionalAtmosphere::weather_worker_loop() {
                 request = outlook_request_id_;
             }
         }
-        if (live_steps > 0) {
+        if (queued_steps > 0) {
             const auto start = Clock::now();
             bool completed = true;
-            for (int i = 0; i < live_steps; ++i) {
+            for (int i = 0; i < queued_steps; ++i) {
                 if (!advance_weather_with_refinement(step_sec, sun, forcing, &weather_worker_stop_)) {
                     completed = false;
                     break;
@@ -1128,7 +1423,7 @@ void RegionalAtmosphere::weather_worker_loop() {
             publish_weather_model();
             weather_solve_us_.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(solved - start).count(), std::memory_order_relaxed);
             weather_publish_us_.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - solved).count(), std::memory_order_relaxed);
-            weather_steps_.fetch_add(live_steps, std::memory_order_relaxed);
+            weather_steps_.fetch_add(queued_steps, std::memory_order_relaxed);
             continue;
         }
         if (start_projection) {
@@ -1151,7 +1446,7 @@ void RegionalAtmosphere::weather_worker_loop() {
             auto map = std::make_shared<WeatherMapGrid>();
             build_weather_texture_field(*projection, nullptr, *map);
             WeatherPrediction prediction{summarize(projection->solved_time,
-                projection->weather_worker_active_, projection->region_id, *map), std::move(map)};
+                projection->weather_worker_active_, projection->region_id, *map, projection->source), std::move(map)};
             std::lock_guard<std::mutex> lock(weather_job_mtx_);
             if (request == outlook_request_id_) {
                 outlook_.predictions.push_back(std::move(prediction));
@@ -1186,7 +1481,7 @@ void RegionalAtmosphere::initialize_weather_model() {
     solver_.grid_w_ = grid_w_;
     solver_.grid_h_ = grid_h_;
     const size_t cells = static_cast<size_t>(grid_w_ * grid_h_);
-    const size_t total = cells * nspain::NSWX_LEVELS;
+    const size_t total = cells * kWeatherLevelCount;
     solver_.weather_grid_.assign(total, {});
     solver_.weather_next_.assign(total, {});
     solver_.cloud_sim_.assign(cells, {});
@@ -1197,37 +1492,21 @@ void RegionalAtmosphere::initialize_weather_model() {
     solver_.terrain_slope_n_.assign(cells, 0.0f);
     solver_.terrain_ridge_exposure_.assign(cells, 0.0f);
     solver_.terrain_valley_basin_.assign(cells, 0.0f);
-    // Resample the pre-baked corridor DEM once. The four atmospheric layers are
-    // terrain-relative, so every column carries its own valley/ridge elevation.
-    if (pack_) {
-        const auto &dem = world.dem;
-        const int dw = pack_->corridor_dem_w(), dh = pack_->corridor_dem_h();
-        const double dmin_e = world.min_e, dmin_n = world.min_n;
-        const double dspan_e = std::max(1.0, world.span_e);
-        const double dspan_n = std::max(1.0, world.span_n);
-        const bool have_dem = static_cast<int>(dem.size()) == dw * dh && dw > 1 && dh > 1;
+    if (terrain_upload_.size() != cells) {
+        terrain_upload_.resize(cells);
         for (int y = 0; y < grid_h_; ++y) {
+            const double lat = world.anchor_lat + (min_n_ + span_n_ * y / (grid_h_ - 1)) / world.metres_lat;
             for (int x = 0; x < grid_w_; ++x) {
-                const double e = min_e_ + span_e_ * x / (grid_w_ - 1.0);
-                const double n = min_n_ + span_n_ * y / (grid_h_ - 1.0);
+                const double lon = world.anchor_lon + (min_e_ + span_e_ * x / (grid_w_ - 1)) / world.metres_lon;
                 const size_t i = static_cast<size_t>(y) * grid_w_ + x;
-                if (have_dem) {
-                    double fx = std::clamp((e - dmin_e) / dspan_e * (dw - 1), 0.0, static_cast<double>(dw - 1));
-                    double fy = std::clamp((n - dmin_n) / dspan_n * (dh - 1), 0.0, static_cast<double>(dh - 1));
-                    int x0 = std::min(dw - 2, static_cast<int>(fx));
-                    int y0 = std::min(dh - 2, static_cast<int>(fy));
-                    float tx = static_cast<float>(fx - x0), ty = static_cast<float>(fy - y0);
-                    float a = std::lerp(dem[static_cast<size_t>(y0) * dw + x0], dem[static_cast<size_t>(y0) * dw + x0 + 1], tx);
-                    float b = std::lerp(dem[static_cast<size_t>(y0 + 1) * dw + x0], dem[static_cast<size_t>(y0 + 1) * dw + x0 + 1], tx);
-                    solver_.terrain_height_[i] = std::lerp(a, b, ty);
-                } else {
-                    double lat = world.anchor_lat + n / world.metres_lat;
-                    double lon = world.anchor_lon + e / world.metres_lon;
-                    solver_.terrain_height_[i] = static_cast<float>(pack_->sample_elevation(lat, lon));
-                }
+                terrain_upload_[i] = sample_climate_terrain(lat, lon).x;
             }
         }
     }
+    solver_.terrain_height_ = terrain_upload_;
+    solver_.terrain_pressure_factor_.resize(cells);
+    for (size_t i = 0; i < cells; ++i)
+        solver_.terrain_pressure_factor_[i] = std::exp(-solver_.terrain_height_[i] / 8500.0f);
     const float dx = static_cast<float>(span_e_ / (grid_w_ - 1));
     const float dy = static_cast<float>(span_n_ / (grid_h_ - 1));
     for (int y = 0; y < grid_h_; ++y) {
@@ -1270,9 +1549,11 @@ void RegionalAtmosphere::initialize_weather_model() {
                 smooth01(25.0f, 190.0f, -relative_h) * (1.0f - smooth01(0.035f, 0.18f, slope)), 0.0f, 1.0f);
         }
     }
-    terrain_upload_ = solver_.terrain_height_;
     build_flow_slopes(solver_.terrain_height_, grid_w_, grid_h_, dx, dy, 2,
                       solver_.flow_slope_e_, solver_.flow_slope_n_);
+    solver_.surface_.clear();
+    const bool emergent = solver_.source == WeatherSource::Dynamic;
+    if (emergent) build_thermal_surface(solver_, min_e_, min_n_, span_e_, span_n_);
     refresh_climate_field();
     weather_terrain_upload_pending_ = true;
 
@@ -1280,45 +1561,116 @@ void RegionalAtmosphere::initialize_weather_model() {
     const float global_u = static_cast<float>(-std::sin(dir) * synoptic_weather_.wind_speed_10m_mps);
     const float global_v = static_cast<float>(-std::cos(dir) * synoptic_weather_.wind_speed_10m_mps);
     const float init_solar = std::clamp(solver_.sun.y, 0.0f, 1.0f);
-    static constexpr float layer_wind_scale[nspain::NSWX_LEVELS] = {0.82f, 0.94f, 1.08f, 1.28f};
     const auto &previous = handoff_weather_;
     const bool inherit_previous = handoff_start_time_ < 0.0 && !previous.grid.empty();
+    std::vector<float> moisture(cells), mediterranean(cells);
+    solver_.air_mass_seed_ = solver_seed_.value_or(0x1725u);
+    if (weather_model_time_ < 0.0) weather_model_time_ = last_update_t_;
+    solver_.solved_time = last_update_t_;
+    solver_.season_override_ = season_override_;
+    const double init_hours = std::max(0.0, solver_.solved_time) / 3600.0;
+    const double init_year_frac = simulation_year_fraction(
+        simulation_date_time(std::max(0.0, solver_.solved_time), season_override_));
+    for (int y = 0; y < grid_h_; ++y) {
+        const double n = min_n_ + dy * y - solver_.air_mass_offset_n_;
+        for (int x = 0; x < grid_w_; ++x) {
+            const double e = min_e_ + dx * x - solver_.air_mass_offset_e_;
+            const size_t i = static_cast<size_t>(y) * grid_w_ + x;
+            moisture[i] = emergent
+                ? 0.20f * moisture_noise(e, n, 140000.0, solver_.air_mass_seed_)
+                : air_mass_moisture(e, n, solver_.air_mass_seed_);
+            mediterranean[i] = mediterranean_fraction(world.anchor_lat + (min_n_ + dy * y) / world.metres_lat,
+                                                     world.anchor_lon + (min_e_ + dx * x) / world.metres_lon);
+        }
+    }
     const auto initialize_layer = [&](int lev) {
-        const float agl = nspain::NSWX_LEVEL_AGL_M[lev];
+        const float agl = kWeatherLevelAglM[lev];
         const float h_fac = std::exp(-agl / 1350.0f);
+        const auto air = sample_iberian_air(synoptic_weather_, agl);
+        SynopticCoarseTable syn_table{};
+        if (emergent) {
+            syn_table.fill(world.anchor_lat, world.anchor_lon, world.metres_lat, world.metres_lon,
+                           min_e_, min_n_, span_e_, span_n_,
+                           agl, init_hours, synoptic_weather_.season, solver_.air_mass_seed_, init_year_frac);
+        }
         for (size_t i = 0; i < cells; ++i) {
+            const int gx = static_cast<int>(i % grid_w_);
+            const int gy = static_cast<int>(i / grid_w_);
+            const double e_pos = min_e_ + dx * gx;
+            const double n_pos = min_n_ + dy * gy;
+            const double lon = world.anchor_lon + e_pos / world.metres_lon;
+            const double lat = world.anchor_lat + n_pos / world.metres_lat;
+            const auto syn = emergent ? syn_table.sample(e_pos, n_pos) : IberianSynopticSample{};
             const float ref_u = climate_field_[i * 4 + 0];
             const float ref_v = climate_field_[i * 4 + 1];
-            const float ref_w = climate_field_[i * 4 + 2];
+            const float ref_w = emergent ? std::clamp(syn.wind_mps.x * solver_.flow_slope_e_[i] +
+                syn.wind_mps.y * solver_.flow_slope_n_[i], -4.0f, 4.0f) : climate_field_[i * 4 + 2];
             const float ref_cloud = climate_field_[i * 4 + 3];
             SimWeatherCell &c = solver_.weather_grid_[static_cast<size_t>(lev) * cells + i];
-            const float base_u = std::clamp(std::lerp(ref_u, global_u, 0.34f) * layer_wind_scale[lev], -60.0f, 60.0f);
-            const float base_v = std::clamp(std::lerp(ref_v, global_v, 0.34f) * layer_wind_scale[lev], -60.0f, 60.0f);
+            const float base_u = emergent ? std::clamp(syn.wind_mps.x, -60.0f, 60.0f)
+                : std::clamp(std::lerp(ref_u, global_u, 0.34f) * layer_wind_scale(agl), -60.0f, 60.0f);
+            const float base_v = emergent ? std::clamp(syn.wind_mps.y, -60.0f, 60.0f)
+                : std::clamp(std::lerp(ref_v, global_v, 0.34f) * layer_wind_scale(agl), -60.0f, 60.0f);
             const float ridge = solver_.terrain_ridge_exposure_[i];
             const float basin = solver_.terrain_valley_basin_[i];
             orographic_deflect_wind(base_u, base_v, solver_.flow_slope_e_[i], solver_.flow_slope_n_[i],
                                     ridge, basin, h_fac, init_solar, c.u, c.v);
-            c.w = std::clamp(ref_w * 0.70f, -8.0f, 8.0f);
-            c.temp_c = synoptic_weather_.oat_sl_c - (solver_.terrain_height_[i] + agl) * 0.0065f;
-            c.pressure_hpa = synoptic_weather_.qnh_hpa * std::exp(-agl / 8500.0f);
-            const float dew = synoptic_weather_.dewpoint_sl_c - (solver_.terrain_height_[i] + agl) * 0.0017f;
-            const float saturation = saturation_mixing_ratio_gkg(c.temp_c, c.pressure_hpa);
-            const float humidity = saturation_mixing_ratio_gkg(dew, c.pressure_hpa) / saturation;
-            const float rh = std::clamp(std::min(humidity, 1.02f) + 0.07f * ref_cloud +
-                                        ridge * 0.025f + basin * 0.035f, 0.08f, 1.15f);
-            c.vapor_gkg = rh * saturation;
-            c.liquid_gkg = std::clamp((rh - 0.88f) * 3.0f + ref_cloud * 0.10f, 0.0f, 2.0f);
-            c.cloud_fraction = std::clamp(ref_cloud +
-                (smooth01(0.87f, 1.04f, rh) - 0.5f) * 0.14f +
-                ridge * 0.05f + basin * 0.035f, 0.0f, 1.0f);
-            const float saturation_fraction = smooth01(0.72f, 1.06f, rh);
-            const float upslope = smooth01(0.05f, 1.5f, ref_w);
-            c.rain_mm_hr = synoptic_weather_.precip_mm_hr * c.cloud_fraction *
-                           saturation_fraction * (0.12f + 0.32f * upslope);
+            c.w = emergent ? std::clamp(syn.synoptic_w_mps + ref_w * 0.55f, -8.0f, 8.0f)
+                           : std::clamp(ref_w * 0.70f, -8.0f, 8.0f);
+            float sea_level_temp = emergent ? syn.sea_level_temp_c : air.sea_level_temp_c;
+            float dewpoint_depression = emergent ? syn.dewpoint_depression_c : air.dewpoint_depression_c;
+            if (emergent) {
+                const float marine_weight = solver_.surface_[i].water * h_fac;
+                const auto &atlantic = synoptic_weather_.iberian_air[Atlantic].air;
+                const auto &med = synoptic_weather_.iberian_air[Mediterranean].air;
+                sea_level_temp = std::lerp(sea_level_temp,
+                    std::lerp(atlantic.sea_level_temp_c, med.sea_level_temp_c, mediterranean[i]), 0.35f * marine_weight);
+                dewpoint_depression = std::lerp(dewpoint_depression,
+                    std::lerp(atlantic.dewpoint_depression_c, med.dewpoint_depression_c, mediterranean[i]), 0.35f * marine_weight);
+            }
+            c.temp_c = sea_level_temp - (solver_.terrain_height_[i] + agl) * 0.0065f;
+            const float msl_qnh = emergent ? syn.msl_pressure_hpa : synoptic_weather_.qnh_hpa;
+            c.pressure_hpa = msl_qnh * std::exp(-agl / 8500.0f);
+            const float p_ambient = c.pressure_hpa * solver_.terrain_pressure_factor_[i];
+            const float saturation = saturation_mixing_ratio_gkg(c.temp_c, p_ambient);
+            float humidity = 0.5f;
+            if (emergent) {
+                const float maritime = (1.1f * solver_.surface_[i].water + 0.5f * solver_.surface_[i].canopy) * h_fac;
+                // In a mixed atmosphere temperature drops faster than dewpoint toward LCL (~1.5-2.6 km),
+                // and synoptic ascent moistens mid-levels (lev 3..6) so existing cloud bands start coherent at T=0.
+                const float lcl_dip = 1.9f * std::sin(std::clamp(agl / 2400.0f, 0.0f, 1.0f) * 3.14159265f);
+                const float upper_dry = 0.0009f * std::max(0.0f, agl - 2200.0f);
+                const float dep_agl = std::max(0.65f, dewpoint_depression - lcl_dip + upper_dry);
+                const float ascent_moist = 2.4f * smooth01(0.005f, 0.055f, syn.synoptic_w_mps) *
+                                           smooth01(120.0f, 900.0f, agl);
+                const float dew = std::min(c.temp_c + 0.12f,
+                    c.temp_c - dep_agl + 2.8f * moisture[i] + maritime + ascent_moist +
+                    0.45f * std::clamp(ref_w, -1.5f, 1.5f));
+                humidity = saturation_mixing_ratio_gkg(dew, p_ambient) / saturation;
+            } else {
+                const float dew = synoptic_weather_.dewpoint_sl_c - solver_.terrain_height_[i] * 0.0017f -
+                    agl * 0.0048f + moisture[i] * (4.0f + 2.0f * synoptic_weather_.storm_int);
+                humidity = saturation_mixing_ratio_gkg(dew, p_ambient) / saturation;
+            }
+            const float rh = std::clamp(humidity, 0.08f, emergent ? 1.03f : 1.12f);
+            c.vapor_gkg = std::min(rh, 1.0f) * saturation;
+            const float moist_cloud = smooth01(0.78f, 1.04f, rh);
+            c.cloud_fraction = std::clamp(ref_cloud * (0.58f + 0.48f * moist_cloud) +
+                moisture[i] * (0.22f + 0.20f * synoptic_weather_.storm_int), 0.0f, 1.0f);
+            c.liquid_gkg = std::clamp((rh - 0.94f) * 2.0f, 0.0f, 1.2f) * c.cloud_fraction;
+            if (emergent) {
+                c.liquid_gkg = std::clamp((humidity - 1.0f) * saturation, 0.0f, 1.2f);
+                c.cloud_fraction = (lev >= 2)
+                    ? std::clamp(0.68f * smooth01(0.02f, 1.10f, c.liquid_gkg) +
+                                 0.32f * smooth01(0.70f, 0.98f, rh), 0.0f, 0.94f)
+                    : std::clamp(0.55f * smooth01(0.05f, 1.10f, c.liquid_gkg) +
+                                 0.24f * smooth01(0.86f, 1.00f, rh), 0.0f, 0.80f);
+            }
+            const float saturation_fraction = smooth01(0.65f, 0.98f, rh);
+            c.rain_mm_hr = emergent ? 0.0f : (synoptic_weather_.precip_mm_hr * c.cloud_fraction * saturation_fraction *
+                           (0.09f + 0.18f * smooth01(0.38f, 0.86f, c.cloud_fraction)));
             c.tke = 0.06f + synoptic_weather_.turb_scale * 0.24f;
             if (inherit_previous) {
-                const double lon = world.anchor_lon + (min_e_ + dx * (i % grid_w_)) / world.metres_lon;
-                const double lat = world.anchor_lat + (min_n_ + dy * (i / grid_w_)) / world.metres_lat;
                 const double old_e = (lon - previous.anchor_lon) * previous.metres_lon;
                 const double old_n = (lat - previous.anchor_lat) * previous.metres_lat;
                 // Preserve overlapping air masses and taper only near the edge
@@ -1331,9 +1683,9 @@ void RegionalAtmosphere::initialize_weather_model() {
     };
     // Each layer writes a disjoint weather_grid_ range. Initialize them in
     // parallel so a region switch does not stall the render thread for the
-    // full 4-layer CPU solve.
+    // full vertical CPU solve.
     const unsigned int worker_count = std::clamp(std::thread::hardware_concurrency(), 1u,
-                                                  static_cast<unsigned int>(nspain::NSWX_LEVELS));
+                                                  static_cast<unsigned int>(kWeatherLevelCount));
     std::atomic<int> next_layer{0};
     std::vector<std::thread> workers;
     workers.reserve(worker_count > 0 ? worker_count - 1 : 0);
@@ -1341,14 +1693,14 @@ void RegionalAtmosphere::initialize_weather_model() {
         workers.emplace_back([&] {
             for (;;) {
                 const int lev = next_layer.fetch_add(1, std::memory_order_relaxed);
-                if (lev >= nspain::NSWX_LEVELS) break;
+                if (lev >= kWeatherLevelCount) break;
                 initialize_layer(lev);
             }
         });
     }
     for (;;) {
         const int lev = next_layer.fetch_add(1, std::memory_order_relaxed);
-        if (lev >= nspain::NSWX_LEVELS) break;
+        if (lev >= kWeatherLevelCount) break;
         initialize_layer(lev);
     }
     for (auto &worker : workers) worker.join();
@@ -1364,12 +1716,12 @@ void RegionalAtmosphere::initialize_weather_model() {
     solver_.anchor_lon = world.anchor_lon;
     solver_.metres_lat = world.metres_lat;
     solver_.metres_lon = world.metres_lon;
-    solver_.region_id = active_region_id_;
+    solver_.region_id = domain_id_;
     solver_.solved_time = last_update_t_;
     solver_.regime_ = regime_;
     solver_.solver_rng_.seed(solver_seed_ ? *solver_seed_ : hardware_entropy_seed(this));
     solver_.seed_dynamic_cells();
-    if (inherit_previous) {
+    if (inherit_previous && !emergent) {
         int retained_cells = 0;
         for (int i = 0; i < previous.cell_count; ++i) {
             DynamicCell cell = previous.cells[i];
@@ -1387,23 +1739,37 @@ void RegionalAtmosphere::initialize_weather_model() {
             solver_.dyn_cells_[i].phase = 0.02f;
     }
     solver_.seed_cloud_sim();
-    if (weather_grid_detail_ > 0) initialize_local_weather_model();
+    if (adaptive_local_enabled_ && map_export_step_sec_ <= 0.35f) initialize_local_weather_model();
     else {
         local_solver_ = {};
         local_refinement_pending_ = false;
     }
-    std::printf("[WX-SIM] CPU mesoscale field %dx%dx%d, terrain-following layers at 10/550/1800/4500m AGL\n",
-                grid_w_, grid_h_, nspain::NSWX_LEVELS);
+    std::printf("[WX-SIM] CPU mesoscale field %dx%dx%d, logarithmic levels from %.0f to %.0f m AGL\n",
+                grid_w_, grid_h_, kWeatherLevelCount, kWeatherLevelAglM.front(), kWeatherLevelAglM.back());
 }
 
 void RegionalAtmosphere::initialize_local_weather_model() {
-    if (weather_grid_detail_ <= 0 || !pack_) {
+    if (!adaptive_local_enabled_ || !pack_ || !pack_->find_region_at(refinement_center_lat_, refinement_center_lon_) ||
+        refinement_center_lon_ < kIberiaWest || refinement_center_lon_ > kIberiaEast ||
+        refinement_center_lat_ < kIberiaSouth || refinement_center_lat_ > kIberiaNorth) {
         local_solver_ = {};
         local_refinement_pending_ = false;
         return;
     }
-    constexpr double kLocalSpanM = 8000.0;
-    const int resolution = weather_grid_detail_ == 1 ? 192 : 384;
+    local_terrain_complexity_ = compute_local_terrain_complexity(
+        refinement_center_lat_, refinement_center_lon_, 8000.0);
+    if (local_terrain_complexity_ < 0.25) {
+        local_resolution_ = 128;
+        local_span_m_ = 9000.0;
+    } else if (local_terrain_complexity_ < 0.55) {
+        local_resolution_ = 192;
+        local_span_m_ = 8000.0;
+    } else {
+        local_resolution_ = 256;
+        local_span_m_ = 6500.0;
+    }
+    const double kLocalSpanM = local_span_m_;
+    const int resolution = local_resolution_;
     local_solver_ = {};
     local_solver_.grid_w_ = resolution;
     local_solver_.grid_h_ = resolution;
@@ -1415,7 +1781,7 @@ void RegionalAtmosphere::initialize_local_weather_model() {
     local_solver_.anchor_lon = solver_.anchor_lon;
     local_solver_.metres_lat = solver_.metres_lat;
     local_solver_.metres_lon = solver_.metres_lon;
-    local_solver_.region_id = active_region_id_;
+    local_solver_.region_id = domain_id_;
     local_solver_.solved_time = solver_.solved_time;
     local_solver_.weather_worker_active_ = solver_.weather_worker_active_;
     local_solver_.synoptic_weather_ = solver_.synoptic_weather_;
@@ -1426,7 +1792,7 @@ void RegionalAtmosphere::initialize_local_weather_model() {
     local_solver_.solver_rng_.seed(solver_seed_ ? (*solver_seed_ ^ 0x4C4F4341u) : hardware_entropy_seed(&local_solver_));
 
     const size_t local_cells = static_cast<size_t>(resolution) * resolution;
-    const size_t local_total = local_cells * nspain::NSWX_LEVELS;
+    const size_t local_total = local_cells * kWeatherLevelCount;
     local_solver_.weather_grid_.assign(local_total, {});
     local_solver_.weather_next_.assign(local_total, {});
     local_solver_.cloud_sim_.assign(local_cells, {});
@@ -1457,6 +1823,17 @@ void RegionalAtmosphere::initialize_local_weather_model() {
         return;
     }
     local_solver_.terrain_height_ = std::move(elevations);
+    local_solver_.terrain_pressure_factor_.resize(local_cells);
+    for (int y = 0; y < resolution; ++y) {
+        const double lat = world->anchor_lat + (local_solver_.min_n_ + kLocalSpanM * y / (resolution - 1)) / world->metres_lat;
+        for (int x = 0; x < resolution; ++x) {
+            const size_t i = static_cast<size_t>(y) * resolution + x;
+            const double lon = world->anchor_lon + (local_solver_.min_e_ + kLocalSpanM * x / (resolution - 1)) / world->metres_lon;
+            if (!pack_->find_region_at(lat, lon))
+                local_solver_.terrain_height_[i] = sample_climate_terrain(lat, lon).x;
+            local_solver_.terrain_pressure_factor_[i] = std::exp(-local_solver_.terrain_height_[i] / 8500.0f);
+        }
+    }
     const float dx = static_cast<float>(kLocalSpanM / (resolution - 1.0));
     const float dy = dx;
     for (int y = 0; y < resolution; ++y) {
@@ -1509,6 +1886,8 @@ void RegionalAtmosphere::initialize_local_weather_model() {
     const int flow_rad = std::clamp(static_cast<int>(std::round(260.0f / dx)), 2, 16);
     build_flow_slopes(local_solver_.terrain_height_, resolution, resolution, dx, dy, flow_rad,
                       local_solver_.flow_slope_e_, local_solver_.flow_slope_n_);
+    if (!solver_.surface_.empty())
+        build_thermal_surface(local_solver_, local_solver_.min_e_, local_solver_.min_n_, kLocalSpanM, kLocalSpanM);
 
     const int base_w = solver_.grid_w_, base_h = solver_.grid_h_;
     const size_t base_cells = static_cast<size_t>(base_w) * base_h;
@@ -1535,9 +1914,9 @@ void RegionalAtmosphere::initialize_local_weather_model() {
         return cell;
     };
     const float local_solar = std::clamp(local_solver_.sun.y, 0.0f, 1.0f);
-    float level_h_fac[nspain::NSWX_LEVELS];
-    for (int level = 0; level < nspain::NSWX_LEVELS; ++level)
-        level_h_fac[level] = std::exp(-nspain::NSWX_LEVEL_AGL_M[level] / 1350.0f);
+    float level_h_fac[kWeatherLevelCount];
+    for (int level = 0; level < kWeatherLevelCount; ++level)
+        level_h_fac[level] = std::exp(-kWeatherLevelAglM[level] / 1350.0f);
     const auto &previous = handoff_weather_;
     for (int y = 0; y < resolution; ++y) {
         const double north = local_solver_.min_n_ + y * dy;
@@ -1560,7 +1939,7 @@ void RegionalAtmosphere::initialize_local_weather_model() {
                 handoff_weight = smooth01(0.0f, 600.0f, static_cast<float>(fine_edge)) *
                     smooth01(0.0f, 8000.0f, static_cast<float>(distance_inside(previous, old_e, old_n)));
             }
-            for (int level = 0; level < nspain::NSWX_LEVELS; ++level) {
+            for (int level = 0; level < kWeatherLevelCount; ++level) {
                 SimWeatherCell cell = sample_base(east, north, level);
                 // Blend coarse regional flow into fine valley/spur deflection on initialization.
                 float du = cell.u, dv = cell.v;
@@ -1569,8 +1948,18 @@ void RegionalAtmosphere::initialize_local_weather_model() {
                 cell.u = std::lerp(cell.u, du, 0.72f);
                 cell.v = std::lerp(cell.v, dv, 0.72f);
                 if (handoff_weight > 0.0f)
-                    cell = blend_cells(cell, sample_weather_model(previous, old_e, old_n, nspain::NSWX_LEVEL_AGL_M[level]), handoff_weight);
+                    cell = blend_cells(cell, sample_weather_model(previous, old_e, old_n, kWeatherLevelAglM[level]), handoff_weight);
                 local_solver_.weather_grid_[static_cast<size_t>(level) * local_cells + i] = cell;
+            }
+            if (!local_solver_.surface_.empty()) {
+                const int bx = std::clamp(static_cast<int>(std::lround((east - solver_.min_e_) / base_de)), 0, base_w - 1);
+                const int by = std::clamp(static_cast<int>(std::lround((north - solver_.min_n_) / base_dn)), 0, base_h - 1);
+                const size_t coarse = static_cast<size_t>(by) * base_w + bx;
+                auto &surface = local_solver_.surface_[i];
+                const auto &parent = solver_.surface_[coarse];
+                surface.skin_c = local_solver_.weather_grid_[i].temp_c +
+                    (parent.skin_c - solver_.weather_grid_[coarse].temp_c) * (1.0f - std::abs(parent.water - surface.water));
+                surface.soil_water_mm = parent.soil_water_mm;
             }
             if (!solver_.cloud_sim_.empty()) {
                 const float gx = std::clamp(static_cast<float>((east - solver_.min_e_) / base_de), 0.0f, static_cast<float>(base_w - 1));
@@ -1670,7 +2059,7 @@ void RegionalAtmosphere::sync_local_refinement_boundary() {
             const float tx = gx - x0;
             const size_t li = static_cast<size_t>(y) * local_w + x;
             const size_t gi = static_cast<size_t>(y0) * base_w + x0;
-            for (int level = 0; level < nspain::NSWX_LEVELS; ++level) {
+            for (int level = 0; level < kWeatherLevelCount; ++level) {
                 const auto *a = solver_.weather_grid_.data() + static_cast<size_t>(level) * base_cells + gi;
                 const auto *b = a + 1, *c = a + base_w, *d = c + 1;
                 auto field = [&](float SimWeatherCell::*m) {
@@ -1721,11 +2110,12 @@ void RegionalAtmosphere::sync_local_refinement_boundary() {
 bool RegionalAtmosphere::advance_weather_with_refinement(
     float dt, const Vec3 &sun, const WeatherSnapshot &forcing,
     const std::atomic<bool> *stop_requested) {
-    if (!solver_.step(dt, sun, forcing, stop_requested)) return false;
+    const float step_limit = map_export_step_sec_ > 0.0f ? map_export_step_sec_ : 0.35f;
+    if (!solver_.step(dt, sun, forcing, stop_requested, step_limit)) return false;
     if (stop_requested && stop_requested->load(std::memory_order_acquire)) return false;
-    if (local_solver_.weather_grid_.empty()) return true;
+    if (step_limit > 0.35f || local_solver_.weather_grid_.empty()) return true;
     sync_local_refinement_boundary();
-    return local_solver_.step(dt, sun, forcing, stop_requested);
+    return local_solver_.step(dt, sun, forcing, stop_requested, step_limit);
 }
 
 WeatherWorkStats RegionalAtmosphere::work_stats() const {
@@ -1736,7 +2126,10 @@ WeatherWorkStats RegionalAtmosphere::work_stats() const {
 
 WeatherDebugSlice RegionalAtmosphere::debug_slice(double east_m, double north_m, int level, int sample_stride) const {
     WeatherDebugSlice slice;
-    if (level < 0 || level >= nspain::NSWX_LEVELS || !weather_model_ready_) return slice;
+    if (level < 0 || level >= kWeatherLevelCount || !weather_model_ready_) return slice;
+    const auto t = render_transform();
+    east_m = (east_m - t.e_offset) / t.e_scale;
+    north_m = (north_m - t.n_offset) / t.n_scale;
     const int stride = std::clamp(sample_stride, 1, 8);
     const bool local = frame_weather_.local_grid_w > 1 && frame_weather_.local_grid_h > 1 &&
         east_m >= frame_weather_.local_min_e && east_m <= frame_weather_.local_min_e + frame_weather_.local_span_e &&
@@ -1754,9 +2147,9 @@ WeatherDebugSlice RegionalAtmosphere::debug_slice(double east_m, double north_m,
     const double de = span_e / (width - 1), dn = span_n / (height - 1);
     const int x_mid = static_cast<int>(std::round((east_m - min_e) / de));
     const int y_mid = static_cast<int>(std::round((north_m - min_n) / dn));
-    slice.agl_m = nspain::NSWX_LEVEL_AGL_M[level];
-    slice.step_e_m = static_cast<float>(de * stride);
-    slice.step_n_m = static_cast<float>(dn * stride);
+    slice.agl_m = kWeatherLevelAglM[level];
+    slice.step_e_m = static_cast<float>(de * stride * t.e_scale);
+    slice.step_n_m = static_cast<float>(dn * stride * t.n_scale);
     slice.locally_refined = local;
     if (grid.empty()) return slice;
     slice.generation = frame_weather_.generation;
@@ -1770,7 +2163,8 @@ WeatherDebugSlice RegionalAtmosphere::debug_slice(double east_m, double north_m,
             if (i >= terrain.size() || i >= ridge.size() || i >= basin.size()) continue;
             const auto &src = grid[offset + i];
             slice.cells[row * slice.width + col] = {
-                {static_cast<float>(min_e + x * de), static_cast<float>(min_n + y * dn), terrain[i] + slice.agl_m},
+                {static_cast<float>((min_e + x * de) * t.e_scale + t.e_offset),
+                 static_cast<float>((min_n + y * dn) * t.n_scale + t.n_offset), terrain[i] + slice.agl_m},
                 {src.u, src.v, src.w},
                 src.cloud_fraction, src.liquid_gkg, src.rain_mm_hr,
                 ridge[i], basin[i], true
@@ -1782,39 +2176,40 @@ WeatherDebugSlice RegionalAtmosphere::debug_slice(double east_m, double north_m,
 
 WeatherDebugCell RegionalAtmosphere::debug_sample(double east_m, double north_m, int level) const {
     WeatherDebugCell cell{};
-    if (level < 0 || level >= nspain::NSWX_LEVELS || !weather_model_ready_) return cell;
-    const bool local = frame_weather_.local_grid_w > 1 && frame_weather_.local_grid_h > 1 &&
-        east_m >= frame_weather_.local_min_e && east_m <= frame_weather_.local_min_e + frame_weather_.local_span_e &&
-        north_m >= frame_weather_.local_min_n && north_m <= frame_weather_.local_min_n + frame_weather_.local_span_n;
-    const auto &grid = local ? frame_weather_.local_grid : frame_weather_.grid;
-    const auto &terrain = local ? frame_weather_.local_terrain : frame_weather_.terrain;
-    const int width = local ? frame_weather_.local_grid_w : frame_weather_.grid_w;
-    const int height = local ? frame_weather_.local_grid_h : frame_weather_.grid_h;
-    const double min_e = local ? frame_weather_.local_min_e : frame_weather_.min_e;
-    const double min_n = local ? frame_weather_.local_min_n : frame_weather_.min_n;
-    const double span_e = local ? frame_weather_.local_span_e : frame_weather_.span_e;
-    const double span_n = local ? frame_weather_.local_span_n : frame_weather_.span_n;
-    if (grid.empty() || width < 2 || height < 2 || terrain.size() < static_cast<size_t>(width) * height) return cell;
-    if (east_m < min_e || east_m > min_e + span_e || north_m < min_n || north_m > min_n + span_n) return cell;
-    const double gx = std::clamp((east_m - min_e) / std::max(1.0, span_e) * (width - 1), 0.0, static_cast<double>(width - 1));
-    const double gy = std::clamp((north_m - min_n) / std::max(1.0, span_n) * (height - 1), 0.0, static_cast<double>(height - 1));
-    const int x0 = std::min(width - 2, static_cast<int>(gx)), y0 = std::min(height - 2, static_cast<int>(gy));
-    const float tx = static_cast<float>(gx - x0), ty = static_cast<float>(gy - y0);
-    const size_t i00 = static_cast<size_t>(y0) * width + x0;
-    const size_t off = static_cast<size_t>(level) * width * height;
-    const auto *a = grid.data() + off + i00;
-    const auto *b = a + 1, *c = a + width, *d = c + 1;
-    auto field = [&](float SimWeatherCell::*m) {
-        return std::lerp(std::lerp(a->*m, b->*m, tx), std::lerp(c->*m, d->*m, tx), ty);
+    if (level < 0 || level >= kWeatherLevelCount || !has_model()) return cell;
+    const auto &frame = frame_weather_;
+    const auto t = render_transform();
+    east_m = (east_m - t.e_offset) / t.e_scale;
+    north_m = (north_m - t.n_offset) / t.n_scale;
+    if (distance_inside(frame, east_m, north_m) < 0.0) return cell;
+    if (frame.grid_w < 2 || frame.grid_h < 2 ||
+        frame.terrain.size() < static_cast<size_t>(frame.grid_w) * frame.grid_h) return cell;
+    const auto elevation = [&](const std::vector<float> &terrain, int width, int height,
+                               double min_e, double min_n, double span_e, double span_n) {
+        const double gx = std::clamp((east_m - min_e) / span_e, 0.0, 1.0) * (width - 1);
+        const double gy = std::clamp((north_m - min_n) / span_n, 0.0, 1.0) * (height - 1);
+        const int x = std::min(width - 2, static_cast<int>(gx));
+        const int y = std::min(height - 2, static_cast<int>(gy));
+        const float tx = static_cast<float>(gx - x), ty = static_cast<float>(gy - y);
+        const size_t i = static_cast<size_t>(y) * width + x;
+        return std::lerp(std::lerp(terrain[i], terrain[i + 1], tx),
+                         std::lerp(terrain[i + width], terrain[i + width + 1], tx), ty);
     };
-    const float ground = std::lerp(std::lerp(terrain[i00], terrain[i00 + 1], tx),
-                                   std::lerp(terrain[i00 + width], terrain[i00 + width + 1], tx), ty);
-    cell.position_enu_m = {static_cast<float>(east_m), static_cast<float>(north_m),
-                           ground + nspain::NSWX_LEVEL_AGL_M[level]};
-    cell.wind_enu_mps = {field(&SimWeatherCell::u), field(&SimWeatherCell::v), field(&SimWeatherCell::w)};
-    cell.cloud_fraction = field(&SimWeatherCell::cloud_fraction);
-    cell.liquid_gkg = field(&SimWeatherCell::liquid_gkg);
-    cell.rain_mm_hr = field(&SimWeatherCell::rain_mm_hr);
+    float ground = elevation(frame.terrain, frame.grid_w, frame.grid_h,
+                             frame.min_e, frame.min_n, frame.span_e, frame.span_n);
+    const float local_weight = local_weather_weight(frame, east_m, north_m);
+    if (local_weight > 0.0f && frame.local_grid_w > 1 && frame.local_grid_h > 1 &&
+        frame.local_terrain.size() >= static_cast<size_t>(frame.local_grid_w) * frame.local_grid_h)
+        ground = std::lerp(ground, elevation(frame.local_terrain, frame.local_grid_w, frame.local_grid_h,
+                           frame.local_min_e, frame.local_min_n, frame.local_span_e, frame.local_span_n), local_weight);
+    const float agl = kWeatherLevelAglM[level];
+    const auto wind = sample_weather_model(frame, east_m, north_m, agl);
+    cell.position_enu_m = {static_cast<float>(east_m * t.e_scale + t.e_offset),
+                           static_cast<float>(north_m * t.n_scale + t.n_offset), ground + agl};
+    cell.wind_enu_mps = {wind.u, wind.v, wind.w};
+    cell.cloud_fraction = wind.cloud_fraction;
+    cell.liquid_gkg = wind.liquid_gkg;
+    cell.rain_mm_hr = wind.rain_mm_hr;
     cell.valid = true;
     return cell;
 }
@@ -1831,15 +2226,18 @@ RegionalAtmosphere::SimWeatherCell RegionalAtmosphere::blend_cells(
     };
 }
 
+float RegionalAtmosphere::local_weather_weight(const WeatherPublication &frame, double east_m, double north_m) {
+    if (frame.local_grid.empty()) return 0.0f;
+    const double e = east_m - frame.local_min_e;
+    const double n = north_m - frame.local_min_n;
+    const double edge = std::min({e, n, frame.local_span_e - e, frame.local_span_n - n});
+    return smooth01(600.0f, 2200.0f, static_cast<float>(edge));
+}
+
 RegionalAtmosphere::SimWeatherCell RegionalAtmosphere::sample_weather_model(
     const WeatherPublication &frame, double east_m, double north_m, double agl_m, bool use_local
 ) {
-    int l0 = 0;
-    while (l0 < nspain::NSWX_LEVELS - 2 && agl_m > nspain::NSWX_LEVEL_AGL_M[l0 + 1]) ++l0;
-    const int l1 = std::min(nspain::NSWX_LEVELS - 1, l0 + 1);
-    const float tz = static_cast<float>(std::clamp(
-        (agl_m - nspain::NSWX_LEVEL_AGL_M[l0]) /
-        std::max(1.0f, nspain::NSWX_LEVEL_AGL_M[l1] - nspain::NSWX_LEVEL_AGL_M[l0]), 0.0, 1.0));
+    const auto [l0, l1, tz] = weather_levels_at(agl_m);
     auto sample_grid = [&](const std::vector<SimWeatherCell> &grid, int width, int height,
                            double min_e, double min_n, double span_e, double span_n) {
         const double gx = std::clamp((east_m - min_e) / std::max(1.0, span_e) * (width - 1), 0.0, static_cast<double>(width - 1));
@@ -1857,12 +2255,7 @@ RegionalAtmosphere::SimWeatherCell RegionalAtmosphere::sample_weather_model(
     };
     const SimWeatherCell coarse = sample_grid(frame.grid, frame.grid_w,
         frame.grid_h, frame.min_e, frame.min_n, frame.span_e, frame.span_n);
-    if (!use_local || frame.local_grid.empty())
-        return coarse;
-    const double local_e = east_m - frame.local_min_e;
-    const double local_n = north_m - frame.local_min_n;
-    const double edge = std::min({local_e, local_n, frame.local_span_e - local_e, frame.local_span_n - local_n});
-    const float local_weight = smooth01(600.0f, 2200.0f, static_cast<float>(edge));
+    const float local_weight = use_local ? local_weather_weight(frame, east_m, north_m) : 0.0f;
     if (local_weight <= 0.0f) return coarse;
     const SimWeatherCell fine = sample_grid(frame.local_grid, frame.local_grid_w,
         frame.local_grid_h, frame.local_min_e, frame.local_min_n, frame.local_span_e, frame.local_span_n);
@@ -1871,24 +2264,35 @@ RegionalAtmosphere::SimWeatherCell RegionalAtmosphere::sample_weather_model(
 
 void RegionalAtmosphere::WeatherSolver::seed_cloud_sim() {
     const size_t cells = static_cast<size_t>(grid_w_ * grid_h_);
-    if (cells == 0 || weather_grid_.size() < 4 * cells) return;
+    if (cells == 0 || weather_grid_.size() < kWeatherLevelCount * cells) return;
     cloud_sim_.resize(cells);
-    const size_t l1_off = cells, l2_off = 2 * cells, l3_off = 3 * cells;
+    const size_t l1_off = kCloudLowerLevel * cells, l2_off = kCloudMidLevel * cells, l3_off = kCloudUpperLevel * cells;
     for (size_t i = 0; i < cells; ++i) {
         const auto &l1 = weather_grid_[l1_off + i];
         const auto &l2 = weather_grid_[l2_off + i];
         const auto &l3 = weather_grid_[l3_off + i];
-        const float qsat1 = saturation_mixing_ratio_gkg(l1.temp_c, l1.pressure_hpa);
+        float sky_trans = 1.0f;
+        float liq_sum = 0.0f;
+        float w_max = l1.w;
+        float max_rain = 0.0f;
+        for (int lev = 2; lev < kWeatherLevelCount; ++lev) {
+            const auto &c = weather_grid_[static_cast<size_t>(lev) * cells + i];
+            sky_trans *= (1.0f - std::clamp(c.cloud_fraction, 0.0f, 1.0f));
+            liq_sum += c.liquid_gkg;
+            if (std::abs(c.w) > std::abs(w_max)) w_max = c.w;
+            max_rain = std::max(max_rain, c.rain_mm_hr);
+        }
+        const float col_cf = 1.0f - sky_trans;
+        const float p_ambient1 = l1.pressure_hpa * terrain_pressure_factor_[i];
+        const float qsat1 = saturation_mixing_ratio_gkg(l1.temp_c, p_ambient1);
         const float rh1 = std::clamp(l1.vapor_gkg / std::max(0.1f, qsat1), 0.05f, 1.15f);
         const float w_col = 0.52f * l1.w + 0.48f * l2.w;
-        const float ridge = (i < terrain_ridge_exposure_.size()) ? terrain_ridge_exposure_[i] : 0.0f;
         CloudSimCell &cs = cloud_sim_[i];
-        cs.mass = std::clamp(0.46f * l1.cloud_fraction + 0.54f * l2.cloud_fraction +
-                             0.18f * (l1.liquid_gkg + l2.liquid_gkg), 0.0f, 1.5f);
-        cs.top_h = std::clamp(0.32f + cs.mass * 0.44f + std::max(0.0f, w_col) * 0.08f + ridge * 0.10f, 0.16f, 0.98f);
+        cs.mass = std::clamp(col_cf + 0.06f * liq_sum, 0.0f, 1.5f);
+        cs.top_h = std::clamp(0.32f + cs.mass * 0.44f + std::max(0.0f, w_max) * 0.04f, 0.16f, 0.98f);
         cs.base_off = std::clamp((0.84f - rh1) * 0.38f - std::max(0.0f, w_col) * 0.03f, -0.18f, 0.24f);
-        cs.anvil = std::clamp(smooth01(0.68f, 0.96f, cs.top_h) * 0.55f + smooth01(4.0f, 18.0f, l1.rain_mm_hr) * 0.35f, 0.0f, 1.0f);
-        cs.precip_age = std::clamp(l1.rain_mm_hr / 14.0f, 0.0f, 1.0f);
+        cs.anvil = std::clamp(smooth01(0.68f, 0.96f, cs.top_h) * 0.55f + smooth01(4.0f, 18.0f, max_rain) * 0.35f, 0.0f, 1.0f);
+        cs.precip_age = std::clamp(max_rain / 14.0f, 0.0f, 1.0f);
         cs.shear_e = std::clamp(l3.u - l1.u, -36.0f, 36.0f);
         cs.shear_n = std::clamp(l3.v - l1.v, -36.0f, 36.0f);
         cs.turb_bub = std::clamp(0.12f + l1.tke * 0.45f + std::max(0.0f, w_col) * 0.10f, 0.05f, 1.0f);
@@ -1898,27 +2302,34 @@ void RegionalAtmosphere::WeatherSolver::seed_cloud_sim() {
 
 void RegionalAtmosphere::WeatherSolver::step_cloud_sim(float dt, float solar, float dx, float dy) {
     const size_t cells = static_cast<size_t>(grid_w_ * grid_h_);
-    if (cells == 0 || grid_w_ < 3 || grid_h_ < 3 || cloud_sim_.size() != cells || weather_grid_.size() < 4 * cells)
+    if (cells == 0 || grid_w_ < 3 || grid_h_ < 3 || cloud_sim_.size() != cells ||
+        weather_grid_.size() < kWeatherLevelCount * cells)
         return;
     if (cloud_sim_next_.size() != cells) cloud_sim_next_ = cloud_sim_;
-    const size_t l0_off = 0, l1_off = cells, l2_off = 2 * cells, l3_off = 3 * cells;
+    const size_t l0_off = 0, l1_off = kCloudLowerLevel * cells;
+    const size_t l2_off = kCloudMidLevel * cells, l3_off = kCloudUpperLevel * cells;
     const float back_e = dt / std::max(1.0f, dx);
     const float back_n = dt / std::max(1.0f, dy);
     const float inv_2dx = 1.0f / std::max(2.0f, 2.0f * dx);
     const float inv_2dy = 1.0f / std::max(2.0f, 2.0f * dy);
-    const float inv_dz_12 = 1.0f / std::max(200.0f, nspain::NSWX_LEVEL_AGL_M[2] - nspain::NSWX_LEVEL_AGL_M[1]);
-    const float inv_dz_23 = 1.0f / std::max(300.0f, nspain::NSWX_LEVEL_AGL_M[3] - nspain::NSWX_LEVEL_AGL_M[2]);
+    const float inv_dz_12 = 1.0f / (kWeatherLevelAglM[kCloudMidLevel] - kWeatherLevelAglM[kCloudLowerLevel]);
+    const float inv_dz_23 = 1.0f / (kWeatherLevelAglM[kCloudUpperLevel] - kWeatherLevelAglM[kCloudMidLevel]);
     const float max_gx = static_cast<float>(grid_w_ - 1);
     const float max_gy = static_cast<float>(grid_h_ - 1);
-    const float lcl_alpha = std::clamp(dt / 12.0f, 0.0f, 0.10f);
-    const float mass_alpha = std::clamp(dt / 9.0f, 0.0f, 0.14f);
-    const float anvil_alpha = std::clamp(dt / 16.0f, 0.0f, 0.09f);
-    const float cf_alpha = std::clamp(dt / 11.0f, 0.0f, 0.07f);
+    const bool emergent = source == WeatherSource::Dynamic;
+    const float lcl_alpha = exp_alpha(dt, 140.0f);
+    const float mass_alpha = exp_alpha(dt, emergent ? 95.0f : 42.0f);
+    const float diffusion = emergent ? std::min(0.08f, 48.0f * dt / std::max(100.0f, dx * dy))
+                                     : std::min(0.06f, exp_alpha(dt, 6.0f));
+    const float age_alpha = exp_alpha(dt, 180.0f);
+    const float top_alpha = exp_alpha(dt, 160.0f);
+    const float anvil_alpha = exp_alpha(dt, 180.0f);
+    const float cf_alpha = exp_alpha(dt, 68.0f);
     const CloudSimCell * __restrict src_cs = cloud_sim_.data();
     CloudSimCell * __restrict dst_cs = cloud_sim_next_.data();
-    const float * __restrict ridge_ptr = terrain_ridge_exposure_.size() == cells ? terrain_ridge_exposure_.data() : nullptr;
 
-    for (int y = 1; y < grid_h_ - 1; ++y) {
+    run_parallel_rows(1, grid_h_ - 1, cells, [&](int y0_row, int y1_row) {
+    for (int y = y0_row; y < y1_row; ++y) {
         const size_t row_off = static_cast<size_t>(y) * grid_w_;
         for (int x = 1; x < grid_w_ - 1; ++x) {
             const size_t i = row_off + x;
@@ -1957,58 +2368,63 @@ void RegionalAtmosphere::WeatherSolver::step_cloud_sim(float dt, float solar, fl
             const float nb_top = 0.25f * (cl.top_h + cr.top_h + cs_s.top_h + cn_n.top_h);
             const float max_nb_top = std::max(std::max(cl.top_h, cr.top_h), std::max(cs_s.top_h, cn_n.top_h));
             const float nb_precip = std::max(std::max(cl.precip_age, cr.precip_age), std::max(cs_s.precip_age, cn_n.precip_age));
-            next_c.mass = std::lerp(next_c.mass, nb_mass, 0.045f);
-            next_c.top_h = std::lerp(next_c.top_h, nb_top, 0.038f);
+            next_c.mass = mixf(next_c.mass, nb_mass, diffusion);
+            next_c.top_h = mixf(next_c.top_h, nb_top, diffusion * (0.038f / 0.045f));
 
             // Moisture convergence, CAPE/lapse buoyancy, Espy LCL height, and upper inversion cap stability!
             const float conv = -((wr.u - wl.u) * inv_2dx + (wn.v - ws.v) * inv_2dy);
             const float div_top = (ur.u - ul.u) * inv_2dx + (un.v - us.v) * inv_2dy;
-            const float qsat1 = saturation_mixing_ratio_gkg(l1.temp_c, l1.pressure_hpa);
+            const float p_ambient1 = l1.pressure_hpa * terrain_pressure_factor_[i];
+            const float qsat1 = saturation_mixing_ratio_gkg(l1.temp_c, p_ambient1);
             const float rh1 = std::clamp(l1.vapor_gkg / std::max(0.1f, qsat1), 0.05f, 1.18f);
             const float rh2 = std::clamp(0.55f + l2.cloud_fraction * 0.40f + l2.liquid_gkg * 0.25f, 0.20f, 1.10f);
             const float w_col = 0.52f * l1.w + 0.48f * l2.w;
             const float lapse_c_km = (l1.temp_c - l2.temp_c) * (inv_dz_12 * 1000.0f);
             const float cap_lapse_km = (l2.temp_c - l3.temp_c) * (inv_dz_23 * 1000.0f);
             const float inversion_cap = std::clamp((5.8f - cap_lapse_km) * 0.28f, -0.35f, 0.85f);
-            const float ridge = ridge_ptr ? ridge_ptr[i] : 0.0f;
 
-            // Compensating subsidence around taller towers carves blue sky canyons between cumulus streets!
             const float subside = std::max(0.0f, max_nb_top - next_c.top_h - 0.14f) * 0.72f;
-            // Cold-pool outflow edges from nearby precipitating shafts ignite fresh flanking daughter towers!
             const float gust_lift = std::max(0.0f, nb_precip - next_c.precip_age) * 0.28f;
             const float buoy = std::clamp(
                 w_col * 0.38f + conv * 820.0f + (lapse_c_km - 7.5f) * 0.15f +
-                ridge * std::max(0.0f, l1.w) * 0.22f + (rh1 - 0.78f) * 1.48f +
-                solar * ridge * 0.12f + gust_lift - subside,
+                (rh1 - 0.78f) * 1.48f + solar * 0.08f + gust_lift - subside,
                 -1.2f, 1.9f);
             const float target_base = std::clamp((0.86f - rh1) * 0.42f - std::max(0.0f, w_col) * 0.032f + next_c.precip_age * 0.06f, -0.18f, 0.24f);
-            next_c.base_off = std::lerp(next_c.base_off, target_base, lcl_alpha);
+            next_c.base_off = mixf(next_c.base_off, target_base, lcl_alpha);
 
-            // Kessler condensation + dry entrainment + cold-pool dissipation + inversion stratocumulus spread!
-            const float cond_src = 0.48f * l1.liquid_gkg + 0.52f * l2.liquid_gkg;
+            float col_trans = 1.0f;
+            float col_liq = 0.0f;
+            for (int lev = 2; lev < kWeatherLevelCount; ++lev) {
+                const auto &mc = weather_grid_[static_cast<size_t>(lev) * cells + i];
+                col_trans *= (1.0f - std::clamp(mc.cloud_fraction, 0.0f, 1.0f));
+                col_liq += mc.liquid_gkg;
+            }
+            const float col_cf = 1.0f - col_trans;
+            const float cond_src = emergent ? (col_liq * 0.55f) : (0.48f * l1.liquid_gkg + 0.52f * l2.liquid_gkg);
             const float entrain = std::max(0.0f, 0.86f - 0.5f * (rh1 + rh2)) * (0.28f + l1.tke) +
                                   std::max(0.0f, -w_col) * 0.16f + subside * 0.22f;
+            const float base_mass = emergent ? col_cf : (0.48f * (l1.cloud_fraction + l2.cloud_fraction));
             const float target_mass = std::clamp(
-                0.36f * (l1.cloud_fraction + l2.cloud_fraction) + cond_src * 0.44f +
-                std::max(0.0f, buoy) * 0.30f - entrain * 0.36f,
-                0.0f, 1.5f);
-            next_c.mass = std::clamp(std::lerp(next_c.mass, target_mass, mass_alpha) +
-                                     (buoy > 0.10f ? buoy * 0.048f * dt : -entrain * 0.036f * dt), 0.0f, 1.05f);
+                base_mass + cond_src * 0.22f + std::max(0.0f, buoy) * 0.08f - entrain * (emergent ? 0.18f : 0.36f),
+                0.0f, 1.05f);
+            next_c.mass = mixf(next_c.mass, target_mass, mass_alpha);
 
-            const float auto_conv = std::max(0.0f, next_c.mass - 0.56f) * 0.24f + std::max(0.0f, l1.rain_mm_hr - 2.0f) * 0.013f;
-            next_c.precip_age = std::clamp(next_c.precip_age + (auto_conv - next_c.precip_age * 0.11f) * dt * 0.45f, 0.0f, 1.0f);
-            next_c.mass = std::max(0.0f, next_c.mass - next_c.precip_age * 0.018f * dt);
+            const float precip_target = std::clamp(
+                std::max(0.0f, next_c.mass - 0.52f) * 1.15f + std::max(0.0f, l0.rain_mm_hr) * 0.065f, 0.0f, 1.0f);
+            next_c.precip_age = mixf(next_c.precip_age, precip_target, age_alpha);
+            if (!emergent)
+                next_c.mass = std::max(0.0f, next_c.mass - next_c.precip_age * (0.018f * 15.0f) * exp_alpha(dt, 15.0f));
 
             const float cap_clamp = std::max(0.28f, 0.99f - std::max(0.0f, inversion_cap) * 0.46f);
-            const float top_drive = (next_c.mass > 0.10f)
-                ? (std::max(0.0f, buoy) * 0.13f * (1.0f - 0.45f * next_c.precip_age) - entrain * 0.06f - next_c.precip_age * 0.03f)
-                : (-0.08f);
-            next_c.top_h = std::clamp(next_c.top_h + top_drive * dt * 0.35f, 0.16f, cap_clamp);
+            const float top_target = (next_c.mass > 0.10f)
+                ? std::clamp(0.32f + next_c.mass * 0.48f + std::max(0.0f, buoy) * 0.25f, 0.18f, cap_clamp)
+                : 0.16f;
+            next_c.top_h = mixf(next_c.top_h, top_target, top_alpha);
             const float anvil_target = std::clamp(
                 smooth01(0.66f, 0.96f, next_c.top_h) * (0.44f + std::max(0.0f, div_top * 240.0f)) +
                 std::max(0.0f, inversion_cap) * smooth01(0.22f, 0.65f, next_c.mass) * 0.42f +
                 next_c.precip_age * 0.46f, 0.0f, 1.0f);
-            next_c.anvil = std::lerp(next_c.anvil, anvil_target, anvil_alpha);
+            next_c.anvil = mixf(next_c.anvil, anvil_target, anvil_alpha);
 
             next_c.shear_e = std::clamp(l3.u - l1.u, -36.0f, 36.0f);
             next_c.shear_n = std::clamp(l3.v - l1.v, -36.0f, 36.0f);
@@ -2018,10 +2434,12 @@ void RegionalAtmosphere::WeatherSolver::step_cloud_sim(float dt, float solar, fl
                                          shear_mag * 0.014f, 0.05f, 1.0f);
             dst_cs[i] = next_c;
 
-            // Bidirectional feedback: simulated cumuli nudge buoyancy/downdraft w, cloud_fraction & rain fallout!
+            // Keep the scripted storm feedback in Manual QA. Dynamic clouds
+            // visualize the solved column and leave its water and lift budget alone.
+            if (emergent) continue;
             const float sim_cf = std::clamp(next_c.mass * 0.86f + next_c.anvil * 0.24f, 0.0f, 1.0f);
-            l1.cloud_fraction = std::clamp(std::lerp(l1.cloud_fraction, sim_cf, cf_alpha), 0.0f, 1.0f);
-            l2.cloud_fraction = std::clamp(std::lerp(l2.cloud_fraction, std::max(sim_cf * 0.90f, next_c.anvil), cf_alpha), 0.0f, 1.0f);
+            l1.cloud_fraction = std::clamp(mixf(l1.cloud_fraction, sim_cf, cf_alpha), 0.0f, 1.0f);
+            l2.cloud_fraction = std::clamp(mixf(l2.cloud_fraction, std::max(sim_cf * 0.90f, next_c.anvil), cf_alpha), 0.0f, 1.0f);
             const float w_fb = (buoy > 0.14f && next_c.precip_age < 0.45f)
                 ? (buoy * 0.24f)
                 : (-next_c.precip_age * next_c.mass * 0.38f);
@@ -2033,17 +2451,135 @@ void RegionalAtmosphere::WeatherSolver::step_cloud_sim(float dt, float solar, fl
             }
         }
     }
+    });
     cloud_sim_.swap(cloud_sim_next_);
+}
+
+void RegionalAtmosphere::WeatherSolver::settle_rain(float dt) {
+    const size_t cells = static_cast<size_t>(grid_w_) * grid_h_;
+    std::array<RainFallStep, kWeatherLevelCount> fallout{};
+    for (int level = 0; level < kWeatherLevelCount; ++level)
+        fallout[level] = rain_fall_step(dt, layer_depth_m(level));
+
+    run_parallel_rows(1, grid_h_ - 1, cells, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            for (int x = 1; x < grid_w_ - 1; ++x) {
+                const size_t i = static_cast<size_t>(y) * grid_w_ + x;
+                const float h_fac_terrain = terrain_pressure_factor_[i];
+                float incoming = 0.0f;
+                for (int level = kWeatherLevelCount - 1; level >= 0; --level) {
+                    auto &cell = weather_grid_[static_cast<size_t>(level) * cells + i];
+                    const bool allow_auto = level >= 3;
+                    const float liq_eff = allow_auto ? cell.liquid_gkg : std::min(cell.liquid_gkg, kWarmRainCloudThreshold);
+                    if (incoming <= 0.0f && cell.rain_mm_hr <= 0.0f &&
+                        liq_eff <= kWarmRainCloudThreshold) continue;
+                    const float p_ambient = cell.pressure_hpa * h_fac_terrain;
+                    const float rho = std::clamp(100.0f * p_ambient /
+                        (287.05f * std::max(190.0f, cell.temp_c + 273.15f)), 0.32f, 1.45f);
+                    const float qsat = saturation_mixing_ratio_gkg(cell.temp_c, p_ambient);
+                    WarmRainLayer water{liq_eff, cell.vapor_gkg, cell.temp_c, cell.rain_mm_hr};
+                    incoming = settle_warm_rain(water, fallout[level], rho * layer_depth_m(level), qsat, incoming);
+                    if (allow_auto) cell.liquid_gkg = water.liquid_gkg;
+                    cell.vapor_gkg = water.vapor_gkg;
+                    cell.temp_c = water.temperature_c;
+                    cell.rain_mm_hr = water.rain_mm_hr;
+                }
+                if (incoming > 0.0f) recharge_weather_surface(surface_[i], incoming);
+            }
+        }
+    });
+}
+
+void RegionalAtmosphere::WeatherSolver::update_inflow(
+    float dt, float dx, float dy, double hours, int season, double year_frac, const void *syn_tables_ptr) {
+    const size_t cells = static_cast<size_t>(grid_w_) * grid_h_;
+    const auto *syn_tables = static_cast<const SynopticCoarseTable *>(syn_tables_ptr);
+    std::array<float, kWeatherLevelCount> pressure_curve{};
+    for (int level = 0; level < kWeatherLevelCount; ++level)
+        pressure_curve[level] = std::exp(-kWeatherLevelAglM[level] / 8500.0f);
+    constexpr int kRim = 6;
+    static constexpr float kSponge[kRim] = {1.0f, 0.72f, 0.48f, 0.28f, 0.14f, 0.05f};
+    const float sponge_rate = exp_alpha(dt, 120.0f);
+    const auto relax_cell = [&](int x, int y, int dist, Vec2 inward) {
+        const size_t i = static_cast<size_t>(y) * grid_w_ + x;
+        const double e_pos = min_e_ + dx * x;
+        const double n_pos = min_n_ + dy * y;
+        const double lon = anchor_lon + e_pos / metres_lon;
+        const double lat = weather_anchor_lat_ + n_pos / metres_lat;
+        const int ix = std::clamp(x, 1, grid_w_ - 2);
+        const int iy = std::clamp(y, 1, grid_h_ - 2);
+        const float h_fac_terrain = terrain_pressure_factor_[i];
+        for (int level = 0; level < kWeatherLevelCount; ++level) {
+            const size_t offset = static_cast<size_t>(level) * cells;
+            const size_t interior = static_cast<size_t>(iy) * grid_w_ + ix;
+            const float agl = kWeatherLevelAglM[level];
+            const auto syn = syn_tables
+                ? syn_tables[level].sample(e_pos, n_pos)
+                : sample_iberian_synoptic(lat, lon, agl, hours, season, air_mass_seed_, year_frac);
+            auto &cell = weather_grid_[offset + i];
+            const float vn = syn.wind_mps.x * inward.x + syn.wind_mps.y * inward.y;
+            const float inflow_w = smooth01(-0.5f, 3.5f, vn);
+            if (inflow_w <= 1e-4f) {
+                if (dist == 0) {
+                    cell = weather_grid_[offset + interior];
+                    weather_next_[offset + i] = cell;
+                }
+                continue;
+            }
+            const float target_temp = syn.sea_level_temp_c - (terrain_height_[i] + agl) * 0.0065f;
+            const float target_p = syn.msl_pressure_hpa * pressure_curve[level];
+            const float p_ambient = target_p * h_fac_terrain;
+            const float lift = syn.wind_mps.x * flow_slope_e_[i] + syn.wind_mps.y * flow_slope_n_[i];
+            const float lcl_dip = 1.9f * std::sin(std::clamp(agl / 2400.0f, 0.0f, 1.0f) * 3.14159265f);
+            const float upper_dry = 0.0009f * std::max(0.0f, agl - 2200.0f);
+            const float dep_agl = std::max(0.65f, syn.dewpoint_depression_c - lcl_dip + upper_dry);
+            const float dew = std::min(target_temp - 0.25f,
+                target_temp - dep_agl + 0.35f * std::clamp(lift, -1.5f, 1.5f));
+            const float qsat = saturation_mixing_ratio_gkg(target_temp, p_ambient);
+            const float target_vapor = std::min(saturation_mixing_ratio_gkg(dew, p_ambient), 0.96f * qsat);
+            const float target_cf = 0.32f * smooth01(0.70f, 0.98f, target_vapor / std::max(0.1f, qsat));
+            if (dist == 0) cell = weather_grid_[offset + interior];
+            const float w_edge = (dist == 0) ? inflow_w : kSponge[dist] * sponge_rate * inflow_w;
+            cell.u = mixf(cell.u, syn.wind_mps.x, w_edge);
+            cell.v = mixf(cell.v, syn.wind_mps.y, w_edge);
+            cell.w = mixf(cell.w, syn.synoptic_w_mps, w_edge);
+            cell.temp_c = mixf(cell.temp_c, target_temp, w_edge);
+            cell.pressure_hpa = mixf(cell.pressure_hpa, target_p, w_edge);
+            cell.vapor_gkg = mixf(cell.vapor_gkg, target_vapor, w_edge);
+            cell.liquid_gkg = mixf(cell.liquid_gkg, 0.0f, w_edge);
+            cell.cloud_fraction = mixf(cell.cloud_fraction, target_cf, w_edge);
+            cell.rain_mm_hr = mixf(cell.rain_mm_hr, 0.0f, w_edge);
+            if (dist == 0) weather_next_[offset + i] = cell;
+        }
+    };
+    for (int y = 0; y < grid_h_; ++y) {
+        const int dy_edge = std::min(y, grid_h_ - 1 - y);
+        for (int x = 0; x < grid_w_; ++x) {
+            const int dx_edge = std::min(x, grid_w_ - 1 - x);
+            const int dist = std::min(dx_edge, dy_edge);
+            if (dist >= kRim) {
+                x = grid_w_ - 1 - kRim;
+                continue;
+            }
+            Vec2 inward{};
+            if (x < kRim) inward.x += 1.0f;
+            if (x >= grid_w_ - kRim) inward.x -= 1.0f;
+            if (y < kRim) inward.y += 1.0f;
+            if (y >= grid_h_ - kRim) inward.y -= 1.0f;
+            relax_cell(x, y, dist, inward);
+        }
+    }
 }
 
 bool RegionalAtmosphere::WeatherSolver::step(
     float dt, const Vec3 &sun_dir, const WeatherSnapshot &forcing,
-    const std::atomic<bool> *stop_requested) {
+    const std::atomic<bool> *stop_requested, float step_limit) {
     if (weather_grid_.empty()) return true;
+    ScopedFlushDenormals ftz_guard;
     synoptic_weather_ = forcing;
     sun = sun_dir;
+    dt = std::clamp(dt, 0.02f, step_limit);
     solved_time += dt;
-    dt = std::clamp(dt, 0.02f, 0.35f);
     const size_t cells = static_cast<size_t>(grid_w_ * grid_h_);
     const float dx = static_cast<float>(span_e_ / (grid_w_ - 1));
     const float dy = static_cast<float>(span_n_ / (grid_h_ - 1));
@@ -2053,29 +2589,68 @@ bool RegionalAtmosphere::WeatherSolver::step(
     const double dir = forcing.wind_dir_from_deg * DEG2RAD_D;
     const float global_u = static_cast<float>(-std::sin(dir) * forcing.wind_speed_10m_mps);
     const float global_v = static_cast<float>(-std::cos(dir) * forcing.wind_speed_10m_mps);
-    static constexpr float kWindScale[nspain::NSWX_LEVELS] = {0.82f, 0.94f, 1.08f, 1.28f};
-    static constexpr float kWindTau[nspain::NSWX_LEVELS] = {26.0f, 75.0f, 240.0f, 640.0f};
-    static constexpr float kVerticalMix[nspain::NSWX_LEVELS] = {0.0f, 540.0f, 1250.0f, 2700.0f};
+    const double hours = std::max(0.0, solved_time) / 3600.0;
+    const double year_frac = simulation_year_fraction(
+        simulation_date_time(std::max(0.0, solved_time), season_override_));
+    const float season_soil = seasonal_cycle(year_frac, 1.55f, 1.25f, 1.00f, 1.25f);
+    const bool emergent = source == WeatherSource::Dynamic && surface_.size() == cells;
+    std::array<IberianAir, kWeatherLevelCount> background{};
+    std::array<SynopticCoarseTable, kWeatherLevelCount> synoptic_tables{};
+    if (emergent) {
+        SolverThreadPool::instance().parallel_range(0, kWeatherLevelCount, cells, [&](int l0_i, int l1_i) {
+            for (int lev = l0_i; lev < l1_i; ++lev) {
+                background[lev] = sample_iberian_air(forcing, kWeatherLevelAglM[lev]);
+                synoptic_tables[lev].fill(
+                    weather_anchor_lat_, anchor_lon, metres_lat, metres_lon,
+                    min_e_, min_n_, span_e_, span_n_,
+                    kWeatherLevelAglM[lev], hours, forcing.season, air_mass_seed_, year_frac);
+            }
+        });
+        if (!suppress_dynamic_advance_) {
+            air_mass_offset_e_ += global_u * dt;
+            air_mass_offset_n_ += global_v * dt;
+            update_inflow(dt, dx, dy, hours, forcing.season, year_frac, synoptic_tables.data());
+        }
+    }
     const SimWeatherCell * __restrict old = weather_grid_.data();
     SimWeatherCell * __restrict next = weather_next_.data();
-    std::fill(weather_rain_flux_.begin(), weather_rain_flux_.end(), 0.0f);
+    if (!emergent) std::fill(weather_rain_flux_.begin(), weather_rain_flux_.end(), 0.0f);
+    std::vector<float> thermal_parcel_c;
+    std::vector<int> syn_x0;
+    std::vector<float> syn_tx;
+    if (emergent) {
+        thermal_parcel_c.resize(cells);
+        for (size_t i = 0; i < cells; ++i) {
+            const float skin_excess = std::max(0.0f, surface_[i].skin_c - old[i].temp_c);
+            // Mix the heated surface parcel with the surrounding near-surface air.
+            thermal_parcel_c[i] = old[i].temp_c + 0.15f * skin_excess;
+        }
+        syn_x0.resize(static_cast<size_t>(grid_w_));
+        syn_tx.resize(static_cast<size_t>(grid_w_));
+        for (int x = 0; x < grid_w_; ++x) {
+            synoptic_tables[0].coord_x(min_e_ + dx * x, syn_x0[x], syn_tx[x]);
+        }
+    }
+    // A thermal core occupies only part of a regional cell. The fine grid can
+    // resolve that core, while R0 uses its contribution to the cell-mean lift.
+    constexpr float thermal_core_area_m2 = 600.0f * 600.0f;
+    const float thermal_area = emergent ? std::min(1.0f, thermal_core_area_m2 / (dx * dy)) : 1.0f;
 
     const float back_e = dt / std::max(1.0f, dx), back_n = dt / std::max(1.0f, dy);
     const float inv_2dx = 1.0f / std::max(2.0f, 2.0f * dx);
     const float inv_2dy = 1.0f / std::max(2.0f, 2.0f * dy);
+    const float max_gx = static_cast<float>(grid_w_ - 1);
+    const float max_gy = static_cast<float>(grid_h_ - 1);
     // All transported quantities share the same four neighboring cells.
     auto advect = [&](size_t offset, float x, float y) {
-        x = std::clamp(x, 0.0f, static_cast<float>(grid_w_ - 1));
-        y = std::clamp(y, 0.0f, static_cast<float>(grid_h_ - 1));
+        x = std::clamp(x, 0.0f, max_gx);
+        y = std::clamp(y, 0.0f, max_gy);
         const int x0 = std::min(grid_w_ - 2, static_cast<int>(x));
         const int y0 = std::min(grid_h_ - 2, static_cast<int>(y));
         const float tx = x - x0, ty = y - y0;
         const auto *a = old + offset + static_cast<size_t>(y0) * grid_w_ + x0;
         const auto *b = a + 1, *c = a + grid_w_, *d = c + 1;
         SimWeatherCell out{};
-        auto field = [&](float SimWeatherCell::*m) {
-            return std::lerp(std::lerp(a->*m, b->*m, tx), std::lerp(c->*m, d->*m, tx), ty);
-        };
 #if defined(__AVX2__) && defined(__FMA__)
         // Eight adjacent quantities within a cell fit one AVX register. Copying
         // their representation avoids treating struct members as a float array.
@@ -2085,71 +2660,116 @@ bool RegionalAtmosphere::WeatherSolver::step(
             std::memcpy(&v, p, sizeof(v));
             return v;
         };
-        auto lerp = [](__m256 lhs, __m256 rhs, __m256 t) {
+        auto lerp_avx = [](__m256 lhs, __m256 rhs, __m256 t) {
             return _mm256_fmadd_ps(_mm256_sub_ps(rhs, lhs), t, lhs);
         };
         const __m256 u = _mm256_set1_ps(tx), v = _mm256_set1_ps(ty);
-        const __m256 values = lerp(lerp(load(a), load(b), u), lerp(load(c), load(d), u), v);
+        const __m256 values = lerp_avx(lerp_avx(load(a), load(b), u), lerp_avx(load(c), load(d), u), v);
         std::memcpy(static_cast<void *>(&out), &values, sizeof(values));
+        const float w00 = (1.0f - tx) * (1.0f - ty), w10 = tx * (1.0f - ty);
+        const float w01 = (1.0f - tx) * ty,          w11 = tx * ty;
 #else
-        out.u = field(&SimWeatherCell::u);
-        out.v = field(&SimWeatherCell::v);
-        out.w = field(&SimWeatherCell::w);
-        out.vapor_gkg = field(&SimWeatherCell::vapor_gkg);
-        out.liquid_gkg = field(&SimWeatherCell::liquid_gkg);
-        out.temp_c = field(&SimWeatherCell::temp_c);
-        out.pressure_hpa = field(&SimWeatherCell::pressure_hpa);
-        out.rain_mm_hr = field(&SimWeatherCell::rain_mm_hr);
+        const float w00 = (1.0f - tx) * (1.0f - ty), w10 = tx * (1.0f - ty);
+        const float w01 = (1.0f - tx) * ty,          w11 = tx * ty;
+        out.u            = a->u * w00            + b->u * w10            + c->u * w01            + d->u * w11;
+        out.v            = a->v * w00            + b->v * w10            + c->v * w01            + d->v * w11;
+        out.w            = a->w * w00            + b->w * w10            + c->w * w01            + d->w * w11;
+        out.vapor_gkg    = a->vapor_gkg * w00    + b->vapor_gkg * w10    + c->vapor_gkg * w01    + d->vapor_gkg * w11;
+        out.liquid_gkg   = a->liquid_gkg * w00   + b->liquid_gkg * w10   + c->liquid_gkg * w01   + d->liquid_gkg * w11;
+        out.temp_c       = a->temp_c * w00       + b->temp_c * w10       + c->temp_c * w01       + d->temp_c * w11;
+        out.pressure_hpa = a->pressure_hpa * w00 + b->pressure_hpa * w10 + c->pressure_hpa * w01 + d->pressure_hpa * w11;
+        out.rain_mm_hr   = a->rain_mm_hr * w00   + b->rain_mm_hr * w10   + c->rain_mm_hr * w01   + d->rain_mm_hr * w11;
 #endif
-        out.cloud_fraction = field(&SimWeatherCell::cloud_fraction);
-        out.tke = field(&SimWeatherCell::tke);
+        out.cloud_fraction = a->cloud_fraction * w00 + b->cloud_fraction * w10 + c->cloud_fraction * w01 + d->cloud_fraction * w11;
+        out.tke            = a->tke * w00            + b->tke * w10            + c->tke * w01            + d->tke * w11;
         return out;
     };
 
-    // Cap pseudo-acoustic wave speed inside the 2D explicit CFL stability bound on both
-    // regional (~400 m) and local (21-42 m) grids; 5-point eddy diffusion damps grid-scale modes.
-    constexpr float kEddyDiff = 0.05f;
+    // Timestep-invariant exponential damping + bounded pseudo-acoustic CFL speed.
+    const float eddy_diff = emergent ? std::min(0.16f, exp_alpha(dt, 420.0f))
+                                     : (dt <= 0.35f ? 0.05f : 1.0f - std::pow(1.0f - 0.05f, dt / 0.25f));
+    const float scalar_diff = emergent ? std::min(0.18f, exp_alpha(dt, 360.0f)) : 0.0f;
+    const float soil_floor_alpha = emergent ? exp_alpha(dt, 14400.0f) : 0.0f;
+    const float pressure_relax = exp_alpha(dt, 900.0f);
+    const float tke_alpha = exp_alpha(dt, 45.0f);
     const float c_max = 0.14f * std::min(dx, dy) / dt;
     const float c_max_sq = c_max * c_max;
 
-    for (int lev = nspain::NSWX_LEVELS - 1; lev >= 0; --lev) {
-        const float agl = nspain::NSWX_LEVEL_AGL_M[lev];
+    const auto solve_layer_rows = [&](int lev, int y_begin, int y_end) {
+        const float agl = kWeatherLevelAglM[lev];
+        const float wind_scale = layer_wind_scale(agl);
+        const float wind_tau = 26.0f + agl * (0.08f + 0.00001254f * agl);
+        const float wind_alpha = exp_alpha(dt, wind_tau);
+        const float w_alpha = exp_alpha(dt, 14.0f + agl * 0.003f);
+        const float rain_depth = layer_depth_m(lev);
+        const float dz_below = lev > 0 ? agl - kWeatherLevelAglM[lev - 1] : rain_depth;
+        const float rain_decay = std::exp(-(kWeatherLevelAglM[std::min(lev + 1, kWeatherLevelCount - 1)] - agl) / 3100.0f);
+        const auto air = background[lev];
+        const auto &syn_table = synoptic_tables[lev];
+        const float thermal_relaxation = emergent ? 10800.0f : 1800.0f;
+        const float temp_alpha = exp_alpha(dt, thermal_relaxation);
         const size_t layer_off = static_cast<size_t>(lev) * cells;
-        const size_t above_off = static_cast<size_t>(std::min(nspain::NSWX_LEVELS - 1, lev + 1)) * cells;
+        const size_t above_off = static_cast<size_t>(std::min(kWeatherLevelCount - 1, lev + 1)) * cells;
         const float pressure_curve = std::exp(-agl / 8500.0f);
         const float density_height = 1.225f * pressure_curve * 288.15f;
-        const float p_target = forcing.qnh_hpa * pressure_curve;
         const float ridge_scale = std::exp(-agl / 760.0f);
         const float orog_h_fac = std::exp(-agl / 1350.0f);
-        const float thermal_scale = 0.18f * solar * std::exp(-agl / 2100.0f);
-        for (int y = 1; y < grid_h_ - 1; ++y) {
+        const float thermal_scale = 0.18f * solar * std::exp(-agl / 2100.0f) * thermal_area;
+        const float veer = (agl - kWeatherLevelAglM.front()) / kWeatherLevelAglM.back() * 0.0195f;
+        for (int y = y_begin; y < y_end; ++y) {
             if ((y & 7) == 0 && stop_requested &&
                 stop_requested->load(std::memory_order_acquire)) return false;
+            int syn_y0 = 0;
+            float syn_ty = 0.0f;
+            if (emergent) syn_table.coord_y(min_n_ + dy * y, syn_y0, syn_ty);
+            const float one_minus_ty = 1.0f - syn_ty;
             for (int x = 1; x < grid_w_ - 1; ++x) {
                 const size_t i = static_cast<size_t>(y) * grid_w_ + x;
                 const size_t k = layer_off + i;
+                IberianSynopticSample syn{};
+                if (emergent) {
+                    const float tx = syn_tx[x];
+                    const float omx = 1.0f - tx;
+                    syn = syn_table.sample_uv(syn_x0[x], syn_y0, omx * one_minus_ty, tx * one_minus_ty,
+                                              omx * syn_ty, tx * syn_ty);
+                }
                 const SimWeatherCell &old_here = old[k];
                 SimWeatherCell c = advect(layer_off, x - old_here.u * back_e, y - old_here.v * back_n);
 
                 const SimWeatherCell &wl = old[layer_off + i - 1], &wr = old[layer_off + i + 1];
                 const SimWeatherCell &ws = old[layer_off + i - grid_w_], &wn = old[layer_off + i + grid_w_];
-                c.u = std::lerp(c.u, 0.25f * (wl.u + wr.u + ws.u + wn.u), kEddyDiff);
-                c.v = std::lerp(c.v, 0.25f * (wl.v + wr.v + ws.v + wn.v), kEddyDiff);
-                c.pressure_hpa = std::lerp(c.pressure_hpa,
-                    0.25f * (wl.pressure_hpa + wr.pressure_hpa + ws.pressure_hpa + wn.pressure_hpa), kEddyDiff);
+                c.u = mixf(c.u, 0.25f * (wl.u + wr.u + ws.u + wn.u), eddy_diff);
+                c.v = mixf(c.v, 0.25f * (wl.v + wr.v + ws.v + wn.v), eddy_diff);
+                c.pressure_hpa = mixf(c.pressure_hpa,
+                    0.25f * (wl.pressure_hpa + wr.pressure_hpa + ws.pressure_hpa + wn.pressure_hpa), eddy_diff);
+                if (emergent) {
+                    c.temp_c = mixf(c.temp_c, 0.25f * (wl.temp_c + wr.temp_c + ws.temp_c + wn.temp_c), scalar_diff);
+                    c.vapor_gkg = mixf(c.vapor_gkg, 0.25f * (wl.vapor_gkg + wr.vapor_gkg + ws.vapor_gkg + wn.vapor_gkg), scalar_diff);
+                    c.liquid_gkg = mixf(c.liquid_gkg, 0.25f * (wl.liquid_gkg + wr.liquid_gkg + ws.liquid_gkg + wn.liquid_gkg), scalar_diff);
+                    c.cloud_fraction = mixf(c.cloud_fraction, 0.25f * (wl.cloud_fraction + wr.cloud_fraction + ws.cloud_fraction + wn.cloud_fraction), scalar_diff);
+                }
                 const float dpdx = (wr.pressure_hpa - wl.pressure_hpa) * inv_2dx;
                 const float dpdy = (wn.pressure_hpa - ws.pressure_hpa) * inv_2dy;
                 const float div = (wr.u - wl.u) * inv_2dx +
                                   (wn.v - ws.v) * inv_2dy;
-                const float rho = std::clamp(density_height /
-                                             std::max(190.0f, c.temp_c + 273.15f), 0.32f, 1.45f);
+                const float terrain_h = terrain_height_[i];
+                const float h_fac_terrain = terrain_pressure_factor_[i];
+                const float rho = emergent
+                    ? std::clamp(100.0f * (c.pressure_hpa * h_fac_terrain) /
+                                 (287.05f * std::max(190.0f, c.temp_c + 273.15f)), 0.32f, 1.45f)
+                    : std::clamp(density_height / std::max(190.0f, c.temp_c + 273.15f), 0.32f, 1.45f);
                 const float pressure_accel = 100.0f / rho;
                 float du = -pressure_accel * dpdx + coriolis * c.v;
                 float dv = -pressure_accel * dpdy - coriolis * c.u;
                 const float gamma_eff = std::min(1.38f, (rho * c_max_sq) / std::max(100.0f, 100.0f * c.pressure_hpa));
-                c.pressure_hpa += (-gamma_eff * c.pressure_hpa * div -
-                                   (c.pressure_hpa - p_target) / 900.0f) * dt;
-                c.pressure_hpa = std::clamp(c.pressure_hpa, p_target - 9.0f, p_target + 9.0f);
+                const float sea_level_temp = emergent ? syn.sea_level_temp_c : forcing.oat_sl_c;
+                const float base_temp = sea_level_temp - (terrain_h + agl) * 0.0065f;
+                const float p_target = (emergent ? syn.msl_pressure_hpa : forcing.qnh_hpa) * pressure_curve;
+                // Approximate the surface pressure adjustment beneath a warm column.
+                const float heat_pressure = emergent ? 0.20f * ridge_scale * (c.temp_c - base_temp) : 0.0f;
+                c.pressure_hpa += (-gamma_eff * c.pressure_hpa * div) * dt;
+                c.pressure_hpa = std::clamp(mixf(c.pressure_hpa, p_target - heat_pressure, pressure_relax),
+                                            p_target - 11.0f, p_target + 11.0f);
 
                 const float slope_e = terrain_slope_e_[i], slope_n = terrain_slope_n_[i];
                 // Dissipative low-level slope blocking builds windward pressure and channels flow along valleys.
@@ -2162,111 +2782,347 @@ bool RegionalAtmosphere::WeatherSolver::step(
 
                 const float ref_u = weather_worker_climate_field_[i * 4 + 0];
                 const float ref_v = weather_worker_climate_field_[i * 4 + 1];
-                const float ref_w = weather_worker_climate_field_[i * 4 + 2];
                 const float ref_cloud = weather_worker_climate_field_[i * 4 + 3];
                 const float ridge_exposure = terrain_ridge_exposure_[i];
                 const float valley_basin = terrain_valley_basin_[i];
-                const float veer = (lev == 0) ? 0.0f : static_cast<float>(lev) * 0.0065f;
-                const float raw_u = (std::lerp(ref_u, global_u, 0.38f) * kWindScale[lev]) - global_v * veer;
-                const float raw_v = (std::lerp(ref_v, global_v, 0.38f) * kWindScale[lev]) + global_u * veer;
+                const float raw_u = emergent ? syn.wind_mps.x : (mixf(ref_u, global_u, 0.38f) * wind_scale - global_v * veer);
+                const float raw_v = emergent ? syn.wind_mps.y : (mixf(ref_v, global_v, 0.38f) * wind_scale + global_u * veer);
                 float target_u = raw_u, target_v = raw_v;
                 const float fge = i < flow_slope_e_.size() ? flow_slope_e_[i] : slope_e;
                 const float fgn = i < flow_slope_n_.size() ? flow_slope_n_[i] : slope_n;
+                const float ref_w = emergent ? std::clamp(raw_u * fge + raw_v * fgn, -4.0f, 4.0f) :
+                    weather_worker_climate_field_[i * 4 + 2];
                 orographic_deflect_wind(raw_u, raw_v, fge, fgn, ridge_exposure, valley_basin,
                                         orog_h_fac, solar, target_u, target_v);
-                c.u = std::clamp(c.u + (du + (target_u - c.u) / kWindTau[lev]) * dt, -62.0f, 62.0f);
-                c.v = std::clamp(c.v + (dv + (target_v - c.v) / kWindTau[lev]) * dt, -62.0f, 62.0f);
+                c.u = std::clamp(mixf(c.u + du * dt, target_u, wind_alpha), -62.0f, 62.0f);
+                c.v = std::clamp(mixf(c.v + dv * dt, target_v, wind_alpha), -62.0f, 62.0f);
 
-                const float terrain_h = terrain_height_[i];
-                const float base_temp = forcing.oat_sl_c - (terrain_h + agl) * 0.0065f;
-                const float sensible_heat = (lev <= 1) ? solar * (lev == 0 ? 0.00038f : 0.00016f) : 0.000025f;
-                const float ridge_lift = (c.u * slope_e + c.v * slope_n) * ridge_scale;
-                const float low_wind = 1.0f - smooth01(2.0f, 10.0f, std::hypot(c.u, c.v));
+                float sensible_heat = lev <= kCloudLowerLevel ?
+                    solar * (lev == 0 ? 0.00038f : 0.00016f) : 0.000025f;
+                if (emergent) sensible_heat = 0.0f;
+                const float lift_e = lev == 0 ? slope_e : fge;
+                const float lift_n = lev == 0 ? slope_n : fgn;
+                const float ridge_lift = std::clamp((c.u * lift_e + c.v * lift_n) * ridge_scale, -1.8f, 1.8f);
+                const float wspd = std::sqrt(c.u * c.u + c.v * c.v);
+                const float low_wind = 1.0f - smooth01(2.0f, 10.0f, wspd);
                 const float valley_stability = valley_basin * (1.0f - solar) * low_wind;
-                const float thermal_lift = std::max(0.0f, c.temp_c - base_temp) * thermal_scale *
+                // Lift a locally heated parcel through the actual temperature profile.
+                const float thermal_excess = emergent
+                    ? thermal_parcel_c[i] - (agl - kWeatherLevelAglM.front()) * 0.0098f - c.temp_c
+                    : c.temp_c - base_temp;
+                const float thermal_lift = std::max(0.0f, thermal_excess) * thermal_scale *
                                            (1.0f - 0.72f * valley_stability);
-                const float target_w = ref_w * 0.48f + ridge_lift * (0.72f + 0.42f * ridge_exposure) + thermal_lift;
+                const float target_w = (emergent ? syn.synoptic_w_mps : 0.0f) +
+                    ref_w * (0.32f * ridge_scale) +
+                    ridge_lift * (0.72f + (lev == 0 ? 0.42f * ridge_exposure : 0.0f)) + thermal_lift;
                 // Brunt-Vaisala static stability restoring force generates genuine standing lee waves
-                // downwind of Pyrenean crests on mid-tropospheric layers (lev 1..2).
+                // downwind of mountain crests in the elevated cloud layers.
                 float bv_restore = 0.0f;
-                if (lev >= 1 && lev <= 2) {
+                if (lev == kCloudLowerLevel || lev == kCloudMidLevel) {
                     const SimWeatherCell &below = old[static_cast<size_t>(lev - 1) * cells + i];
-                    const float dz_l = std::max(200.0f, agl - nspain::NSWX_LEVEL_AGL_M[lev - 1]);
-                    const float dtheta_dz = (c.temp_c - below.temp_c) / dz_l + 0.0098f;
+                    const float dtheta_dz = (c.temp_c - below.temp_c) / dz_below + 0.0098f;
                     const float n2 = std::clamp(9.81f * std::max(0.0f, dtheta_dz) / std::max(220.0f, c.temp_c + 273.15f), 0.0f, 4.0e-4f);
                     bv_restore = -n2 * 140.0f * (c.temp_c - base_temp);
                 }
-                c.w = std::clamp(c.w + ((target_w - c.w) / (8.0f + agl * 0.002f) + bv_restore) * dt, -10.0f, 10.0f);
-                // True Dry Adiabatic Lapse Rate (9.8 C/km) for unsaturated vertical motion; latent heat
-                // below converts saturated ascent to the Moist Adiabatic Lapse Rate (~5.5 C/km -> real Foehn warming!).
-                c.temp_c += ((base_temp - c.temp_c) / 1800.0f + sensible_heat - c.w * 0.0098f) * dt;
+                c.w = std::clamp(mixf(c.w, target_w, w_alpha) + bv_restore * dt, -10.0f, 10.0f);
+                if (emergent && lev == 0) {
+                    auto &surface = surface_[i];
+                    const float direct = solar > 0.0f ? std::clamp(
+                        (solar - slope_e * sun_dir.x + slope_n * sun_dir.z) / std::sqrt(1.0f + slope_sq),
+                        0.0f, 1.0f) : 0.0f;
+                    const float sunlight = mixf(direct, solar, surface.water);
+                    const float p_ambient = c.pressure_hpa * h_fac_terrain;
+                    // Cap evaporation demand so superheated dry land never floods lev 0 beyond saturation.
+                    const float skin_evap_c = std::min(surface.skin_c, c.temp_c + 5.0f);
+                    const float humidity_deficit = std::max(0.0f,
+                        saturation_mixing_ratio_gkg(skin_evap_c, p_ambient) - c.vapor_gkg);
+                    const auto flux = exchange_surface_weather(surface, dt, sunlight,
+                        old[kCloudLowerLevel * cells + i].cloud_fraction,
+                        c.temp_c, humidity_deficit, wspd, 0.0f);
+                    sensible_heat = flux.sensible_w_m2 / (1005.0f * rho * rain_depth);
+                    const float evap_scale = mixf(1.0f, 0.60f, surface.water);
+                    c.vapor_gkg = std::clamp(
+                        c.vapor_gkg + flux.evaporation_mm_s * evap_scale * 1000.0f * dt / (rho * rain_depth),
+                        0.02f, 35.0f);
+                    if (surface.water < 0.5f) {
+                        const float soil_floor = mixf(2.2f, 6.5f, surface.canopy) * season_soil;
+                        if (surface.soil_water_mm < soil_floor)
+                            surface.soil_water_mm = mixf(surface.soil_water_mm, soil_floor, soil_floor_alpha);
+                    }
+                }
+                c.temp_c = mixf(c.temp_c, base_temp, temp_alpha) + sensible_heat * dt;
 
-                const float qsat = saturation_mixing_ratio_gkg(c.temp_c, c.pressure_hpa);
-                const float lower_mix = (lev > 0) ? std::clamp(std::max(0.0f, c.w) * dt /
-                                          std::max(100.0f, kVerticalMix[lev]), 0.0f, 0.08f) : 0.0f;
-                if (lev > 0 && lower_mix > 0.0f) {
-                    const SimWeatherCell &lower = old[static_cast<size_t>(lev - 1) * cells + i];
-                    c.vapor_gkg = std::lerp(c.vapor_gkg, lower.vapor_gkg, lower_mix);
-                }
-                if (lev == 0) c.vapor_gkg += solar * std::max(0.0f, 1.0f - c.vapor_gkg / std::max(0.1f, qsat)) * 0.00022f * dt;
-                float supersat = c.vapor_gkg - qsat;
-                // Latent heat coefficient L_v / c_p ~= 2.49 C per g/kg (dampened for discrete time step stability).
-                constexpr float kLatentCPerGkg = 2.49f;
-                if (supersat > 0.0f) {
-                    float condense = std::min(supersat, supersat * std::clamp(dt / 2.8f, 0.0f, 0.14f));
-                    c.vapor_gkg -= condense;
-                    c.liquid_gkg += condense;
-                    c.temp_c += condense * kLatentCPerGkg * 0.55f;
-                } else if (c.liquid_gkg > 0.0f) {
-                    float evaporate = std::min(c.liquid_gkg, -supersat * std::clamp(dt / 7.0f, 0.0f, 0.06f));
-                    c.liquid_gkg -= evaporate;
-                    c.vapor_gkg += evaporate;
-                    c.temp_c -= evaporate * kLatentCPerGkg * 0.55f;
-                }
-                c.liquid_gkg = std::clamp(c.liquid_gkg, 0.0f, 5.0f);
-                c.vapor_gkg = std::clamp(c.vapor_gkg, 0.02f, 35.0f);
-                const float rh = std::clamp(c.vapor_gkg / std::max(0.1f, qsat) + valley_stability * 0.025f, 0.0f, 1.2f);
-                const float micro_cloud = std::clamp(smooth01(0.10f, 1.10f, c.liquid_gkg) * 0.78f +
-                                                      smooth01(0.84f, 1.0f, rh) * 0.22f, 0.0f, 1.0f);
-                const float base_cloud = std::clamp(ref_cloud, 0.0f, 1.0f);
-                const float orographic_cloud = ridge_exposure * smooth01(0.30f, 1.45f, std::max(0.0f, c.w)) *
-                                               smooth01(0.78f, 0.99f, rh);
-                const float valley_mist = (lev == 0 ? 1.0f : 0.12f) * valley_stability * smooth01(0.94f, 1.08f, rh);
-                const float cloud_target = std::clamp(std::lerp(base_cloud, micro_cloud, 0.57f) +
-                                                       orographic_cloud * 0.30f + valley_mist * 0.24f, 0.0f, 1.0f);
-                c.cloud_fraction = std::lerp(c.cloud_fraction, cloud_target, dt / 8.0f);
+                if (!emergent) {
+                    c.temp_c -= c.w * 0.0098f * dt;
+                    if (lev > 0) {
+                        const float lower_mix = std::clamp(std::max(0.0f, c.w) * dt / dz_below, 0.0f, 0.25f);
+                        c.vapor_gkg = mixf(c.vapor_gkg, old[static_cast<size_t>(lev - 1) * cells + i].vapor_gkg, lower_mix);
+                    }
+                    const float qsat = saturation_mixing_ratio_gkg(c.temp_c, c.pressure_hpa * h_fac_terrain);
+                    if (lev == 0)
+                        c.vapor_gkg += solar * std::max(0.0f, 1.0f - c.vapor_gkg / std::max(0.1f, qsat)) * 0.00022f * dt;
+                    float supersat = c.vapor_gkg - qsat;
+                    constexpr float kLatentCPerGkg = 2.49f;
+                    if (supersat > 0.0f) {
+                        float condense = std::min(supersat, supersat * exp_alpha(dt, 18.0f) * 0.14f / exp_alpha(0.25f, 18.0f));
+                        condense = std::min(supersat, condense);
+                        c.vapor_gkg -= condense;
+                        c.liquid_gkg += condense;
+                        c.temp_c += condense * kLatentCPerGkg * 0.55f;
+                    } else if (c.liquid_gkg > 0.0f) {
+                        float evaporate = std::min(c.liquid_gkg, -supersat * exp_alpha(dt, 45.0f) * 0.06f / exp_alpha(0.25f, 45.0f));
+                        c.liquid_gkg -= evaporate;
+                        c.vapor_gkg += evaporate;
+                        c.temp_c -= evaporate * kLatentCPerGkg * 0.55f;
+                    }
+                    c.liquid_gkg = std::clamp(c.liquid_gkg, 0.0f, 5.0f);
+                    c.vapor_gkg = std::clamp(c.vapor_gkg, 0.02f, 35.0f);
+                    const float rh = std::clamp(c.vapor_gkg / std::max(0.1f, qsat) + valley_stability * 0.025f, 0.0f, 1.2f);
+                    const float micro_cloud = std::clamp(smooth01(0.10f, 1.10f, c.liquid_gkg) * 0.78f +
+                                                          smooth01(0.84f, 1.0f, rh) * 0.22f, 0.0f, 1.0f);
+                    const float base_cloud = std::clamp(ref_cloud, 0.0f, 1.0f);
+                    const float valley_mist = lev == 0 ? valley_stability * smooth01(0.94f, 1.08f, rh) : 0.0f;
+                    const float humid_cover = smooth01(0.56f, 1.0f, rh);
+                    const float deck_cloud = base_cloud * mixf(0.36f, 0.94f, humid_cover);
+                    const float cloud_target = std::clamp(std::max(deck_cloud, micro_cloud) + valley_mist * 0.24f, 0.0f, 1.0f);
+                    c.cloud_fraction = mixf(c.cloud_fraction, cloud_target, std::clamp(dt / 105.0f, 0.0f, 0.12f));
 
-                float incoming_rain = (lev < nspain::NSWX_LEVELS - 1)
-                    ? weather_rain_flux_[above_off + i] * 0.62f : 0.0f;
-                // Sub-cloud virga evaporation cools dry lower air into realistic storm cold pools!
-                if (incoming_rain > 0.2f && rh < 0.85f) {
-                    const float evap_frac = std::clamp((0.85f - rh) * 0.35f, 0.0f, 0.28f);
-                    const float rain_evap = incoming_rain * evap_frac;
-                    incoming_rain -= rain_evap;
-                    c.temp_c -= rain_evap * 0.008f * dt;
-                    c.vapor_gkg = std::clamp(c.vapor_gkg + rain_evap * 0.0025f * dt, 0.02f, 35.0f);
+                    float incoming_rain = lev < kWeatherLevelCount - 1 ? rain_decay * weather_rain_flux_[above_off + i] : 0.0f;
+                    if (incoming_rain > 0.2f && rh < 0.85f) {
+                        const float evaporated = incoming_rain * std::clamp((0.85f - rh) * 0.35f, 0.0f, 0.28f);
+                        incoming_rain -= evaporated;
+                        c.temp_c -= evaporated * 0.008f * dt;
+                        c.vapor_gkg = std::min(35.0f, c.vapor_gkg + evaporated * 0.0025f * dt);
+                    }
+                    const float rain_efficiency = smooth01(0.72f, 1.06f, rh);
+                    const float boundary_rain = forcing.precip_mm_hr * rain_efficiency *
+                        (0.16f + 0.38f * smooth01(0.28f, 0.80f, c.cloud_fraction));
+                    const float generated = (std::max(0.0f, c.liquid_gkg - 0.95f) * 1.65f + boundary_rain) * c.cloud_fraction;
+                    weather_rain_flux_[k] = std::clamp(generated + incoming_rain, 0.0f, 45.0f);
+                    c.rain_mm_hr = std::clamp(mixf(c.rain_mm_hr, generated + incoming_rain,
+                                                   exp_alpha(dt, 1.6f)), 0.0f, 45.0f);
+                } else {
+                    (void)air;
+                    (void)rain_decay;
+                    (void)above_off;
+                    (void)ref_cloud;
                 }
-                c.temp_c = std::clamp(c.temp_c, base_temp - 9.0f, base_temp + 10.0f);
-                const float rain_efficiency = smooth01(0.72f, 1.06f, rh);
-                const float boundary_rain = forcing.precip_mm_hr * rain_efficiency *
-                    (0.08f + 0.18f * std::max(orographic_cloud, smooth01(0.05f, 1.5f, ref_w)));
-                const float precip_gen = (std::max(0.0f, c.liquid_gkg - 0.95f) * 1.65f + boundary_rain) *
-                                         c.cloud_fraction;
-                weather_rain_flux_[k] = std::clamp(precip_gen + incoming_rain, 0.0f, 45.0f);
-                c.rain_mm_hr = std::clamp(std::lerp(c.rain_mm_hr, precip_gen + incoming_rain, std::clamp(dt / 5.0f, 0.0f, 0.08f)), 0.0f, 45.0f);
+                c.temp_c = std::clamp(c.temp_c, base_temp - 11.0f, base_temp + 12.0f);
                 const float shear = std::abs(wr.u - wl.u) / std::max(1.0f, 2.0f * dx) +
                                     std::abs(wn.v - ws.v) / std::max(1.0f, 2.0f * dy);
-                const float tke_target = std::clamp((0.08f + forcing.turb_scale * 0.30f + shear * 110.0f +
+                const float turb_base = emergent ? 0.18f : forcing.turb_scale;
+                const float tke_target = std::clamp((0.08f + turb_base * 0.30f + shear * 110.0f +
                                                      std::abs(c.w) * 0.018f) * (1.0f - 0.62f * valley_stability), 0.03f, 1.2f);
-                c.tke = std::lerp(c.tke, tke_target, std::clamp(dt / 18.0f, 0.0f, 0.04f));
+                c.tke = mixf(c.tke, tke_target, tke_alpha);
                 next[k] = c;
             }
         }
+        return true;
+    };
+    if (emergent && (step_limit > 0.35f || cells >= 16384)) {
+        // Horizontal layers write disjoint slices of weather_next_; split each level across
+        // 4 row bands so layer 0 (surface physics) runs in parallel with the other layers.
+        constexpr int kLayerBands = 4;
+        std::atomic<bool> ok{true};
+        SolverThreadPool::instance().parallel_range(0, kWeatherLevelCount * kLayerBands, cells, [&](int t0, int t1) {
+            const int interior_h = std::max(0, grid_h_ - 2);
+            for (int t = t0; t < t1; ++t) {
+                const int lev = t / kLayerBands;
+                const int band = t % kLayerBands;
+                const int y0 = 1 + (band * interior_h) / kLayerBands;
+                const int y1 = 1 + ((band + 1) * interior_h) / kLayerBands;
+                if (y1 > y0 && !solve_layer_rows(lev, y0, y1)) ok.store(false, std::memory_order_release);
+            }
+        });
+        if (!ok.load(std::memory_order_acquire)) return false;
+    } else {
+        for (int lev = kWeatherLevelCount - 1; lev >= 0; --lev)
+            if (!solve_layer_rows(lev, 1, grid_h_ - 1)) return false;
     }
     weather_grid_.swap(weather_next_);
 
+    if (emergent) {
+        // Vertical column physics pass (timestep-invariant across dt = 0.25 s and dt = 15 s):
+        // 1. Implicit backward-Euler tridiagonal K_z ABL mixing (vents moisture out of lev 0)
+        // 2. Unconditionally stable implicit upwind vertical advection by w
+        // 3. Clausius-Clapeyron damped condensation / evaporation + microphysics cloud_fraction
+        // 4. Fused top-down settle_warm_rain column precipitation + sub-cloud evaporation
+        std::array<float, kWeatherLevelCount> dz_mid{};
+        std::array<RainFallStep, kWeatherLevelCount> fallout{};
+        for (int l = 0; l < kWeatherLevelCount; ++l) {
+            dz_mid[l] = layer_depth_m(l);
+            fallout[l] = rain_fall_step(dt, dz_mid[l]);
+        }
+        std::array<float, kWeatherLevelCount - 1> dz_ifc{}, agl_ifc{}, abl_prof_lut{};
+        for (int l = 0; l < kWeatherLevelCount - 1; ++l) {
+            dz_ifc[l] = kWeatherLevelAglM[l + 1] - kWeatherLevelAglM[l];
+            agl_ifc[l] = 0.5f * (kWeatherLevelAglM[l] + kWeatherLevelAglM[l + 1]);
+            abl_prof_lut[l] = std::exp(-agl_ifc[l] / 700.0f);
+        }
+        const float cond_alpha = exp_alpha(dt, 90.0f);
+        const float evap_alpha = exp_alpha(dt, 140.0f);
+        const float cf_alpha = exp_alpha(dt, 160.0f);
+        constexpr float kLatentCPerGkg = 2.49f;
+
+        run_parallel_rows(1, grid_h_ - 1, cells, [&](int y0, int y1) {
+            std::array<float, kWeatherLevelCount> t_anom{}, theta{}, q{}, ql{}, a_tri{}, b_tri{}, c_tri{};
+            std::array<float, kWeatherLevelCount - 1> c_up{}, c_dn{};
+            for (int y = y0; y < y1; ++y) {
+                int syn_y0 = 0;
+                float syn_ty = 0.0f;
+                synoptic_tables[0].coord_y(min_n_ + dy * y, syn_y0, syn_ty);
+                const float one_minus_ty = 1.0f - syn_ty;
+                for (int x = 1; x < grid_w_ - 1; ++x) {
+                    const size_t i = static_cast<size_t>(y) * grid_w_ + x;
+                    const float terrain_h = terrain_height_[i];
+                    const float h_fac_terrain = terrain_pressure_factor_[i];
+                    const auto &l0 = weather_grid_[i];
+                    const float skin_heat = std::max(0.0f, surface_[i].skin_c - l0.temp_c);
+                    const float low_wind = 1.0f - smooth01(2.0f, 10.0f, std::sqrt(l0.u * l0.u + l0.v * l0.v));
+                    const float valley_stability = terrain_valley_basin_[i] * (1.0f - solar) * low_wind;
+                    const float buoy_strength = smooth01(0.0f, 8.0f, skin_heat) * (0.25f + 0.75f * solar);
+
+                    const float tx = syn_tx[x];
+                    const float omx = 1.0f - tx;
+                    const float syn_sl_temp = synoptic_tables[0].sample_temp_uv(
+                        syn_x0[x], syn_y0, omx * one_minus_ty, tx * one_minus_ty,
+                        omx * syn_ty, tx * syn_ty);
+
+                    for (int l = 0; l < kWeatherLevelCount; ++l) {
+                        const auto &cell = weather_grid_[static_cast<size_t>(l) * cells + i];
+                        const float base_t = syn_sl_temp - (terrain_h + kWeatherLevelAglM[l]) * 0.0065f;
+                        t_anom[l] = cell.temp_c - base_t;
+                        q[l] = cell.vapor_gkg;
+                        ql[l] = cell.liquid_gkg;
+                    }
+                    for (int l = 0; l < kWeatherLevelCount - 1; ++l) {
+                        const float tke_mid = 0.5f * (weather_grid_[static_cast<size_t>(l) * cells + i].tke +
+                                                      weather_grid_[static_cast<size_t>(l + 1) * cells + i].tke);
+                        const float abl = abl_prof_lut[l];
+                        const float kz = 0.15f + (1.2f + std::clamp(tke_mid, 0.05f, 1.2f) * 4.5f +
+                                                  36.0f * buoy_strength) * abl;
+                        c_up[l] = (dt * kz) / (dz_mid[l] * dz_ifc[l]);
+                        c_dn[l] = (dt * kz) / (dz_mid[l + 1] * dz_ifc[l]);
+                    }
+                    for (int l = 0; l < kWeatherLevelCount; ++l) {
+                        const float sub = (l > 0) ? c_dn[l - 1] : 0.0f;
+                        const float sup = (l < kWeatherLevelCount - 1) ? c_up[l] : 0.0f;
+                        a_tri[l] = -sub;
+                        b_tri[l] = 1.0f + sub + sup;
+                        c_tri[l] = -sup;
+                    }
+                    // Solve backward-Euler tridiagonal system via Thomas algorithm for temperature anomaly, q, ql.
+                    for (int l = 1; l < kWeatherLevelCount; ++l) {
+                        const float w_f = a_tri[l] / b_tri[l - 1];
+                        b_tri[l] -= w_f * c_tri[l - 1];
+                        t_anom[l] -= w_f * t_anom[l - 1];
+                        q[l]      -= w_f * q[l - 1];
+                        ql[l]     -= w_f * ql[l - 1];
+                    }
+                    t_anom[kWeatherLevelCount - 1] /= b_tri[kWeatherLevelCount - 1];
+                    q[kWeatherLevelCount - 1]      /= b_tri[kWeatherLevelCount - 1];
+                    ql[kWeatherLevelCount - 1]     /= b_tri[kWeatherLevelCount - 1];
+                    for (int l = kWeatherLevelCount - 2; l >= 0; --l) {
+                        const float inv_b = 1.0f / b_tri[l];
+                        t_anom[l] = (t_anom[l] - c_tri[l] * t_anom[l + 1]) * inv_b;
+                        q[l]      = (q[l]      - c_tri[l] * q[l + 1])      * inv_b;
+                        ql[l]     = (ql[l]     - c_tri[l] * ql[l + 1])     * inv_b;
+                    }
+                    for (int l = 0; l < kWeatherLevelCount; ++l) {
+                        const float base_t = syn_sl_temp - (terrain_h + kWeatherLevelAglM[l]) * 0.0065f;
+                        theta[l] = (base_t + t_anom[l]) + 0.0098f * kWeatherLevelAglM[l];
+                    }
+
+                    // Implicit upwind vertical advection by w (upward then downward pass).
+                    for (int l = 1; l < kWeatherLevelCount; ++l) {
+                        const float w = weather_grid_[static_cast<size_t>(l) * cells + i].w;
+                        if (w > 0.005f) {
+                            const float cour = w * dt / dz_ifc[l - 1];
+                            const float a = cour / (1.0f + cour);
+                            theta[l] = mixf(theta[l], theta[l - 1], a);
+                            q[l]     = mixf(q[l],     q[l - 1],     a);
+                            ql[l]    = mixf(ql[l],    ql[l - 1],    a);
+                        }
+                    }
+                    for (int l = kWeatherLevelCount - 2; l >= 0; --l) {
+                        const float w = weather_grid_[static_cast<size_t>(l) * cells + i].w;
+                        if (w < -0.005f) {
+                            const float cour = (-w) * dt / dz_ifc[l];
+                            const float a = cour / (1.0f + cour);
+                            theta[l] = mixf(theta[l], theta[l + 1], a);
+                            q[l]     = mixf(q[l],     q[l + 1],     a);
+                            ql[l]    = mixf(ql[l],    ql[l + 1],    a);
+                        }
+                    }
+
+                    float incoming_rain = 0.0f;
+                    for (int l = kWeatherLevelCount - 1; l >= 0; --l) {
+                        auto &cell = weather_grid_[static_cast<size_t>(l) * cells + i];
+                        const float agl = kWeatherLevelAglM[l];
+                        const float base_temp = syn_sl_temp - (terrain_h + agl) * 0.0065f;
+                        cell.temp_c = std::clamp(theta[l] - 0.0098f * agl, base_temp - 11.0f, base_temp + 12.0f);
+                        cell.vapor_gkg = std::clamp(q[l], 0.02f, 35.0f);
+                        cell.liquid_gkg = std::clamp(ql[l], 0.0f, 5.0f);
+
+                        const float p_ambient = cell.pressure_hpa * h_fac_terrain;
+                        const float qsat = saturation_mixing_ratio_gkg(cell.temp_c, p_ambient);
+                        const float T_k = std::max(190.0f, cell.temp_c + 273.15f);
+                        const float dqsat_dT = qsat * 4280.0f / (T_k * T_k);
+                        const float cc_damp = 1.0f / (1.0f + kLatentCPerGkg * dqsat_dT);
+                        const float supersat = cell.vapor_gkg - qsat;
+                        bool temp_changed = false;
+                        if (supersat > 0.0f) {
+                            const float condense = std::min(supersat, supersat * cc_damp * cond_alpha);
+                            cell.vapor_gkg -= condense;
+                            cell.liquid_gkg += condense;
+                            cell.temp_c += condense * kLatentCPerGkg;
+                            temp_changed = condense > 0.0f;
+                        } else if (cell.liquid_gkg > 0.0f) {
+                            const float evaporate = std::min(cell.liquid_gkg, (-supersat) * cc_damp * evap_alpha);
+                            cell.liquid_gkg -= evaporate;
+                            cell.vapor_gkg += evaporate;
+                            cell.temp_c -= evaporate * kLatentCPerGkg;
+                            temp_changed = evaporate > 0.0f;
+                        }
+                        cell.liquid_gkg = std::clamp(cell.liquid_gkg, 0.0f, 5.0f);
+                        if (cell.liquid_gkg < 1e-6f) cell.liquid_gkg = 0.0f;
+                        cell.vapor_gkg = std::clamp(cell.vapor_gkg, 0.02f, 35.0f);
+                        cell.temp_c = std::clamp(cell.temp_c, base_temp - 11.0f, base_temp + 12.0f);
+
+                        const bool allow_auto = l >= 3;
+                        const float liq_eff = allow_auto ? cell.liquid_gkg : std::min(cell.liquid_gkg, kWarmRainCloudThreshold);
+                        float qsat_post = temp_changed ? saturation_mixing_ratio_gkg(cell.temp_c, p_ambient) : qsat;
+                        if (incoming_rain > 0.0f || cell.rain_mm_hr > 0.0f || liq_eff > kWarmRainCloudThreshold) {
+                            const float rho_l = std::clamp(100.0f * p_ambient /
+                                (287.05f * std::max(190.0f, cell.temp_c + 273.15f)), 0.32f, 1.45f);
+                            WarmRainLayer water{liq_eff, cell.vapor_gkg, cell.temp_c, cell.rain_mm_hr};
+                            incoming_rain = settle_warm_rain(water, fallout[l], rho_l * dz_mid[l], qsat_post, incoming_rain);
+                            if (allow_auto) cell.liquid_gkg = water.liquid_gkg < 1e-6f ? 0.0f : water.liquid_gkg;
+                            cell.vapor_gkg = water.vapor_gkg;
+                            cell.temp_c = water.temperature_c;
+                            cell.rain_mm_hr = water.rain_mm_hr < 1e-6f ? 0.0f : water.rain_mm_hr;
+                            qsat_post = saturation_mixing_ratio_gkg(cell.temp_c, p_ambient);
+                        }
+
+                        const float rh = std::clamp(cell.vapor_gkg / std::max(0.1f, qsat_post) +
+                                                    valley_stability * 0.025f, 0.0f, 1.2f);
+                        const float micro_cloud = (l >= 2)
+                            ? std::clamp(smooth01(0.02f, 1.10f, cell.liquid_gkg) * 0.68f +
+                                         smooth01(0.70f, 0.98f, rh) * 0.32f, 0.0f, 0.94f)
+                            : std::clamp(smooth01(0.05f, 1.10f, cell.liquid_gkg) * 0.55f +
+                                         valley_stability * smooth01(0.92f, 1.04f, rh) * 0.28f, 0.0f, 0.80f);
+                        cell.cloud_fraction = std::clamp(mixf(cell.cloud_fraction, micro_cloud, cf_alpha),
+                                                         0.0f, 1.0f);
+                        if (cell.cloud_fraction < 1e-6f) cell.cloud_fraction = 0.0f;
+                    }
+                    if (incoming_rain > 0.0f) recharge_weather_surface(surface_[i], incoming_rain);
+                }
+            }
+        });
+    }
+
     // Inject lightweight non-deterministic sub-grid eddy forcing into sparse randomized cells
-    // so thermal plumes & wind fluctuations nucleate organically across the 384x288x4 domain.
+    // so thermal plumes & wind fluctuations nucleate organically across the domain.
     std::uniform_real_distribution<float> u11(-1.0f, 1.0f);
     std::uniform_int_distribution<int> rx_d(2, grid_w_ - 3);
     std::uniform_int_distribution<int> ry_d(2, grid_h_ - 3);
@@ -2274,7 +3130,7 @@ bool RegionalAtmosphere::WeatherSolver::step(
     for (int p = 0; p < 48; ++p) {
         const size_t idx = static_cast<size_t>(ry_d(solver_rng_)) * grid_w_ + rx_d(solver_rng_);
         const float amp = (0.35f + solar * 0.65f) * std::sqrt(dt) * eddy_scale;
-        for (int lev = 0; lev < 3; ++lev) {
+        for (int lev = 0; lev <= kCloudMidLevel; ++lev) {
             auto &cell = weather_grid_[static_cast<size_t>(lev) * cells + idx];
             const float s = std::clamp(cell.tke, 0.05f, 1.2f) * amp;
             cell.u = std::clamp(cell.u + u11(solver_rng_) * s * 1.4f, -62.0f, 62.0f);
@@ -2285,76 +3141,117 @@ bool RegionalAtmosphere::WeatherSolver::step(
     if (!suppress_dynamic_advance_) advance_dynamic_cells(dt, solar);
     step_cloud_sim(dt, solar, dx, dy);
 
-    double mean_oat = 0.0, mean_cloud = 0.0, mean_rain = 0.0, mean_u = 0.0, mean_v = 0.0, mean_tke = 0.0;
-    double cover_low = 0.0, cover_mid = 0.0, cover_high = 0.0;
-    size_t n = 0;
-    double mean_ground = 0.0;
-    for (int y = 1; y < grid_h_ - 1; ++y) {
-        if ((y & 15) == 0 && stop_requested &&
-            stop_requested->load(std::memory_order_acquire)) return false;
-        for (int x = 1; x < grid_w_ - 1; ++x) {
-            size_t i = static_cast<size_t>(y) * grid_w_ + x;
-            const SimWeatherCell &l0 = weather_grid_[i];
-            const SimWeatherCell &l1 = weather_grid_[cells + i];
-            const SimWeatherCell &l2 = weather_grid_[2 * cells + i];
-            const SimWeatherCell &l3 = weather_grid_[3 * cells + i];
-            mean_cloud += 0.16 * l0.cloud_fraction + 0.39 * l1.cloud_fraction + 0.34 * l2.cloud_fraction + 0.11 * l3.cloud_fraction;
-            mean_rain += l0.rain_mm_hr;
-            mean_ground += terrain_height_[i];
-            mean_oat += l0.temp_c + (terrain_height_[i] + nspain::NSWX_LEVEL_AGL_M[0]) * 0.0065f;
-            mean_u += l0.u; mean_v += l0.v;
-            mean_tke += 0.45 * l1.tke + 0.40 * l2.tke + 0.15 * l3.tke;
-            cover_low += l0.cloud_fraction;
-            cover_mid += l1.cloud_fraction;
-            cover_high += 0.60 * l2.cloud_fraction + 0.40 * l3.cloud_fraction;
-            ++n;
+    constexpr int kRedBands = 16;
+    struct SummaryAccum {
+        double oat = 0.0, cloud = 0.0, rain = 0.0, u = 0.0, v = 0.0, tke = 0.0;
+        double cl = 0.0, cm = 0.0, ch = 0.0, ground = 0.0;
+        size_t n = 0;
+    };
+    std::array<SummaryAccum, kRedBands> accs{};
+    std::atomic<bool> red_ok{true};
+    const int interior_h = std::max(0, grid_h_ - 2);
+    SolverThreadPool::instance().parallel_range(0, kRedBands, cells, [&](int b0, int b1) {
+        for (int b = b0; b < b1; ++b) {
+            const int y0 = 1 + (b * interior_h) / kRedBands;
+            const int y1 = 1 + ((b + 1) * interior_h) / kRedBands;
+            auto &acc = accs[b];
+            for (int y = y0; y < y1; ++y) {
+                if ((y & 15) == 0 && stop_requested &&
+                    stop_requested->load(std::memory_order_acquire)) {
+                    red_ok.store(false, std::memory_order_release);
+                    return;
+                }
+                for (int x = 1; x < grid_w_ - 1; ++x) {
+                    size_t i = static_cast<size_t>(y) * grid_w_ + x;
+                    const SimWeatherCell &l0 = weather_grid_[i];
+                    const SimWeatherCell &l1 = weather_grid_[kCloudLowerLevel * cells + i];
+                    const SimWeatherCell &l2 = weather_grid_[kCloudMidLevel * cells + i];
+                    const SimWeatherCell &l3 = weather_grid_[kCloudUpperLevel * cells + i];
+                    if (emergent) {
+                        float trans = 1.0f;
+                        for (int lev = 2; lev < kWeatherLevelCount; ++lev)
+                            trans *= (1.0f - std::clamp(weather_grid_[static_cast<size_t>(lev) * cells + i].cloud_fraction, 0.0f, 1.0f));
+                        acc.cloud += 1.0f - trans;
+                    } else {
+                        acc.cloud += 0.16 * l0.cloud_fraction + 0.39 * l1.cloud_fraction + 0.34 * l2.cloud_fraction + 0.11 * l3.cloud_fraction;
+                    }
+                    acc.rain += l0.rain_mm_hr;
+                    acc.ground += terrain_height_[i];
+                    acc.oat += l0.temp_c + (terrain_height_[i] + kWeatherLevelAglM[0]) * 0.0065f;
+                    acc.u += l0.u; acc.v += l0.v;
+                    acc.tke += 0.45 * l1.tke + 0.40 * l2.tke + 0.15 * l3.tke;
+                    acc.cl += l0.cloud_fraction;
+                    acc.cm += l1.cloud_fraction;
+                    acc.ch += 0.60 * l2.cloud_fraction + 0.40 * l3.cloud_fraction;
+                    ++acc.n;
+                }
+            }
         }
+    });
+    if (!red_ok.load(std::memory_order_acquire)) return false;
+
+    double mean_oat = 0.0, mean_cloud = 0.0, mean_rain = 0.0, mean_u = 0.0, mean_v = 0.0, mean_tke = 0.0;
+    double cover_low = 0.0, cover_mid = 0.0, cover_high = 0.0, mean_ground = 0.0;
+    size_t n = 0;
+    for (const auto &acc : accs) {
+        mean_oat += acc.oat; mean_cloud += acc.cloud; mean_rain += acc.rain;
+        mean_u += acc.u; mean_v += acc.v; mean_tke += acc.tke;
+        cover_low += acc.cl; cover_mid += acc.cm; cover_high += acc.ch;
+        mean_ground += acc.ground; n += acc.n;
     }
     if (n > 0) {
-        const float cloud_target = std::clamp(0.66f * forcing.cloud_cov + 0.34f * static_cast<float>(mean_cloud / n), 0.02f, 0.99f);
-        const float rain_target = std::clamp(std::max(forcing.precip * 0.58f, static_cast<float>(mean_rain / n) / 5.0f), 0.0f, 1.0f);
+        const float solved_cloud = static_cast<float>(mean_cloud / n);
+        const float cloud_target = emergent
+            ? std::clamp(solved_cloud, 0.01f, 0.99f)
+            : std::clamp(0.66f * forcing.cloud_cov + 0.34f * solved_cloud, 0.02f, 0.99f);
+        const float solved_rain = static_cast<float>(mean_rain / n);
+        const float rain_target = emergent
+            ? std::clamp(solved_rain / 5.0f, 0.0f, 1.0f)
+            : std::clamp(std::max(forcing.precip * 0.58f, solved_rain / 5.0f), 0.0f, 1.0f);
         weather_worker_active_.oat_sl_c = static_cast<float>(mean_oat / n);
-        const float summary_alpha = std::clamp(dt / 42.0f, 0.0f, 0.015f);
-        weather_worker_active_.cloud_cov = std::lerp(weather_worker_active_.cloud_cov, cloud_target, summary_alpha);
-        weather_worker_active_.precip = std::lerp(weather_worker_active_.precip, rain_target, std::clamp(dt / 18.0f, 0.0f, 0.04f));
-        weather_worker_active_.precip_mm_hr = std::lerp(weather_worker_active_.precip_mm_hr,
-            static_cast<float>(mean_rain / n), std::clamp(dt / 18.0f, 0.0f, 0.04f));
-        weather_worker_active_.storm_int = std::clamp(std::max(forcing.storm_int * 0.70f, weather_worker_active_.precip), 0.0f, 1.0f);
+        const float summary_alpha = emergent ? exp_alpha(dt, 45.0f) : std::clamp(dt / 42.0f, 0.0f, 0.015f);
+        const float precip_alpha  = emergent ? exp_alpha(dt, 30.0f) : std::clamp(dt / 18.0f, 0.0f, 0.04f);
+        const float base_alpha    = emergent ? exp_alpha(dt, 90.0f) : std::clamp(dt / 65.0f, 0.0f, 0.01f);
+        const float wind_s_alpha  = emergent ? exp_alpha(dt, 30.0f) : std::clamp(dt / 30.0f, 0.0f, 0.02f);
+        weather_worker_active_.cloud_cov = mixf(weather_worker_active_.cloud_cov, cloud_target, summary_alpha);
+        weather_worker_active_.precip = mixf(weather_worker_active_.precip, rain_target, precip_alpha);
+        weather_worker_active_.precip_mm_hr = mixf(weather_worker_active_.precip_mm_hr, solved_rain, precip_alpha);
+        weather_worker_active_.storm_int = std::clamp(
+            std::max(emergent ? 0.0f : forcing.storm_int * 0.70f, weather_worker_active_.precip), 0.0f, 1.0f);
         // Espy's Lifting Condensation Level (LCL ~= 125 * (T - Td) m AGL) coupled with solver liquid deck
         const float dew_spread = std::max(0.5f, forcing.oat_sl_c - forcing.dewpoint_sl_c);
         const float lcl_agl = std::clamp(125.0f * dew_spread, 180.0f, 2600.0f);
         const float low_cloud = static_cast<float>(cover_low / n), mid_cloud = static_cast<float>(cover_mid / n);
         const float terrain_msl = static_cast<float>(mean_ground / n);
-        float base_target = std::lerp(forcing.cloud_base_m, terrain_msl + lcl_agl, 0.42f);
+        float base_target = emergent ? (terrain_msl + lcl_agl) : mixf(forcing.cloud_base_m, terrain_msl + lcl_agl, 0.42f);
         if (low_cloud > 0.55f) base_target = std::min(base_target, terrain_msl + 320.0f);
         else if (mid_cloud > 0.60f) base_target = std::min(base_target, terrain_msl + 850.0f);
-        weather_worker_active_.cloud_base_m = std::lerp(weather_worker_active_.cloud_base_m, base_target, std::clamp(dt / 65.0f, 0.0f, 0.01f));
+        weather_worker_active_.cloud_base_m = mixf(weather_worker_active_.cloud_base_m, base_target, base_alpha);
         const float vertical_depth = 800.0f + static_cast<float>(cover_high / n) * 2300.0f + weather_worker_active_.precip * 600.0f;
-        weather_worker_active_.cloud_thick_m = std::lerp(weather_worker_active_.cloud_thick_m,
-                                                   std::clamp(std::max(forcing.cloud_thick_m, vertical_depth), 700.0f, 4200.0f),
-                                                   std::clamp(dt / 50.0f, 0.0f, 0.012f));
+        weather_worker_active_.cloud_thick_m = mixf(weather_worker_active_.cloud_thick_m,
+                                                   std::clamp(emergent ? vertical_depth : std::max(forcing.cloud_thick_m, vertical_depth),
+                                                              700.0f, 4200.0f),
+                                                   base_alpha);
         mean_u /= n; mean_v /= n;
-        weather_worker_active_.wind_speed_10m_mps = std::lerp(weather_worker_active_.wind_speed_10m_mps,
-                                                        static_cast<float>(std::hypot(mean_u, mean_v)),
-                                                        std::clamp(dt / 30.0f, 0.0f, 0.02f));
+        weather_worker_active_.wind_speed_10m_mps = mixf(weather_worker_active_.wind_speed_10m_mps,
+                                                        static_cast<float>(std::hypot(mean_u, mean_v)), wind_s_alpha);
         if (weather_worker_active_.wind_speed_10m_mps > 0.05f)
             weather_worker_active_.wind_dir_from_deg = static_cast<float>(std::fmod(std::atan2(-mean_u, -mean_v) * RAD2DEG_D + 360.0, 360.0));
-        weather_worker_active_.turb_scale = std::lerp(weather_worker_active_.turb_scale,
-                                                std::clamp(static_cast<float>(mean_tke / n), 0.12f, 1.0f),
-                                                std::clamp(dt / 25.0f, 0.0f, 0.02f));
+        weather_worker_active_.turb_scale = mixf(weather_worker_active_.turb_scale,
+                                                std::clamp(static_cast<float>(mean_tke / n), 0.12f, 1.0f), wind_s_alpha);
         weather_worker_active_.haze_mult = std::clamp(1.0f + weather_worker_active_.cloud_cov * 0.30f + weather_worker_active_.precip * 0.55f, 0.8f, 2.0f);
         weather_worker_active_.visibility_m = std::clamp(forcing.visibility_m - weather_worker_active_.precip * 27000.0f, 900.0f, 40000.0f);
         weather_worker_active_.season = forcing.season;
         weather_worker_active_.slot = forcing.slot;
-        weather_worker_active_.label = forcing.label + " | CPU 4L MESOSCALE";
+        weather_worker_active_.label = forcing.label + " | CPU 8L MESOSCALE";
         weather_worker_active_.summary = forcing.summary;
     }
     return true;
 }
 
-void RegionalAtmosphere::update_field(const Vec3 &sun_dir, double sim_time_sec, bool force, float wx_advance01) {
-    if (pack_ && pack_->world_frame() != weather_world_frame_)
-        sync_region(live_lat_, live_lon_);
+void RegionalAtmosphere::update_field(const Vec3 &observer_sun, double sim_time_sec, bool force,
+                                      float wx_advance01, bool paused, bool publish) {
+    (void)paused; // Weather is self-contained; the World menu no longer injects external input.
     if (!poll_weather_model_initialization()) return;
     if (weather_model_ready_) latch_weather();
     if (handoff_start_time_ >= 0.0 && sim_time_sec >= handoff_start_time_ + 2.0) {
@@ -2376,48 +3273,94 @@ void RegionalAtmosphere::update_field(const Vec3 &sun_dir, double sim_time_sec, 
     const bool was_dirty = dirty_;
     dirty_ = false;
 
-    int season = season_override_;
-    if (season < 0) {
-        std::time_t now = std::time(nullptr);
-        std::tm utc{};
-#ifdef _WIN32
-        gmtime_s(&utc, &now);
-#else
-        gmtime_r(&now, &utc);
-#endif
-        season = WeatherLibrary::season_from_month(utc.tm_mon + 1);
-    }
+    const auto &domain = *weather_world_frame_;
+    const auto sim_dt = simulation_date_time(sim_time_sec, season_override_);
+    const double year_frac = simulation_year_fraction(sim_dt);
+    const Vec3 sun_dir = manual_weather_override_ ? observer_sun :
+        simulation_sun(sim_dt, domain.anchor_lat, domain.anchor_lon,
+                       slot_override_ >= 0.0f ? static_cast<int>(slot_override_) : -1).direction;
+    const int season = season_override_ >= 0 ? season_override_
+        : weather_season_from_month(unsigned(sim_dt.date.month()));
+    solver_.season_override_ = season_override_;
+    local_solver_.season_override_ = season_override_;
     float slot = slot_override_;
     if (slot < 0.0f) {
         slot = (sun_dir.y > 0.015f) ? std::clamp(sun_dir_to_phase10(sun_dir), 0.0f, 9.0f)
-                                    : static_cast<float>(nspain::NSWX_NIGHT_SLOT);
+                                    : static_cast<float>(kWeatherNightSlot);
     }
-    float severity = std::clamp(wx_advance01, 0.0f, 1.0f);
+    const bool manual = manual_weather_override_;
+    const uint32_t seed = solver_seed_.value_or(0x1725u);
+    const float air_mass = moisture_noise(-7.0 * sim_time_sec, -2.0 * sim_time_sec, 76000.0, seed ^ 0x8cf19bu);
+    constexpr double kTwoPi = 6.2831853071795864769;
+    const double hours = std::max(0.0, sim_time_sec) / 3600.0;
+    const double seed_phase = kTwoPi * static_cast<double>(seed & 0xFFFFu) / 65535.0 +
+                              (weather_world_frame_ ? weather_world_frame_->anchor_lon * 0.014 : 0.0);
+    // Slowly evolving, seeded synoptic boundary conditions keep the self-contained
+    // air mass from settling into a fixed map while remaining reproducible offline.
+    const float wind_wave = static_cast<float>(
+        0.68 * std::sin(kTwoPi * hours / 7.5 + seed_phase) +
+        0.32 * std::sin(kTwoPi * hours / 12.5 - seed_phase * 0.43));
+    const float moisture_wave = static_cast<float>(
+        0.70 * std::sin(kTwoPi * hours / 5.5 + seed_phase + 1.1) +
+        0.30 * std::sin(kTwoPi * hours / 10.5 - seed_phase * 0.57));
+    const float pressure_wave = static_cast<float>(
+        0.72 * std::sin(kTwoPi * hours / 8.0 + seed_phase * 0.71) +
+        0.28 * std::sin(kTwoPi * hours / 13.0 + seed_phase + 0.8));
+    const float severity = manual ? std::clamp(wx_advance01, 0.0f, 1.0f)
+                                  : std::clamp(0.44f + 0.25f * air_mass + 0.10f * moisture_wave,
+                                               0.08f, 0.92f);
+    const bool dynamic_forcing_due = !manual &&
+        (last_dynamic_forcing_t_ < 0.0 || sim_time_sec - last_dynamic_forcing_t_ >= 300.0);
     bool selected_field = false;
-    const bool need_new_state = force || was_dirty || season != last_season_ ||
+    const bool need_new_state = force || was_dirty || dynamic_forcing_due || season != last_season_ ||
                                 std::abs(slot - last_slot_) > 0.02f ||
                                 std::abs(severity - last_severity_) > 0.02f;
-    const bool live_fresh = live_enabled_ && live_weather_available() && !manual_weather_override_;
-    if (need_new_state && !(live_fresh && live_overlay_applied_ && !force && !was_dirty && season == last_season_)) {
+    if (need_new_state) {
         const int regime_id = std::min(static_cast<int>(regime_), static_cast<int>(WindRegime::COUNT) - 1);
         const double anchor_lat = weather_world_frame_ ? weather_world_frame_->anchor_lat : 42.5;
         synoptic_weather_ = make_dynamic_synoptic(season, slot, regime_id, severity, anchor_lat, 1000.0);
+        if (!manual) {
+            // Evolving, internally generated synoptic wind / pressure / moisture
+            // forces drive the same regional solve used by the World map and flight.
+            // Precipitation remains emergent from transported vapor and condensation.
+            apply_iberian_forcing(synoptic_weather_, hours, seed_phase, year_frac);
+            synoptic_weather_.qnh_hpa = std::clamp(synoptic_weather_.qnh_hpa + 3.2f * pressure_wave,
+                                                    970.0f, 1035.0f);
+            synoptic_weather_.cloud_cov = std::clamp(synoptic_weather_.cloud_cov + 0.10f * moisture_wave,
+                                                      0.04f, 0.99f);
+            synoptic_weather_.turb_scale = std::clamp(synoptic_weather_.turb_scale +
+                                                       0.10f * std::abs(wind_wave), 0.05f, 1.0f);
+            synoptic_weather_.precip = synoptic_weather_.precip_mm_hr = synoptic_weather_.storm_int = 0.0f;
+            synoptic_weather_.label = "DYNAMIC " + std::string(weather_season_name(season));
+            synoptic_weather_.summary = "Atlantic, North African and Mediterranean inflow drives the Iberian solver.";
+            last_dynamic_forcing_t_ = sim_time_sec;
+        }
         last_season_ = season;
         last_slot_ = slot;
         last_severity_ = severity;
         // Shape distinct VFR synoptic regimes so every regime creates genuine pilot decision-making
-        if (regime_ == WindRegime::CONVECTIVE_STORM) {
-            // Keep broken-to-overcast (0.72..0.82) so towering Cb walls & dark bases sculpt in 3D instead of a flat gray lid!
-            synoptic_weather_.cloud_cov = std::clamp(synoptic_weather_.cloud_cov, 0.72f, 0.82f);
-            synoptic_weather_.precip = std::max(synoptic_weather_.precip, 0.78f);
-            synoptic_weather_.precip_mm_hr = std::max(synoptic_weather_.precip_mm_hr, 16.0f);
-            synoptic_weather_.storm_int = std::max(synoptic_weather_.storm_int, 0.88f);
-            synoptic_weather_.turb_scale = std::max(synoptic_weather_.turb_scale, 0.80f);
-            synoptic_weather_.cloud_base_m = std::min(synoptic_weather_.cloud_base_m, 1020.0f);
-            synoptic_weather_.cloud_thick_m = std::max(synoptic_weather_.cloud_thick_m, 3400.0f);
-            synoptic_weather_.wind_speed_10m_mps = std::max(synoptic_weather_.wind_speed_10m_mps, 11.5f);
+        if (manual && regime_ == WindRegime::CONVECTIVE_STORM) {
+            const float storm_ramp = smooth01(0.15f, 0.72f, severity);
+            if (storm_ramp > 0.01f) {
+                // Keep broken-to-overcast (0.72..0.82) at storm peak so towering Cb walls sculpt in 3D.
+                synoptic_weather_.cloud_cov = std::clamp(
+                    std::lerp(synoptic_weather_.cloud_cov,
+                              std::clamp(synoptic_weather_.cloud_cov, 0.72f, 0.82f), storm_ramp),
+                    0.35f, 0.85f);
+                synoptic_weather_.precip = std::max(synoptic_weather_.precip, 0.78f * storm_ramp);
+                synoptic_weather_.precip_mm_hr = std::max(synoptic_weather_.precip_mm_hr,
+                    16.0f * storm_ramp + 24.0f * smooth01(0.65f, 0.98f, severity));
+                synoptic_weather_.storm_int = std::max(synoptic_weather_.storm_int, 0.88f * storm_ramp);
+                synoptic_weather_.turb_scale = std::max(synoptic_weather_.turb_scale, 0.80f * storm_ramp);
+                synoptic_weather_.cloud_base_m = std::lerp(
+                    synoptic_weather_.cloud_base_m, std::min(synoptic_weather_.cloud_base_m, 1020.0f), storm_ramp);
+                synoptic_weather_.cloud_thick_m = std::max(
+                    synoptic_weather_.cloud_thick_m, std::lerp(1600.0f, 3400.0f, storm_ramp));
+                synoptic_weather_.wind_speed_10m_mps = std::max(
+                    synoptic_weather_.wind_speed_10m_mps, std::lerp(4.5f, 11.5f, storm_ramp));
+            }
             synoptic_weather_.label = "PYRENEAN STORM FRONT";
-        } else if (regime_ == WindRegime::WINTER_ICING) {
+        } else if (manual && regime_ == WindRegime::WINTER_ICING) {
             synoptic_weather_.oat_sl_c = -0.5f;      // Freezing across both Ebro basin (-3.8C) and Pyrenees (-7..-15C)!
             synoptic_weather_.dewpoint_sl_c = -1.1f; // Saturated freezing snow & active structural icing airmass
             synoptic_weather_.cloud_cov = std::clamp(synoptic_weather_.cloud_cov, 0.76f, 0.85f);
@@ -2429,7 +3372,7 @@ void RegionalAtmosphere::update_field(const Vec3 &sun_dir, double sim_time_sec, 
             synoptic_weather_.cloud_thick_m = std::max(synoptic_weather_.cloud_thick_m, 2600.0f);
             synoptic_weather_.wind_speed_10m_mps = std::max(synoptic_weather_.wind_speed_10m_mps, 9.5f);
             synoptic_weather_.label = "WINTER ICING & SNOW FRONT";
-        } else if (regime_ == WindRegime::KATABATIC_DAWN) {
+        } else if (manual && regime_ == WindRegime::KATABATIC_DAWN) {
             synoptic_weather_.dewpoint_sl_c = std::max(synoptic_weather_.dewpoint_sl_c, synoptic_weather_.oat_sl_c - 1.2f);
             synoptic_weather_.cloud_base_m = std::min(synoptic_weather_.cloud_base_m, 750.0f);
             synoptic_weather_.haze_mult = std::max(synoptic_weather_.haze_mult, 1.55f);
@@ -2442,55 +3385,14 @@ void RegionalAtmosphere::update_field(const Vec3 &sun_dir, double sim_time_sec, 
         active_weather_init_ = true;
     }
 
-    bool live_expired = false;
-    if (live_overlay_applied_ && !live_fresh) {
-        synoptic_weather_ = make_dynamic_synoptic(season, slot, std::min(static_cast<int>(regime_), 5), severity,
-                                                  weather_world_frame_ ? weather_world_frame_->anchor_lat : 42.5, 1000.0);
-        selected_field = true;
-        live_overlay_applied_ = false;
-        live_expired = true;
-    }
-    if (live_fresh) {
-        if (!weather_model_ready_ && handoff_weather_.source == WeatherSource::Live)
-            synoptic_weather_ = handoff_weather_.forcing;
-        WeatherSnapshot target;
-        {
-            std::lock_guard<std::mutex> lk(live_mtx_);
-            target = live_target_;
-        }
-        double dt = active_weather_time_ >= 0.0 ? std::clamp(sim_time_sec - active_weather_time_, 0.0, 5.0) : 0.0;
-        float blend = active_weather_time_ < 0.0 ? 0.0f : static_cast<float>(1.0 - std::exp(-dt / 35.0));
-        auto lerpf = [blend](float a, float b) { return std::lerp(a, b, blend); };
-        synoptic_weather_.cloud_cov = lerpf(synoptic_weather_.cloud_cov, target.cloud_cov);
-        synoptic_weather_.precip = lerpf(synoptic_weather_.precip, target.precip);
-        synoptic_weather_.precip_mm_hr = lerpf(synoptic_weather_.precip_mm_hr, target.precip_mm_hr);
-        synoptic_weather_.cloud_base_m = lerpf(synoptic_weather_.cloud_base_m, target.cloud_base_m);
-        synoptic_weather_.cloud_thick_m = lerpf(synoptic_weather_.cloud_thick_m, target.cloud_thick_m);
-        synoptic_weather_.oat_sl_c = lerpf(synoptic_weather_.oat_sl_c, target.oat_sl_c);
-        synoptic_weather_.dewpoint_sl_c = lerpf(synoptic_weather_.dewpoint_sl_c, target.dewpoint_sl_c);
-        synoptic_weather_.qnh_hpa = lerpf(synoptic_weather_.qnh_hpa, target.qnh_hpa);
-        synoptic_weather_.haze_mult = lerpf(synoptic_weather_.haze_mult, target.haze_mult);
-        synoptic_weather_.turb_scale = lerpf(synoptic_weather_.turb_scale, target.turb_scale);
-        synoptic_weather_.visibility_m = lerpf(synoptic_weather_.visibility_m, target.visibility_m);
-        const float wind_turn = std::remainder(target.wind_dir_from_deg - synoptic_weather_.wind_dir_from_deg, 360.0f);
-        synoptic_weather_.wind_dir_from_deg = std::fmod(synoptic_weather_.wind_dir_from_deg + wind_turn * blend + 360.0f, 360.0f);
-        synoptic_weather_.wind_speed_10m_mps = lerpf(synoptic_weather_.wind_speed_10m_mps, target.wind_speed_10m_mps);
-        synoptic_weather_.storm_int = lerpf(synoptic_weather_.storm_int, target.storm_int);
-        synoptic_weather_.label = target.label;
-        synoptic_weather_.summary = target.summary;
-        selected_field |= !live_overlay_applied_ || sim_time_sec - last_live_climate_refresh_ >= 5.0;
-        if (selected_field) last_live_climate_refresh_ = sim_time_sec;
-        live_overlay_applied_ = true;
-    }
     if (selected_field && weather_model_ready_) refresh_climate_field();
     active_weather_time_ = sim_time_sec;
 
-    if (!weather_model_ready_ || force || live_expired || (was_dirty && selected_field)) {
+    if (!weather_model_ready_ || force || (was_dirty && selected_field)) {
         stop_weather_worker();
         solver_.synoptic_weather_ = synoptic_weather_;
         solver_.sun = sun_dir;
-        solver_.source = manual_weather_override_ ? WeatherSource::Manual
-            : live_fresh ? WeatherSource::Live : WeatherSource::Dynamic;
+        solver_.source = manual_weather_override_ ? WeatherSource::Manual : WeatherSource::Dynamic;
         weather_model_time_ = sim_time_sec;
         if (!weather_model_ready_ && !force && !synchronous_solver_) {
             weather_init_pending_ = true;
@@ -2506,7 +3408,13 @@ void RegionalAtmosphere::update_field(const Vec3 &sun_dir, double sim_time_sec, 
     }
 
     int steps = 0;
-    if (weather_model_time_ < 0.0) weather_model_time_ = sim_time_sec;
+    const int substeps = map_export_step_sec_ > 0.0f
+        ? std::max(1, static_cast<int>(std::lround(map_export_step_sec_ / kDemoSolveSubstepSec))) : 1;
+    const double solve_step = map_export_step_sec_ > 0.0f ? kDemoSolveSubstepSec : 0.25;
+    if (map_export_step_sec_ > 0.0f) {
+        steps = sim_time_sec > weather_model_time_ ? 1 : 0;
+        weather_model_time_ = sim_time_sec;
+    } else if (weather_model_time_ < 0.0) weather_model_time_ = sim_time_sec;
     else {
         double elapsed = std::max(0.0, sim_time_sec - weather_model_time_);
         weather_model_time_ = sim_time_sec;
@@ -2520,23 +3428,25 @@ void RegionalAtmosphere::update_field(const Vec3 &sun_dir, double sim_time_sec, 
     if (synchronous_solver_) {
         if (steps > 0) {
             solver_.regime_ = regime_;
-            solver_.source = manual_weather_override_ ? WeatherSource::Manual
-                : live_fresh ? WeatherSource::Live : WeatherSource::Dynamic;
+            solver_.source = manual_weather_override_ ? WeatherSource::Manual : WeatherSource::Dynamic;
             if (selected_field) {
                 solver_.weather_worker_climate_field_ = climate_field_;
                 refresh_local_refinement_climate();
             }
-            for (int i = 0; i < steps; ++i) advance_weather_with_refinement(0.25f, sun_dir, synoptic_weather_);
-            publish_weather_model();
-            latch_weather();
+            for (int i = 0; i < steps; ++i)
+                for (int sub = 0; sub < substeps; ++sub)
+                    advance_weather_with_refinement(static_cast<float>(solve_step), sun_dir, synoptic_weather_);
+            if (publish) {
+                publish_weather_model();
+                latch_weather();
+            }
         }
     } else {
         {
             std::lock_guard<std::mutex> lk(weather_job_mtx_);
             weather_worker_forcing_ = synoptic_weather_;
             weather_worker_regime_ = regime_;
-            weather_worker_source_ = manual_weather_override_ ? WeatherSource::Manual
-                : live_fresh ? WeatherSource::Live : WeatherSource::Dynamic;
+            weather_worker_source_ = manual_weather_override_ ? WeatherSource::Manual : WeatherSource::Dynamic;
             weather_worker_sun_ = sun_dir;
             if (selected_field) {
                 weather_pending_climate_field_ = climate_field_;
@@ -2550,10 +3460,57 @@ void RegionalAtmosphere::update_field(const Vec3 &sun_dir, double sim_time_sec, 
     upload_field(sim_time_sec);
 }
 
+std::optional<Vec2> RegionalAtmosphere::map_cloud_rain_at(double lat, double lon) const {
+    if (!covers(lat, lon)) return std::nullopt;
+    const auto sample = [=](const WeatherMapGrid &grid) {
+        const float x = static_cast<float>(std::clamp((lon - grid.geo.x) * grid.geo.z, 0.0, 1.0)) * (grid.width - 1);
+        const float y = static_cast<float>(std::clamp((lat - grid.geo.y) * grid.geo.w, 0.0, 1.0)) * (grid.height - 1);
+        const int ix = std::min(static_cast<int>(x), grid.width - 2);
+        const int iy = std::min(static_cast<int>(y), grid.height - 2);
+        const auto value = [&](int col, int row, int channel) {
+            // Weather map cloud and precipitation channels are non-negative, finite half floats.
+            const uint16_t half = grid.pixels[(static_cast<size_t>(row) * grid.width + col) * 4 + channel];
+            const int exponent = (half >> 10) & 31;
+            const float mantissa = (half & 1023) / 1024.0f;
+            return exponent == 0 ? std::ldexp(mantissa, -14) : std::ldexp(1.0f + mantissa, exponent - 15);
+        };
+        const auto bilerp = [&](int channel) {
+            return std::lerp(std::lerp(value(ix, iy, channel), value(ix + 1, iy, channel), x - ix),
+                             std::lerp(value(ix, iy + 1, channel), value(ix + 1, iy + 1, channel), x - ix), y - iy);
+        };
+        return Vec2{bilerp(2), bilerp(3)};
+    };
+    const auto &frame = frame_weather_;
+    Vec2 weather = sample(frame.map);
+    if (!frame.local_map.pixels.empty()) {
+        const double e = (lon - frame.anchor_lon) * frame.metres_lon - frame.local_min_e;
+        const double n = (lat - frame.anchor_lat) * frame.metres_lat - frame.local_min_n;
+        const float edge = static_cast<float>(std::min({e, n, frame.local_span_e - e, frame.local_span_n - n}));
+        const float weight = smooth01(600.0f, 2200.0f, edge);
+        if (weight > 0.0f) {
+            const Vec2 local = sample(frame.local_map);
+            weather = {std::lerp(weather.x, local.x, weight), std::lerp(weather.y, local.y, weight)};
+        }
+    }
+    return weather;
+}
+
+std::optional<LocalAirSample> RegionalAtmosphere::sample_published_at(double lat, double lon, double alt_msl_m) const {
+    if (!covers(lat, lon)) return std::nullopt;
+    return sample_at_impl(lat, lon, alt_msl_m, frame_weather_.sun, frame_weather_.solved_time, 0.0, 0.0, 50.0, false);
+}
+
 LocalAirSample RegionalAtmosphere::sample_at(
     double lat_deg, double lon_deg, double alt_msl_m,
-    const Vec3 &sun_dir, double sim_time_sec, float wx_advance01,
+    const Vec3 &sun_dir, double sim_time_sec, float /*wx_advance01*/,
     double dt_sec, double heading_deg, double tas_mps
+) const {
+    return sample_at_impl(lat_deg, lon_deg, alt_msl_m, sun_dir, sim_time_sec, dt_sec, heading_deg, tas_mps, true);
+}
+
+LocalAirSample RegionalAtmosphere::sample_at_impl(
+    double lat_deg, double lon_deg, double alt_msl_m, const Vec3 &sun_dir,
+    double sim_time_sec, double dt_sec, double heading_deg, double tas_mps, bool use_handoff
 ) const {
     LocalAirSample out{};
     const auto &frame = has_model() ? frame_weather_ : handoff_weather_;
@@ -2570,8 +3527,8 @@ LocalAirSample RegionalAtmosphere::sample_at(
         return out;
     }
     const WeatherSnapshot &ws = model_here ? frame.forcing : frame_forcing();
-    const double d_lat = 80.0 / pack_->anchor_m_lat();
-    const double d_lon = 80.0 / pack_->anchor_m_lon();
+    const double d_lat = 80.0 / frame.metres_lat;
+    const double d_lon = 80.0 / frame.metres_lon;
     const double g_here = pack_->sample_elevation(lat_deg, lon_deg);
     const double dz_de = (pack_->sample_elevation(lat_deg, lon_deg + d_lon) -
                           pack_->sample_elevation(lat_deg, lon_deg - d_lon)) / 160.0;
@@ -2587,20 +3544,15 @@ LocalAirSample RegionalAtmosphere::sample_at(
 
     const double old_e = (lon_deg - handoff_weather_.anchor_lon) * handoff_weather_.metres_lon;
     const double old_n = (lat_deg - handoff_weather_.anchor_lat) * handoff_weather_.metres_lat;
-    const float handoff_weight = has_model() && handoff_start_time_ >= 0.0 &&
+    const float handoff_weight = use_handoff && has_model() && handoff_start_time_ >= 0.0 &&
         distance_inside(handoff_weather_, old_e, old_n) >= 0.0
         ? 1.0f - smooth01(0.0f, 2.0f, static_cast<float>(sim_time_sec - handoff_start_time_))
         : 0.0f;
     SimWeatherCell sim_cell{};
-    WeatherCell cell{};
     if (model_here) {
         sim_cell = sample_weather_model(frame, east_m, north_m, agl);
         if (handoff_weight > 0.0f)
             sim_cell = blend_cells(sim_cell, sample_weather_model(handoff_weather_, old_e, old_n, agl), handoff_weight);
-        cell.u = sim_cell.u;
-        cell.v = sim_cell.v;
-        cell.w = sim_cell.w;
-        cell.cloud = sim_cell.cloud_fraction - ws.cloud_cov;
     }
     // Add live grid-steered storm/shower cells (outflow gusts, updraft/downdraft, rain shafts)
     float dyn_cloud = 0.0f, dyn_rain = 0.0f, dyn_w = 0.0f, dyn_oe = 0.0f, dyn_on = 0.0f, dyn_tke = 0.0f;
@@ -2616,21 +3568,19 @@ LocalAirSample RegionalAtmosphere::sample_at(
         dyn_on = std::lerp(dyn_on, north, handoff_weight);
         dyn_tke = std::lerp(dyn_tke, tke, handoff_weight);
     }
-    double we = cell.u + dyn_oe, wn = cell.v + dyn_on;
-    if (!model_here && live_weather_available() && !manual_weather_override_) {
+    double we = sim_cell.u + dyn_oe, wn = sim_cell.v + dyn_on;
+    if (!model_here) {
         const double dir = ws.wind_dir_from_deg * DEG2RAD_D;
-        const double live_e = -std::sin(dir) * ws.wind_speed_10m_mps;
-        const double live_n = -std::cos(dir) * ws.wind_speed_10m_mps;
-        we = std::lerp(we, live_e, 0.55);
-        wn = std::lerp(wn, live_n, 0.55);
+        we = -std::sin(dir) * ws.wind_speed_10m_mps;
+        wn = -std::cos(dir) * ws.wind_speed_10m_mps;
     }
 
     // Diagnostic decomposition of the solved + dynamic vertical velocity field.
     const double ridge_decay = std::exp(-agl / 680.0);
     out.ridge_lift_mps = std::clamp((we * dz_de + wn * dz_dn) * ridge_decay * 1.18, -6.5, 6.5);
-    double baked_wave = model_here ? sim_cell.w * 0.30 : cell.w_upper * 0.55;
-    out.wave_lift_mps = std::clamp(baked_wave * std::exp(-agl / 2600.0), -4.0, 4.0);
-    out.thermal_lift_mps = std::clamp(static_cast<double>(cell.w + dyn_w) - out.ridge_lift_mps - out.wave_lift_mps, -7.5, 7.5);
+    const double wave = sim_cell.w * 0.30;
+    out.wave_lift_mps = std::clamp(wave * std::exp(-agl / 2600.0), -4.0, 4.0);
+    out.thermal_lift_mps = std::clamp(static_cast<double>(sim_cell.w + dyn_w) - out.ridge_lift_mps - out.wave_lift_mps, -7.5, 7.5);
     const float solar = smooth01(0.04f, 0.38f, sun_dir.y);
     if (surf.z > 0.22f && solar > 0.25f) out.thermal_lift_mps = std::min(out.thermal_lift_mps, 0.0);
 
@@ -2638,7 +3588,7 @@ LocalAirSample RegionalAtmosphere::sample_at(
     out.in_thermal = (out.thermal_lift_mps > 0.75);
     const double local_precip = std::clamp<double>((model_here ? sim_cell.rain_mm_hr : ws.precip_mm_hr) + dyn_rain, 0.0, 48.0);
     out.precipitation_mm_hr = local_precip;
-    const double local_cloud = std::clamp<double>((model_here ? sim_cell.cloud_fraction : ws.cloud_cov + cell.cloud) + dyn_cloud, 0.0, 1.0);
+    const double local_cloud = std::clamp<double>((model_here ? sim_cell.cloud_fraction : ws.cloud_cov) + dyn_cloud, 0.0, 1.0);
     out.local_cloud_frac = static_cast<float>(local_cloud);
     const auto &deck = model_here ? frame.summary : ws;
     const double c_base_msl = deck.cloud_base_m;
@@ -2648,7 +3598,7 @@ LocalAirSample RegionalAtmosphere::sample_at(
     out.in_storm_cell = (std::max(ws.storm_int, frame.summary.storm_int) > 0.42f &&
                          local_precip > 2.5 && local_cloud > 0.35) || (dyn_rain > 6.0f);
 
-    // Real vertical wind shear + multi-point spanwise differential shear directly from the 4-layer grid!
+    // Vertical and spanwise wind shear from the published grid.
     double grid_roll_shear = 0.0, grid_vert_shear = 0.0;
     if (model_here) {
         const SimWeatherCell upper = sample_weather_model(frame, east_m, north_m, agl + 180.0);
@@ -2664,7 +3614,7 @@ LocalAirSample RegionalAtmosphere::sample_at(
 
     // Physical turbulence intensity derived directly from solved grid TKE, vertical shear, rotor & convective cores!
     const double cell_tke = (model_here ? sim_cell.tke : ws.turb_scale) + dyn_tke;
-    out.turb_rms = 0.04 + cell_tke * 0.30 + std::abs(cell.w + dyn_w) * 0.022 +
+    out.turb_rms = 0.04 + cell_tke * 0.30 + std::abs(sim_cell.w + dyn_w) * 0.022 +
                    grid_vert_shear * 2.2 + (out.in_lee_rotor ? 0.24 : 0.0) + (out.in_storm_cell ? 0.22 : 0.0);
 
     // Hardware-seeded MIL-F-8785C 3D Stochastic Dryden Turbulence (ZERO deterministic sine waves!)
@@ -2694,15 +3644,16 @@ LocalAirSample RegionalAtmosphere::sample_at(
     out.oat_c = (model_here ? sim_cell.temp_c : ws.oat_sl_c - alt_msl_m * 0.0065) +
                 night_inv - std::clamp(local_precip / 12.0, 0.0, 1.0) * 1.8 - (1.0 - solar) * 3.2;
     if (model_here) {
-        // Reduce local solved pressure back to sea-level QNH so troughs/ridges shift altimeter pressure!
-        const double local_qnh = sim_cell.pressure_hpa * std::exp(agl / 8500.0);
-        out.qnh_hpa = std::clamp(local_qnh, 975.0, 1045.0);
+        // Reverse the solver's pressure profile using the same interpolated and clamped layer heights.
+        out.qnh_hpa = std::clamp(sim_cell.pressure_hpa / pressure_factor_at(agl), 940.0, 1060.0);
     } else {
         out.qnh_hpa = ws.qnh_hpa;
     }
-    out.cloud_delta = static_cast<float>(std::clamp(cell.cloud + dyn_cloud, -0.5f, 0.65f));
+    const float cloud_delta = model_here ? sim_cell.cloud_fraction - ws.cloud_cov : 0.0f;
+    out.cloud_delta = std::clamp(cloud_delta + dyn_cloud, -0.5f, 0.65f);
     if (model_here) {
-        const float qsat = saturation_mixing_ratio_gkg(sim_cell.temp_c, sim_cell.pressure_hpa);
+        const float p_ambient = sim_cell.pressure_hpa * std::exp(-static_cast<float>(g_here) / 8500.0f);
+        const float qsat = saturation_mixing_ratio_gkg(sim_cell.temp_c, p_ambient);
         out.relative_humidity = std::clamp(sim_cell.vapor_gkg / std::max(0.1f, qsat) + (local_precip > 0.5 ? 0.12 : 0.0), 0.0, 1.0);
     } else {
         const double dew_c = ws.dewpoint_sl_c - alt_msl_m * 0.0017;

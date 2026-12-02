@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +18,22 @@ inline constexpr bool kLaptopVsync = false;
 inline constexpr bool kLaptopVsync = true;
 #endif
 
+struct WindshieldFxPreset {
+    const char *name;
+    int width, height;
+};
+
+inline constexpr std::array kWindshieldFxPresets{
+    WindshieldFxPreset{"Standard", 256, 160},
+    WindshieldFxPreset{"High", 384, 240},
+    WindshieldFxPreset{"Ultra", 512, 320},
+};
+inline constexpr int kWindshieldFxPresetCount = static_cast<int>(kWindshieldFxPresets.size());
+
+inline constexpr const WindshieldFxPreset &windshield_fx_preset(int quality) {
+    return kWindshieldFxPresets[std::clamp(quality, 0, kWindshieldFxPresetCount - 1)];
+}
+
 struct GraphicsSettings {
     // Percentage of native output pixels shaded before the spatial/temporal resolve (35..150%).
     int pixel_percent = 100;
@@ -30,14 +47,11 @@ struct GraphicsSettings {
     int aircraft_detail = 0; // Standard, High
     int weather_detail = 0; // Follow preset, Very Low, Low, Medium, Medium-High, High, Very High, Ultra
     int cloud_res_percent = 0; // 0 = Auto (preset %), or 35..100% linear cloud buffer scale (4K-friendly)
-    // Manual weather simulation level: 0 regional only, 1/2 local 192²/384², 3/4 denser regional grids.
-    int weather_grid_detail = 0;
-    int weather_season = -1; // -1 = AUTO (UTC month), 0..3 = Winter/Spring/Summer/Autumn local tile
+    int windshield_fx_quality = 0;
     int terrain_detail = 0; // 0 = Follow preset, 1 = Fast, 2 = Balanced, 3 = High, 4 = Extreme
     int world_detail = 0; // 0 = Follow preset, 1 = Sparse, 2 = Medium, 3 = High, 4 = Max Cities & Traffic
     int vegetation_detail = 0; // 0 = Follow preset, 1 = Minimal, 2 = Standard, 3 = High, 4 = Dense
     int anisotropy = 8; // 1, 2, 4, 8, 16x anisotropic texture filtering
-    int time_of_day = -1; // -1 = advancing five-hour cycle, 0..10 = fixed solar preset
     int cockpit_fov_deg = 50; // 42..64 deg vertical cockpit POV
     int head_motion_mode = 2; // 0 = Off, 1 = Subtle, 2 = Realistic (G-inertia, turn-look, touchdown jolt)
     int audio_volume_percent = 85; // 0..100 master audio level
@@ -66,8 +80,7 @@ inline void clamp_graphics_settings(GraphicsSettings &settings) {
     settings.aircraft_detail = std::clamp(settings.aircraft_detail, 0, 1);
     settings.weather_detail = std::clamp(settings.weather_detail, 0, 7);
     settings.cloud_res_percent = settings.cloud_res_percent <= 0 ? 0 : std::clamp(settings.cloud_res_percent, 35, 100);
-    settings.weather_grid_detail = std::clamp(settings.weather_grid_detail, 0, 4);
-    settings.weather_season = std::clamp(settings.weather_season, -1, 3);
+    settings.windshield_fx_quality = std::clamp(settings.windshield_fx_quality, 0, kWindshieldFxPresetCount - 1);
     settings.terrain_detail = std::clamp(settings.terrain_detail, 0, 4);
     settings.world_detail = std::clamp(settings.world_detail, 0, 4);
     settings.vegetation_detail = std::clamp(settings.vegetation_detail, 0, 4);
@@ -76,7 +89,6 @@ inline void clamp_graphics_settings(GraphicsSettings &settings) {
     else if (settings.anisotropy <= 4) settings.anisotropy = 4;
     else if (settings.anisotropy <= 8) settings.anisotropy = 8;
     else settings.anisotropy = 16;
-    settings.time_of_day = std::clamp(settings.time_of_day, -1, 10);
     settings.cockpit_fov_deg = std::clamp(settings.cockpit_fov_deg, 42, 64);
     settings.head_motion_mode = std::clamp(settings.head_motion_mode, 0, 2);
     settings.audio_volume_percent = std::clamp(settings.audio_volume_percent, 0, 100);
@@ -100,7 +112,6 @@ inline void apply_graphics_profile(GraphicsSettings &settings, int profile_id) {
         settings.aircraft_detail = 0;
         settings.weather_detail = 1;
         settings.cloud_res_percent = 0;
-        settings.weather_grid_detail = 0;
         settings.terrain_detail = 1;
         settings.world_detail = 1;
         settings.vegetation_detail = 1;
@@ -114,7 +125,6 @@ inline void apply_graphics_profile(GraphicsSettings &settings, int profile_id) {
         settings.aircraft_detail = 0;
         settings.weather_detail = 0;
         settings.cloud_res_percent = 0;
-        settings.weather_grid_detail = 0;
         settings.terrain_detail = 0;
         settings.world_detail = 0;
         settings.vegetation_detail = 0;
@@ -128,7 +138,6 @@ inline void apply_graphics_profile(GraphicsSettings &settings, int profile_id) {
         settings.aircraft_detail = 1;
         settings.weather_detail = profile_id == 3 ? 7 : 6;
         settings.cloud_res_percent = 0;
-        settings.weather_grid_detail = 2;
         settings.terrain_detail = 4;
         settings.world_detail = 4;
         settings.vegetation_detail = 4;
@@ -153,13 +162,11 @@ inline GraphicsSettings load_graphics_settings() {
         else if (key == "aircraft_detail") settings.aircraft_detail = value;
         else if (key == "weather_detail") settings.weather_detail = value;
         else if (key == "cloud_res_percent") settings.cloud_res_percent = value;
-        else if (key == "weather_grid_detail") settings.weather_grid_detail = value;
-        else if (key == "weather_season") settings.weather_season = value;
+        else if (key == "windshield_fx_quality") settings.windshield_fx_quality = value;
         else if (key == "terrain_detail") settings.terrain_detail = value;
         else if (key == "world_detail") settings.world_detail = value;
         else if (key == "vegetation_detail") settings.vegetation_detail = value;
         else if (key == "anisotropy") settings.anisotropy = value;
-        else if (key == "time_of_day") settings.time_of_day = value;
         else if (key == "cockpit_fov_deg") settings.cockpit_fov_deg = value;
         else if (key == "head_motion_mode") settings.head_motion_mode = value;
         else if (key == "audio_volume_percent") settings.audio_volume_percent = value;
@@ -198,13 +205,11 @@ inline void save_graphics_settings(const GraphicsSettings &input) {
             << "aircraft_detail " << settings.aircraft_detail << '\n'
             << "weather_detail " << settings.weather_detail << '\n'
             << "cloud_res_percent " << settings.cloud_res_percent << '\n'
-            << "weather_grid_detail " << settings.weather_grid_detail << '\n'
-            << "weather_season " << settings.weather_season << '\n'
+            << "windshield_fx_quality " << settings.windshield_fx_quality << '\n'
             << "terrain_detail " << settings.terrain_detail << '\n'
             << "world_detail " << settings.world_detail << '\n'
             << "vegetation_detail " << settings.vegetation_detail << '\n'
             << "anisotropy " << settings.anisotropy << '\n'
-            << "time_of_day " << settings.time_of_day << '\n'
             << "cockpit_fov_deg " << settings.cockpit_fov_deg << '\n'
             << "head_motion_mode " << settings.head_motion_mode << '\n'
             << "audio_volume_percent " << settings.audio_volume_percent << '\n'

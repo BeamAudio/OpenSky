@@ -18,7 +18,6 @@ ARAGON_FILES = (
     "es_aragon_cities.nscity",
     "es_aragon_city_sh.nsshd",
     "es_aragon_scenery.nsscn",
-    "es_aragon_weather.nswx",
 )
 
 
@@ -29,7 +28,6 @@ def region_file_tuple(region_id: str) -> tuple[str, ...]:
         f"{region_id}_cities.nscity",
         f"{region_id}_city_sh.nsshd",
         f"{region_id}_scenery.nsscn",
-        f"{region_id}_weather.nswx",
     )
 
 
@@ -178,7 +176,7 @@ def zip_directory(src_dir: Path, zip_path: Path, *, include_root_dir: bool = Tru
                 continue
             rel = path.relative_to(base_dir)
             # Store already-compressed binary assets; deflate uncompressed city/scenery databases (.nscity/.nsscn).
-            compress = zipfile.ZIP_STORED if path.suffix in (".nspack", ".nsshd", ".nswx", ".png", ".glb") else zipfile.ZIP_DEFLATED
+            compress = zipfile.ZIP_STORED if path.suffix in (".nspack", ".nsshd", ".png", ".glb") else zipfile.ZIP_DEFLATED
             zf.write(path, rel.as_posix(), compress_type=compress)
 
 

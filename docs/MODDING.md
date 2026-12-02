@@ -95,7 +95,7 @@ python3 builder/build_region.py --preset zaragoza-pyrenees-quick
 
 For a custom region, provide licensed XYZ imagery and Terrarium elevation tiles, or choose an elevation-only build. Spanish presets use the approved IGN/OurAirports/OSM sources. OSM roads and settlements outside the bundled Spain extracts need a local `.pbf` extract. Keep source attribution in the pack manifest and preserve ODbL share-alike obligations for OSM-derived output.
 
-The runtime loads `.nspack` and optional companions such as `.relief.png`, `_cities.nscity`, `_city_sh.nsshd`, `_scenery.nsscn` and `.nswx`. Keep companions beside the pack when sharing it. Install user region packs under `~/.local/share/opensky-vfr/packs/`; the application also loads its shipped data directory. A user pack with the same filename is considered before the shipped copy.
+The runtime loads `.nspack` and optional companions such as `.relief.png`, `_cities.nscity`, `_city_sh.nsshd` and `_scenery.nsscn`. Keep companions beside the pack when sharing it. Install user region packs under `~/.local/share/opensky-vfr/packs/`. The application also loads its shipped data directory and considers a user pack before a shipped copy with the same filename.
 
 ## Redistribute a mod
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Northern Spain VFR — Regional Pack & Weather Compiler</title>
+<title>Northern Spain VFR — Regional Pack Compiler</title>
 <style>
   :root{
     --bg:#06101b;
@@ -87,13 +87,12 @@
 <body>
 <header>
   <div style="font-size:12px;letter-spacing:.6px">Northern Spain VFR</div>
-  <span>Regional Pack &amp; Weather Compiler</span>
+  <span>Regional Pack Compiler</span>
 </header>
 <div id="app">
   <div class="notebook">
     <div class="tabbar">
       <button class="tab active" data-tab="pack">Compiler + live previews</button>
-      <button class="tab" data-tab="weather">Weather library (.nswx)</button>
     </div>
     <div class="tabcontent active" id="tab-pack">
       <div class="grid">
@@ -120,7 +119,6 @@
           </div>
           <div class="panel">
             <div style="font-weight:600;color:#b8e6ff;margin-bottom:6px">Baking steps (optional post-processing)</div>
-            <label style="display:block;margin:3px 0"><input type="checkbox" id="bakeweather" checked> Bake weather library (.nswx) first</label>
             <label style="display:block;margin:3px 0"><input type="checkbox" id="bakecities" checked> Pre-bake cities + 10-TOD shadows/night RT</label>
             <label style="display:block;margin:3px 0"><input type="checkbox" id="bakescenery"> Pre-bake OSM roads/buildings (.nsscn)</label>
             <label style="display:block;margin:3px 0"><input type="checkbox" id="nonight"> Skip night lights bake</label>
@@ -198,18 +196,6 @@
             </div>
             <div id="previewcap" class="cap">—</div>
           </div>
-        </div>
-      </div>
-    </div>
-    <div class="tabcontent" id="tab-weather">
-      <div class="panel">
-        <div style="font-weight:600;color:#b8e6ff;margin-bottom:6px">ERA5-calibrated mesoscale state library (.nswx)</div>
-        <div class="small">Builds <code>packs/es_aragon_weather.nswx</code> from real ERA5 reanalysis (Open-Meteo archive), solved offline (terrain flow, waves, slope circulation, LCL clouds).</div>
-        <div class="btn-group" style="margin-top:10px">
-          <button class="btn" onclick="wxSelftest()">Self-test weather solvers</button>
-          <button class="btn primary" onclick="wxBake(false)">Bake weather library (fetch/cache ERA5)</button>
-          <button class="btn" onclick="wxBake(true)">Bake weather library (offline/cache only)</button>
-          <button class="btn" onclick="generatePreviews()">Generate weather previews</button>
         </div>
       </div>
     </div>
@@ -410,19 +396,11 @@ async function runBuild(dry){
     bbox = p.map(parseFloat);
   }
   const body = { preset, quality, dry_run: dry, custom, bbox,
-    bake_weather: document.getElementById('bakeweather').checked,
     bake_cities: document.getElementById('bakecities').checked,
     bake_scenery: document.getElementById('bakescenery').checked,
     no_night: document.getElementById('nonight').checked };
   clearLog(); setBusy(true); WAS_BUSY = true;
   try{ await api('POST','/api/build', body); }
-  catch(err){ log('[ERROR] '+err.message, 'err'); setBusy(false); WAS_BUSY = false; }
-}
-async function wxSelftest(){ runWeather({selftest:true}); }
-async function wxBake(offline){ runWeather({offline}); }
-async function runWeather(body){
-  clearLog(); setBusy(true); WAS_BUSY = true;
-  try{ await api('POST','/api/weather', body); }
   catch(err){ log('[ERROR] '+err.message, 'err'); setBusy(false); WAS_BUSY = false; }
 }
 async function verifyRegion(rid, packFile){
@@ -451,7 +429,6 @@ async function refreshModules(){
     }
     for(const r of (mod.regions || [])){
       const cityTxt = r.city_shadows ? `Cities ${r.city_shadows.chunks} chunks (${r.city_shadows.gsd_m} m/px, 3L NightRT)` : 'No baked cities';
-      const wxTxt = r.weather ? `Weather ${r.weather.states} ERA5 states` : 'No weather';
       const card = document.createElement('div');
       card.className = 'modcard';
       card.innerHTML = `
@@ -464,7 +441,7 @@ async function refreshModules(){
           </div>
         </div>
         <div class="small" style="color:#c8d4e0">Total <strong>${r.total_mb} MB</strong> | Ortho max <strong>Z${r.max_ortho_z}</strong> (${r.max_ortho_gsd_m} m/px) | DEM max <strong>Z${r.max_dem_z}</strong> (${r.max_dem_gsd_m} m/px) | ${r.airports_count} airports</div>
-        <div class="small">${escapeHtml(cityTxt)} | ${escapeHtml(wxTxt)}</div>`;
+        <div class="small">${escapeHtml(cityTxt)}</div>`;
       cards.appendChild(card);
 
       for(const [lkey, lname] of [['imagery','Ortho'],['elevation','DEM'],['surface','Surface']]){

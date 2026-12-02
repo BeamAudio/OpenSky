@@ -626,7 +626,6 @@ bool PackReader::append_pack_internal(const std::string &nspack_path) {
     };
     reg.city_path = find_companion("_cities.nscity");
     reg.scenery_path = find_companion("_scenery.nsscn");
-    reg.weather_path = find_companion("_weather.nswx");
 
     index_.reserve(index_.size() + raw_idx.size());
     for (const auto &e : raw_idx) {
@@ -750,14 +749,6 @@ const PackReader::LoadedRegion *PackReader::find_region_by_id(const std::string 
         if (r.region_id == region_id) return &r;
     }
     return nullptr;
-}
-
-std::string PackReader::active_weather_path(double lat_deg, double lon_deg) const {
-    if (const LoadedRegion *r = find_region_at(lat_deg, lon_deg)) {
-        return r->weather_path;
-    }
-    // Never apply weather from an unrelated installed region outside its bounds.
-    return {};
 }
 
 std::shared_ptr<const PackReader::WorldFrame> PackReader::prepare_world_frame(

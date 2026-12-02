@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,8 @@ struct SaitekEvent {
     bool press = false;
 };
 
+struct SaitekOverlappedState;
+
 struct SaitekPanel {
     std::string path;
     std::string name;
@@ -66,11 +69,13 @@ struct SaitekPanel {
     bool valid = false;
     int fd = -1;              // Linux hidraw
     void *handle = nullptr;   // Windows HID
-    std::array<uint8_t, 8> read_buf{}; // must outlive an in-flight overlapped read
+    std::array<uint8_t, 8> read_buf{};
     size_t input_len = 0;     // Windows HIDP_CAPS::InputReportByteLength (includes report ID)
-    void *read_event = nullptr; // Windows overlapped ReadFile event
+    std::shared_ptr<SaitekOverlappedState> io; // Heap-stable OVERLAPPED + I/O buffer on Windows
     bool read_pending = false;
 };
+
+size_t saitek_feature_report_len(SaitekPanelKind kind);
 
 // Pure report decoders (shared by the runtime and the headless self-test).
 std::vector<SaitekEvent> decode_switch_panel(const std::array<uint8_t, 4> &now,

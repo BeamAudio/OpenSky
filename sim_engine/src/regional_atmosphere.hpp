@@ -3,7 +3,7 @@
 #include "gl_loader.hpp"
 #include "math3d.hpp"
 #include "pack_reader.hpp"
-#include "weather_library.hpp"
+#include "weather_dynamics.hpp"
 
 #include <optional>
 #include <array>
@@ -167,8 +167,31 @@ private:
 };
 
 // Advances a terrain-following regional model on a worker thread using
-// baked or live boundary conditions. The renderer consumes completed fields.
-enum class WeatherSource { Live, Manual, Default, Dynamic };
+// synthesized dynamic boundary conditions. The renderer consumes completed
+// snapshots from the offline regional weather model.
+enum class WeatherSource { Manual, Default, Dynamic };
+
+// One source label shared by World, flight HUD, clouds, diagnostics and outlook.
+// Manual weather is explicit QA/replay input; normal play never invents it.
+inline const char *weather_source_label(WeatherSource source) {
+    switch (source) {
+        case WeatherSource::Manual: return "Manual weather";
+        case WeatherSource::Default: return "Default weather";
+        case WeatherSource::Dynamic: return "Dynamic climate";
+    }
+    return "Default weather";
+}
+
+struct WeatherModelHistoryEntry {
+    double sim_time_sec = 0.0;
+    float temperature_c = 0.0f;
+    float wind_direction_from_deg = 0.0f;
+    float wind_speed_10m_mps = 0.0f;
+    float cloud_cover_pct = 0.0f;
+    float precipitation_mm_hr = 0.0f;
+    std::string region_id;
+    WeatherSource source = WeatherSource::Default;
+};
 
 // Surface wind (ENU m/s), column cloud cover (0..1), surface precipitation (mm/h).
 struct WeatherMapGrid {
@@ -176,6 +199,7 @@ struct WeatherMapGrid {
     Vec4 geo{}; // west, south, reciprocal spans in degrees
     std::vector<uint16_t> pixels;
     float mean_cloud = 0.0f, mean_precip_mm_hr = 0.0f;
+    float land_rain_coverage = 0.0f; // Land-cell fraction receiving at least 1 mm/h.
 };
 
 struct WeatherPrediction : WeatherModelHistoryEntry {
@@ -201,11 +225,12 @@ public:
     RegionalAtmosphere() = default;
     ~RegionalAtmosphere();
 
-    bool init(const PackReader *pack, bool create_gpu_tex = true,
-              const std::string &weather_path = "", bool enable_live_weather = true);
-    void set_grid_detail(int detail, double aircraft_lat, double aircraft_lon);
+    bool init(const PackReader *pack, bool create_gpu_tex = true);
+    // The regional mesh is chosen from bundled terrain, never by the player.
     void update_refinement_center(double aircraft_lat, double aircraft_lon);
-    int grid_detail() const { return weather_grid_detail_; }
+    double terrain_complexity() const { return terrain_complexity_; }
+    double local_terrain_complexity() const { return local_terrain_complexity_; }
+    double local_span_m() const { return local_span_m_; }
     int grid_width() const { return grid_w_; }
     int grid_height() const { return grid_h_; }
     int local_grid_width() const { return frame_weather_.local_grid_w; }
@@ -213,6 +238,9 @@ public:
     GLuint local_field_tex() const { return local_field_tex_; }
     GLuint local_terrain_tex() const { return local_terrain_tex_; }
     Vec4 local_domain_bounds() const;
+    Vec2 local_span_metres() const {
+        return {static_cast<float>(frame_weather_.local_span_e), static_cast<float>(frame_weather_.local_span_n)};
+    }
     void sync_region(double lat_deg, double lon_deg);
     bool poll_pending_initialization();
     void finish_pending_initialization();
@@ -224,33 +252,35 @@ public:
     const char *regime_name() const;
     const char *regime_short() const;
 
-    // Select / blend baked states from UTC season, sun azimuth/elevation and severity.
-    void update_field(const Vec3 &sun_dir, double sim_time_sec, bool force = false, float wx_advance01 = 0.28f);
-    bool has_weather() const { return active_weather_init_ || live_weather_available(); }
-    bool live_weather_available() const {
-        if (!live_available_.load(std::memory_order_acquire)) return false;
-        const int64_t last = live_last_success_utc_.load(std::memory_order_acquire);
-        return last > 0 && static_cast<int64_t>(std::time(nullptr)) - last <= 1800;
-    }
-    int64_t live_weather_age_seconds() const {
-        if (!live_available_.load(std::memory_order_acquire)) return -1;
-        const int64_t last = live_last_success_utc_.load(std::memory_order_acquire);
-        return last > 0 ? std::max<int64_t>(0, static_cast<int64_t>(std::time(nullptr)) - last) : -1;
-    }
+    // Advance the dynamic synoptic model and publish a coherent regional snapshot.
+    void update_field(const Vec3 &sun_dir, double sim_time_sec, bool force = false,
+                      float wx_advance01 = 0.28f, bool paused = false, bool publish = true);
+    bool has_weather() const { return active_weather_init_; }
     void set_solver_seed(uint32_t seed, bool synchronous = false) { solver_seed_ = seed; synchronous_solver_ = synchronous; }
+    // Headless QA/demo captures advance the same model in 15-minute steps so a
+    // full day fits a short timelapse. Gameplay leaves this at zero and consumes
+    // the advancing simulation clock in small 0.25 s steps.
+    void configure_map_export(bool accelerated) { map_export_step_sec_ = accelerated ? 900.0f : 0.25f; }
+    float map_export_step_sec() const { return map_export_step_sec_; }
     void request_outlook();
     void cancel_outlook();
     WeatherOutlook outlook() const;
     WeatherSource model_source() const { return frame_weather_.source; }
     bool has_model() const { return weather_model_ready_ && !frame_weather_.grid.empty(); }
     bool covers(double lat, double lon) const;
+    std::optional<LocalAirSample> sample_published_at(double lat, double lon, double alt_msl_m) const;
+    // X is cloud column cover, Y is surface precipitation in mm/h.
+    std::optional<Vec2> map_cloud_rain_at(double lat, double lon) const;
     const std::vector<WeatherModelHistoryEntry> &model_history() const { return model_history_; }
     void set_manual_weather_override(bool enabled) {
-        if (manual_weather_override_ != enabled) { manual_weather_override_ = enabled; dirty_ = true; }
+        if (manual_weather_override_ == enabled) return;
+        manual_weather_override_ = enabled;
+        if (!enabled) regime_ = WindRegime::PYRENEAN_THERMAL;
+        dirty_ = true;
     }
     bool manual_weather_override() const { return manual_weather_override_; }
 
-    // Interpolated sample from the four-layer regional mesoscale weather field.
+    // Interpolated sample from the logarithmic regional mesoscale weather field.
     // Pass dt_sec > 0 during live flight to step the hardware-seeded Dryden turbulence filter
     // and evaluate spanwise wingtip wind shear along aircraft heading_deg at tas_mps.
     LocalAirSample sample_at(double lat_deg, double lon_deg, double alt_msl_m, const Vec3 &sun_dir,
@@ -263,17 +293,14 @@ public:
     GLuint field_tex() const { return field_tex_; }
     GLuint terrain_field_tex() const { return terrain_field_tex_; }
     uint64_t model_generation() const { return frame_weather_.generation; }
+    double model_solved_time() const { return frame_weather_.solved_time; }
+    const WeatherSnapshot &model_forcing() const { return frame_weather_.forcing; }
     const WeatherMapGrid &map_grid() const { return frame_weather_.map; }
     const WeatherMapGrid &local_map_grid() const { return frame_weather_.local_map; }
     GLuint previous_field_tex() const { return previous_field_tex_; }
     GLuint previous_local_field_tex() const { return previous_local_field_tex_; }
     float field_blend(double sim_time) const;
-    Vec4 domain_bounds() const {
-        if (!weather_textures_ready_) return {};
-        return {static_cast<float>(min_e_), static_cast<float>(min_n_),
-                static_cast<float>(1.0 / std::max(1.0, span_e_)),
-                static_cast<float>(1.0 / std::max(1.0, span_n_))};
-    }
+    Vec4 domain_bounds() const;
 
     const WeatherSnapshot &weather() const { return active_weather_; }
     void set_season(int s) { season_override_ = s; dirty_ = true; }
@@ -281,6 +308,7 @@ public:
     float lightning_flash_at(double east_m, double north_m, double sim_time_sec) const;
 
 private:
+    friend struct WeatherRuntimeCheck;
     struct DynamicCell {
         float east_m = 0.0f, north_m = 0.0f;
         float vel_e = 14.0f, vel_n = 4.0f;
@@ -314,9 +342,12 @@ private:
         bool suppress_dynamic_advance_ = false;
         std::vector<SimWeatherCell> weather_grid_, weather_next_;
         std::vector<CloudSimCell> cloud_sim_, cloud_sim_next_;
-        std::vector<float> weather_rain_flux_, terrain_height_, terrain_slope_e_, terrain_slope_n_;
+        std::vector<float> weather_rain_flux_, terrain_height_, terrain_pressure_factor_, terrain_slope_e_, terrain_slope_n_;
         std::vector<float> flow_slope_e_, flow_slope_n_;
         std::vector<float> terrain_ridge_exposure_, terrain_valley_basin_, weather_worker_climate_field_;
+        std::vector<WeatherSurface> surface_;
+        uint32_t air_mass_seed_ = 0x1725;
+        double air_mass_offset_e_ = 0.0, air_mass_offset_n_ = 0.0;
         WeatherSnapshot weather_worker_active_{}, synoptic_weather_{};
         double min_e_ = 0, min_n_ = 0, span_e_ = 1, span_n_ = 1;
         double weather_anchor_lat_ = 0, anchor_lon = 0, metres_lat = 1, metres_lon = 1;
@@ -325,6 +356,7 @@ private:
         WeatherSource source = WeatherSource::Default;
         Vec3 sun{0, 1, 0};
         WindRegime regime_ = WindRegime::PYRENEAN_THERMAL;
+        int season_override_ = -1;
         std::array<DynamicCell, 6> dyn_cells_{};
         int dyn_cell_count_ = 0;
         std::mt19937 solver_rng_{};
@@ -333,8 +365,11 @@ private:
         void advance_dynamic_cells(float dt, float solar);
         void seed_cloud_sim();
         void step_cloud_sim(float dt, float solar, float dx, float dy);
+        void settle_rain(float dt);
+        void update_inflow(float dt, float dx, float dy, double hours, int season, double year_frac,
+                           const void *syn_tables = nullptr);
         bool step(float dt, const Vec3 &sun_dir, const WeatherSnapshot &forcing,
-                  const std::atomic<bool> *stop_requested = nullptr);
+                  const std::atomic<bool> *stop_requested = nullptr, float step_limit = 0.35f);
     };
 
     struct WeatherPublication {
@@ -351,6 +386,7 @@ private:
         std::array<DynamicCell, 6> cells{};
         int cell_count = 0;
         WeatherSnapshot summary, forcing;
+        Vec3 sun{};
         WeatherSource source = WeatherSource::Default;
         WindRegime regime = WindRegime::PYRENEAN_THERMAL;
         uint64_t generation = 0;
@@ -363,13 +399,19 @@ private:
     };
 
     void latch_weather();
+    LocalAirSample sample_at_impl(double lat, double lon, double alt_msl_m, const Vec3 &sun_dir,
+                                  double sim_time_sec, double dt_sec, double heading_deg, double tas_mps,
+                                  bool use_handoff) const;
     static WeatherModelHistoryEntry summarize(double time, const WeatherSnapshot &weather, const std::string &region,
-                                              const WeatherMapGrid &map);
+                                              const WeatherMapGrid &map, WeatherSource source);
     const WeatherSnapshot &frame_forcing() const {
         return has_model() ? frame_weather_.forcing : synoptic_weather_;
     }
     WindRegime frame_regime() const { return has_model() ? frame_weather_.regime : regime_; }
     void upload_field(double sim_time, bool reset = false);
+    struct RenderTransform { double e_offset, n_offset, e_scale, n_scale; };
+    RenderTransform render_transform() const;
+    Vec4 render_domain_bounds(double e, double n, double span_e, double span_n) const;
     void allocate_weather_textures();
     void allocate_local_weather_textures();
     void initialize_local_weather_model();
@@ -378,7 +420,6 @@ private:
     bool advance_weather_with_refinement(float dt, const Vec3 &sun, const WeatherSnapshot &forcing,
                                          const std::atomic<bool> *stop_requested = nullptr);
     void build_weather_texture_field(const WeatherSolver &solver, std::vector<uint16_t> *field, WeatherMapGrid &map) const;
-    void live_weather_worker();
     void initialize_weather_model();
     bool poll_weather_model_initialization();
     void finish_weather_model_initialization();
@@ -387,19 +428,32 @@ private:
     void stop_weather_worker();
     void publish_weather_model();
     void refresh_climate_field();
+    void build_thermal_surface(WeatherSolver &solver, double west, double south, double width, double height);
+    double compute_terrain_complexity() const;
+    double compute_local_terrain_complexity(double center_lat, double center_lon, double span_m) const;
     static void evaluate_dynamic_cells(const WeatherPublication &frame, double east_m, double north_m, double agl_m,
                                 float &out_cloud_add, float &out_rain_add, float &out_w_add,
                                 float &out_outflow_e, float &out_outflow_n, float &out_tke_add);
     static double distance_inside(const WeatherPublication &frame, double east_m, double north_m);
+    static float local_weather_weight(const WeatherPublication &frame, double east_m, double north_m);
     static SimWeatherCell blend_cells(const SimWeatherCell &a, const SimWeatherCell &b, float weight);
     static SimWeatherCell sample_weather_model(const WeatherPublication &frame, double east_m, double north_m,
                                                double agl_m, bool use_local = true);
 
     const PackReader *pack_ = nullptr;
     std::shared_ptr<const PackReader::WorldFrame> weather_world_frame_;
+    std::vector<uint16_t> climate_elevation_;
+    int climate_width_ = 0, climate_height_ = 0;
+    Vec2 sample_climate_terrain(double latitude, double longitude) const; // Elevation and water fraction.
+    void choose_adaptive_grid();
     WindRegime regime_ = WindRegime::PYRENEAN_THERMAL;
     bool gpu_enabled_ = false;
-    int weather_grid_detail_ = 0; // 0: off, 1: 192^2 local tile, 2: 384^2 local tile
+    // Terrain-adaptive two-level mesh (R0 regional + R1 aircraft-local). No user setting.
+    bool adaptive_local_enabled_ = true;
+    double terrain_complexity_ = 0.0;
+    double local_terrain_complexity_ = 0.0;
+    int local_resolution_ = 192;
+    double local_span_m_ = 8000.0;
     int grid_w_ = GRID_W, grid_h_ = GRID_H;
     int texture_grid_w_ = 0, texture_grid_h_ = 0;
     GLuint local_field_tex_ = 0, local_terrain_tex_ = 0;
@@ -409,22 +463,10 @@ private:
 
     GLuint previous_field_tex_ = 0, previous_local_field_tex_ = 0;
     double field_transition_start_ = -1.0;
-    std::thread live_thread_;
-    mutable std::mutex live_mtx_;
-    std::condition_variable live_cv_;
-    std::atomic<bool> live_stop_{false};
-    std::atomic<bool> live_available_{false};
-    std::atomic<int64_t> live_last_success_utc_{0};
-    double live_elevation_m_ = 0.0;
-    bool live_overlay_applied_ = false;
-    double last_live_climate_refresh_ = -1.0;
-    bool live_enabled_ = false;
-    bool live_force_fetch_ = false;
-    double live_lat_ = 42.1, live_lon_ = -0.3;
+    double active_lat_ = 42.1, active_lon_ = -0.3, active_elevation_m_ = 0.0;
     double last_model_history_sec_ = -1.0;
     std::vector<WeatherModelHistoryEntry> model_history_;
-    WeatherSnapshot live_target_{};
-    WeatherSnapshot synoptic_weather_{}; // Baked/observed boundary conditions fed into the runtime solve
+    WeatherSnapshot synoptic_weather_{}; // Synthesized dynamic boundary conditions fed into the runtime solve
     WeatherSnapshot active_weather_{};
     bool active_weather_init_ = false;
     bool manual_weather_override_ = false;
@@ -449,8 +491,8 @@ private:
     std::atomic<uint64_t> weather_steps_{0}, weather_solve_us_{0}, weather_publish_us_{0};
     std::optional<uint32_t> solver_seed_;
     bool synchronous_solver_ = false;
-    std::string active_region_id_;
-    uint64_t live_request_id_ = 0; // guarded by live_mtx_
+    float map_export_step_sec_ = 0.0f;
+    std::string domain_id_, active_region_id_;
     WeatherOutlook outlook_; // guarded by weather_job_mtx_
     uint64_t outlook_request_id_ = 0;
     bool outlook_requested_ = false;
@@ -479,6 +521,7 @@ private:
     float last_severity_ = -1.0f;
     float last_slot_ = -1.0f;
     double last_update_t_ = -999.0;
+    double last_dynamic_forcing_t_ = -1.0;
     bool dirty_ = true;
     mutable StochasticDrydenFilter dryden_filter_{};
 };

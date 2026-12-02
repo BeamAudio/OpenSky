@@ -23,6 +23,7 @@ in float v_sky_ao;
 in float v_night_light;
 in vec4 v_meta;
 flat in uint v_flags;
+flat in int v_house_style;
 in float v_elev_m;
 in float v_dist;
 
@@ -180,6 +181,29 @@ void main() {
             float eave_sh = 1.0 - smoothstep(eave_h - 0.55, eave_h, y_m) * 0.26;
             col *= eave_sh;
 
+            if (v_house_style != 0 && orm.b <= 0.45) {
+                float luma = clamp(dot(alb, vec3(0.30, 0.59, 0.11)) / 0.32, 0.60, 1.42);
+                if (v_house_style == 1) {
+                    float masonry = 1.0 - smoothstep(2.40, 2.75, y_m);
+                    vec3 plaster = mix(vec3(0.67, 0.62, 0.52), vec3(0.34, 0.29, 0.23), masonry);
+                    float beam = 1.0 - smoothstep(0.06, 0.15, abs(fract(u_tile * 7.0) - 0.5));
+                    float girt = 1.0 - smoothstep(0.05, 0.12, abs(y_m - 3.35));
+                    col = mix(plaster, vec3(0.24, 0.075, 0.045),
+                              max(beam * smoothstep(3.1, 3.6, y_m), girt) * 0.80) * luma;
+                } else if (v_house_style == 2) {
+                    vec3 trim = bhash < 0.33 ? vec3(0.16, 0.32, 0.22) :
+                               bhash < 0.66 ? vec3(0.17, 0.26, 0.43) : vec3(0.37, 0.12, 0.10);
+                    float rail = 1.0 - smoothstep(0.04, 0.09, abs(fract(y_m / 3.12) - 0.34));
+                    float shutters = 1.0 - smoothstep(0.04, 0.10, abs(fract(u_tile * 4.0) - 0.28));
+                    float above_base = smoothstep(2.5, 3.8, y_m);
+                    col = mix(vec3(0.59, 0.54, 0.44), trim, above_base * max(rail * 0.80, shutters * 0.58)) * luma;
+                } else {
+                    vec3 stone = mix(vec3(0.31, 0.30, 0.27), vec3(0.43, 0.40, 0.34), bhash);
+                    float timber = smoothstep(eave_h - 1.20, eave_h - 0.68, y_m);
+                    col = mix(stone, vec3(0.20, 0.12, 0.072), timber * 0.74) * luma;
+                }
+                col *= eave_sh;
+            }
             if (orm.b > 0.45 && v_dist < 4000.0) {
                 vec2 win_cell = floor(cont_uv * vec2(4.0, 2.0));
                 vec2 win_uv = fract(cont_uv * vec2(4.0, 2.0));

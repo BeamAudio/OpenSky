@@ -229,7 +229,6 @@ public:
     void set_parking_brake(bool set) {
         if (set && (!fdm_.state().on_ground || is_chocked_or_tied())) return;
         st_.parking_brake = set;
-        if (!set) st_.service_brake = false;
     }
     const nspain::PistonAircraftSystems &systems() const { return systems_; }
     nspain::PistonAircraftSystems &systems() { return systems_; }
@@ -251,6 +250,7 @@ private:
     void init_avionics_display_texture();
     void init_wiper_mesh();
     void update_wipers(float rdt, float rain_mm);
+    void update_windshield_sim_buffers();
     void step_windshield_sim(int pane, float rdt, float rain_mm, float relative_airspeed,
                              float sim_time_sec, float defrost_clear,
                              const Vec2 &flow_vel, float cross_mps, float propwash);
@@ -389,6 +389,8 @@ private:
     GLuint win_sim_prog_ = 0, win_sim_vao_ = 0;
     // 0 = windshield, 1 = side glass, 2 = rear glass: same PDE model, independent flows.
     GLuint windshield_sim_fbo_[3][2]{}, windshield_sim_tex_[3][2]{};
+    int win_sim_quality_ = -1;
+    int win_sim_requested_quality_ = -1;
     int win_sim_ping_[3]{};
     bool win_sim_valid_[3]{};
     GLint u_ws_flow_ = -1, u_ws_wiper_ = -1, u_ws_env_ = -1, u_ws_pane_ = -1;
@@ -415,6 +417,7 @@ private:
     std::vector<WeatherFlowTrace> weather_flow_traces_;
     double weather_flow_last_time_s_ = -1.0;
     double weather_flow_origin_e_ = 0.0, weather_flow_origin_n_ = 0.0;
+    double weather_flow_anchor_lat_ = 0.0, weather_flow_anchor_lon_ = 0.0;
     double ap_cmd_bank_deg_ = 0.0;
     double ap_cmd_ail_ = 0.0, ap_cmd_elv_ = 0.0, ap_cmd_rud_ = 0.0;
     double ap_cmd_vsi_fpm_ = 0.0, ap_cmd_pitch_deg_ = 2.2;

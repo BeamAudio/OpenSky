@@ -1,10 +1,10 @@
 #include "volumetric_clouds.hpp"
+#include "weather_dynamics.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
-#include <ctime>
 #include <vector>
 
 namespace nsim {
@@ -98,6 +98,10 @@ bool SkyAndClouds::init(const std::string &shader_root, int win_w, int win_h, in
     post_prog_  = compile_program_files(shader_root + "/fullscreen.vert", shader_root + "/post_tonemap.frag");
     refl_prog_  = compile_program_files(shader_root + "/fullscreen.vert", shader_root + "/env_reflect.frag");
     if (!sky_prog_ || !cloud_prog_ || !post_prog_ || !refl_prog_) return false;
+    static_assert(kWeatherLevelCount == 8); // clouds_qres.frag binds two vec4 height groups.
+    glUseProgram(cloud_prog_);
+    glUniform4fv(glGetUniformLocation(cloud_prog_, "u_weather_heights[0]"), 2, kWeatherLevelAglM.data());
+    glUseProgram(0);
     u_sky_inv_vp_  = glGetUniformLocation(sky_prog_, "u_inv_vp");
     u_sky_sun_     = glGetUniformLocation(sky_prog_, "u_sun_dir");
     u_sky_cool_    = glGetUniformLocation(sky_prog_, "u_haze_cool");
@@ -406,115 +410,19 @@ void SkyAndClouds::resize_if_needed(int win_w, int win_h, int quality, int pixel
 }
 
 void SkyAndClouds::update_solar_and_weather(
-    double lat_deg, double lon_deg, double ground_m,
-    int tod_slot, double sim_time_sec, float fog_regime_mult, float wx_advance01,
-    const WeatherSnapshot *baked, int season_override, double day_cycle_elapsed_sec,
+    double ground_m, int tod_slot, double sim_time_sec,
+    const SimulationDateTime &time, const SimulationSun &sun, float fog_regime_mult, float wx_advance01,
+    const WeatherSnapshot *baked,
     const Vec2 *cloud_steer_wind_en_mps,
-    const LocalAirSample *local_air
+    const LocalAirSample *local_air,
+    WeatherSource source
 ) {
     atmo_.fair_vfr = (tod_slot < 0 || (tod_slot >= 0 && tod_slot <= 9));
 
-    std::time_t now_t = std::time(nullptr);
-    std::tm utc{};
-#ifdef _WIN32
-    gmtime_s(&utc, &now_t);
-#else
-    gmtime_r(&now_t, &utc);
-#endif
-    int h = utc.tm_hour, m = utc.tm_min, s = utc.tm_sec;
-    int real_doy = utc.tm_yday + 1;
-    static constexpr int kSeasonRepresentativeDoy[4] = {15, 105, 196, 288};
-    const int initial_doy = (season_override >= 0 && season_override < 4)
-        ? kSeasonRepresentativeDoy[season_override] : real_doy;
-    const double elapsed = std::max(0.0, day_cycle_elapsed_sec >= 0.0 ? day_cycle_elapsed_sec : sim_time_sec);
-    constexpr double kRealSecondsPerGameDay = 5.0 * 60.0 * 60.0;
-    constexpr double kCompressedNightFraction = 0.07; // Each half-night, before dawn and after dusk
-    constexpr double kCompressedDayFraction = 1.0 - kCompressedNightFraction;
-    const double day_count = std::floor(elapsed / kRealSecondsPerGameDay);
-    const double cycle_phase = std::fmod(elapsed / kRealSecondsPerGameDay, 1.0);
-    atmo_.day_cycle_phase = static_cast<float>(cycle_phase);
-    atmo_.simulated_day = 1 + static_cast<int>(day_count);
-    double phi = lat_deg * DEG2RAD_D;
-
-    // Seed the accelerated clock at the current real UTC solar position so the
-    // first frame does not jump. Every later 18,000 wall-clock seconds wraps
-    // exactly one simulated day. The night occupies 14% of that cycle; its
-    // hour angle advances faster while sunrise/sunset still follow latitude
-    // and the seasonal declination.
-    if (tod_slot < 0 && cycle_seed_tod_slot_ >= 0) reset_cycle_clock();
-    if (!cycle_clock_seeded_) {
-        const double start_gamma = (2.0 * PI_D / 365.0) * (static_cast<double>(initial_doy - 1) +
-            (h - 12.0 + (m + s / 60.0) / 60.0) / 24.0);
-        const double start_eqtime = 229.18 * (0.000075 + 0.001868 * std::cos(start_gamma) - 0.032077 * std::sin(start_gamma)
-            - 0.014615 * std::cos(2.0 * start_gamma) - 0.040849 * std::sin(2.0 * start_gamma));
-        const double start_decl = 0.006918 - 0.399912 * std::cos(start_gamma) + 0.070257 * std::sin(start_gamma)
-            - 0.006758 * std::cos(2.0 * start_gamma) + 0.000907 * std::sin(2.0 * start_gamma);
-        const double start_phi = lat_deg * DEG2RAD_D;
-        const double start_tst = std::fmod(h * 60.0 + m + s / 60.0 + start_eqtime + 4.0 * lon_deg + 1440.0, 1440.0);
-        const double start_ha = (start_tst / 4.0 - 180.0) * DEG2RAD_D;
-        const double start_ha_set = std::acos(std::clamp(-std::tan(start_phi) * std::tan(start_decl), -1.0, 1.0));
-        if (start_ha < -start_ha_set) {
-            cycle_seed_phase_ = kCompressedNightFraction * (start_ha + PI_D) / std::max(1e-6, PI_D - start_ha_set);
-        } else if (start_ha > start_ha_set) {
-            cycle_seed_phase_ = kCompressedDayFraction + kCompressedNightFraction *
-                (start_ha - start_ha_set) / std::max(1e-6, PI_D - start_ha_set);
-        } else {
-            cycle_seed_phase_ = kCompressedNightFraction + (1.0 - 2.0 * kCompressedNightFraction) *
-                (start_ha + start_ha_set) / std::max(1e-6, 2.0 * start_ha_set);
-        }
-        cycle_seed_phase_ = std::clamp(cycle_seed_phase_, 0.0, std::nextafter(1.0, 0.0));
-        cycle_seed_phase_ -= cycle_phase;
-        cycle_seed_lon_ = lon_deg;
-        cycle_seed_doy_ = initial_doy;
-        cycle_seed_utc_ = now_t;
-        cycle_clock_seeded_ = true;
-    }
-    // Interactive presets are a jump to that solar phase, not a frozen mode.
-    // QA/capture paths pass -1 and keep the exact fixed sun for repeatability.
-    if (day_cycle_elapsed_sec >= 0.0 && tod_slot >= 0 && cycle_seed_tod_slot_ != tod_slot) {
-        cycle_seed_tod_slot_ = tod_slot;
-        const double preset_phase = tod_slot == 10 ? 0.0
-            : kCompressedNightFraction + (1.0 - 2.0 * kCompressedNightFraction) * (tod_slot + 0.5) / 10.0;
-        cycle_seed_phase_ = preset_phase - cycle_phase;
-        cycle_clock_seeded_ = true;
-    }
-    int doy = cycle_seed_doy_;
-    if (season_override < 0) {
-        const std::time_t simulated_utc = cycle_seed_utc_ + static_cast<std::time_t>(day_count) * 86400;
-        std::tm simulated_date{};
-#ifdef _WIN32
-        gmtime_s(&simulated_date, &simulated_utc);
-#else
-        gmtime_r(&simulated_utc, &simulated_date);
-#endif
-        doy = simulated_date.tm_yday + 1;
-    }
-    const double game_hour = std::fmod(cycle_phase * 24.0, 24.0);
-    const double gamma = (2.0 * PI_D / 365.0) * (static_cast<double>(doy - 1) + (game_hour - 12.0) / 24.0);
-    const double decl = 0.006918 - 0.399912 * std::cos(gamma) + 0.070257 * std::sin(gamma)
-        - 0.006758 * std::cos(2.0 * gamma) + 0.000907 * std::sin(2.0 * gamma);
-    const double ha_set = std::acos(std::clamp(-std::tan(phi) * std::tan(decl), -1.0, 1.0));
-
-    double local_phase = std::fmod(cycle_seed_phase_ + elapsed / kRealSecondsPerGameDay +
-                                   (lon_deg - cycle_seed_lon_) / 360.0 + 1.0, 1.0);
-    double ha;
-    if (local_phase < kCompressedNightFraction) {
-        ha = -PI_D + (local_phase / kCompressedNightFraction) * (PI_D - ha_set);
-    } else if (local_phase < kCompressedDayFraction) {
-        ha = -ha_set + ((local_phase - kCompressedNightFraction) / (1.0 - 2.0 * kCompressedNightFraction)) * (2.0 * ha_set);
-    } else {
-        ha = ha_set + ((local_phase - kCompressedDayFraction) / kCompressedNightFraction) * (PI_D - ha_set);
-    }
-    atmo_.is_night = std::abs(ha) > ha_set;
-
-    double sin_el = std::clamp(std::sin(phi) * std::sin(decl) + std::cos(phi) * std::cos(decl) * std::cos(ha), -1.0, 1.0);
-    double raw_el = std::asin(sin_el) * RAD2DEG_D;
-    atmo_.sun_elev_deg = static_cast<float>(raw_el < 0.0 ? (-9.5 * (1.0 - std::exp(raw_el / 12.0))) : raw_el);
-
-    double east = -std::cos(decl) * std::sin(ha);
-    double north = std::cos(phi) * std::sin(decl) - std::sin(phi) * std::cos(decl) * std::cos(ha);
-    double hl = std::max(1e-4, std::hypot(east, north));
-    east /= hl; north /= hl;
+    atmo_.utc_minute = time.utc_minute();
+    atmo_.sun_dir = sun.direction;
+    atmo_.sun_elev_deg = sun.elevation_deg;
+    atmo_.is_night = sun.is_night;
 
     float wx = std::clamp(wx_advance01, 0.0f, 1.0f);
     if (cloud_advect_time_ < 0.0 || sim_time_sec + 1e-4 < cloud_advect_time_) {
@@ -546,7 +454,6 @@ void SkyAndClouds::update_solar_and_weather(
         cloud_advect_en_.x += cloud_steer_wind_en_.x * adv_dt;
         cloud_advect_en_.y += cloud_steer_wind_en_.y * adv_dt;
     }
-    const bool live_open_meteo = baked && baked->label.rfind("LIVE OPEN-METEO", 0) == 0;
     if (baked) {
         atmo_.cloud_cov = std::clamp(baked->cloud_cov, 0.02f, 0.99f);
         atmo_.precip = baked->precip;
@@ -563,25 +470,12 @@ void SkyAndClouds::update_solar_and_weather(
         atmo_.cloud_thick_m = std::lerp(1450.0f, 2450.0f, wx);
     }
     char tod_tag[32];
-    const bool fixed_preview = day_cycle_elapsed_sec < 0.0;
-    if (fixed_preview && tod_slot >= 0 && tod_slot <= 9) {
-        atmo_.sun_elev_deg = kTodElDeg[tod_slot];
-        atmo_.is_night = false;
-        atmo_.sun_dir = tod_slot_sun_dir(tod_slot);
+    if (tod_slot >= 0 && tod_slot <= 9) {
         std::snprintf(tod_tag, sizeof(tod_tag), "TOD %d %s", tod_slot, kTodLabels[tod_slot]);
-    } else if (fixed_preview && tod_slot == 10) {
-        atmo_.sun_elev_deg = -8.5f;
-        atmo_.is_night = true;
-        float az = 315.0f * DEG2RAD_F;
-        float el = -8.5f * DEG2RAD_F;
-        atmo_.sun_dir = normalize(Vec3(std::sin(az) * std::cos(el), std::sin(el), -std::cos(az) * std::cos(el)));
+    } else if (tod_slot == 10) {
         std::snprintf(tod_tag, sizeof(tod_tag), "NIGHT RT-LIGHTS");
     } else {
-        float er = atmo_.sun_elev_deg * DEG2RAD_F;
-        atmo_.sun_dir = normalize(Vec3(static_cast<float>(east) * std::cos(er), std::sin(er), -static_cast<float>(north) * std::cos(er)));
-        const int cycle_minute = static_cast<int>(cycle_phase * 300.0);
-        std::snprintf(tod_tag, sizeof(tod_tag), "SIM DAY %03d | 5H %02d:%02d",
-            atmo_.simulated_day, cycle_minute / 60, cycle_minute % 60);
+        time.format_utc(tod_tag, sizeof(tod_tag));
     }
 
     float day_t = std::clamp((atmo_.sun_elev_deg + 2.0f) / 7.5f, 0.0f, 1.0f);
@@ -612,12 +506,12 @@ void SkyAndClouds::update_solar_and_weather(
 
     char buf[160];
     const char *wx_tag = (atmo_.precip > 0.65f) ? "STORM!" : (atmo_.precip > 0.18f ? "RAIN+FOG" : (atmo_.cloud_cov > 0.72f ? "OVC" : (atmo_.cloud_cov > 0.46f ? "BKN" : "SCT")));
-    std::snprintf(buf, sizeof(buf), "%s | SUN %+.1f deg | %s %d%% @ %dm%s",
+    std::snprintf(buf, sizeof(buf), "%s | SUN %+.1f deg | %s %d%% @ %dm | %s",
         tod_tag, atmo_.sun_elev_deg, wx_tag,
         static_cast<int>(atmo_.cloud_cov * 100.0f), static_cast<int>(atmo_.cloud_base_m),
-        live_open_meteo ? " | OPEN-METEO INPUT" : " | REGIONAL MODEL");
+        weather_source_label(source));
     atmo_.hud_wx_line = buf;
-    update_reflection_map_if_needed(day_cycle_elapsed_sec >= 0.0 ? elapsed : sim_time_sec);
+    update_reflection_map_if_needed(sim_time_sec);
 }
 
 void SkyAndClouds::update_reflection_map_if_needed(double sim_time_sec) {

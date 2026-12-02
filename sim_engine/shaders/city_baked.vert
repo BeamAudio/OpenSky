@@ -12,6 +12,7 @@ uniform vec3 u_cam_enu; // x=east, y=alt, z=north
 uniform float u_sun_phase10;
 uniform vec2 u_reg_offset = vec2(0.0, 0.0);
 uniform vec2 u_reg_scale  = vec2(1.0, 1.0);
+uniform vec4 u_scenery_style; // Basque west/east/south in world metres, style selector
 
 out vec3 v_world_pos;
 out vec3 v_world_n;
@@ -22,6 +23,7 @@ out float v_sky_ao;
 out float v_night_light;
 out vec4 v_meta;
 flat out uint v_flags;
+flat out int v_house_style;
 out float v_elev_m;
 out float v_dist;
 
@@ -47,6 +49,19 @@ void main() {
     v_uv = a_uv;
     v_meta = a_meta;
     v_flags = uint(a_flags + 0.5);
+    v_house_style = 0;
+    if ((v_flags & 3u) == 0u) {
+        float ground = a_pos.y - a_uv.y;
+        int arch = int(a_meta.z + 0.5);
+        float eave = a_meta.y * (64.0 / 255.0);
+        if (u_scenery_style.w == 1.0 && en_w.x >= u_scenery_style.x &&
+            en_w.x <= u_scenery_style.y && en_w.y >= u_scenery_style.z) {
+            if (ground < 85.0 && arch <= 2 && eave < 17.0) v_house_style = 2; // coastal painted trim
+            else if (arch <= 1 && eave < 11.5 && a_meta.x < 185.0) v_house_style = 1; // baserri
+        } else if (u_scenery_style.w == 2.0 && ground >= 820.0 && arch <= 1 && eave < 13.0) {
+            v_house_style = 3; // Catalan Pyrenees stone village house
+        }
+    }
     v_elev_m = a_pos.y;
     v_dist = length(wpos);
     gl_Position = u_vp * vec4(wpos, 1.0);

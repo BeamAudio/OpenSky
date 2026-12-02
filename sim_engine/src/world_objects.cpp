@@ -1,4 +1,5 @@
 #include "world_objects.hpp"
+#include "regional_scenery.hpp"
 #include "platform_window.hpp"
 
 #define CGLTF_IMPLEMENTATION
@@ -745,6 +746,7 @@ bool WorldObjects::init(const PackReader *pack, const std::string &asset_root, c
     u_city_mb_   = glGetUniformLocation(city_prog_, "u_mtn_bounds");
     u_city_roff_ = glGetUniformLocation(city_prog_, "u_reg_offset");
     u_city_rscl_ = glGetUniformLocation(city_prog_, "u_reg_scale");
+    u_city_style_ = glGetUniformLocation(city_prog_, "u_scenery_style");
 
     u_cfar_vp_   = glGetUniformLocation(city_far_prog_, "u_vp");
     u_cfar_cam_  = glGetUniformLocation(city_far_prog_, "u_cam_enu");
@@ -759,6 +761,7 @@ bool WorldObjects::init(const PackReader *pack, const std::string &asset_root, c
     u_cfar_mb_   = glGetUniformLocation(city_far_prog_, "u_mtn_bounds");
     u_cfar_roff_ = glGetUniformLocation(city_far_prog_, "u_reg_offset");
     u_cfar_rscl_ = glGetUniformLocation(city_far_prog_, "u_reg_scale");
+    u_cfar_style_ = glGetUniformLocation(city_far_prog_, "u_scenery_style");
 
     u_rwy_vp_    = glGetUniformLocation(rwy_prog_, "u_vp");
     u_rwy_cam_   = glGetUniformLocation(rwy_prog_, "u_cam_enu");
@@ -2316,6 +2319,14 @@ void WorldObjects::update_and_render(
                 }
             }
             glBindVertexArray(cr.vao);
+            Vec4 style{};
+            if (cr.region_id == "es_navarra_euskadi") {
+                style = {static_cast<float>((kBasqueWest - pack_->anchor_lon()) * pack_->anchor_m_lon()),
+                         static_cast<float>((kBasqueEast - pack_->anchor_lon()) * pack_->anchor_m_lon()),
+                         static_cast<float>((kBasqueSouth - pack_->anchor_lat()) * pack_->anchor_m_lat()), 1.0f};
+            } else if (cr.region_id == "es_catalonia_pyrenees") {
+                style.w = 2.0f;
+            }
 
             auto draw_chunk_batch = [&](const std::vector<VisChunk> &list) {
                 if (list.empty()) return;
@@ -2351,6 +2362,7 @@ void WorldObjects::update_and_render(
                 glUniform4f(u_city_mb_, mtn_min_e, mtn_min_n, mtn_inv_e, mtn_inv_n);
                 glUniform2f(u_city_roff_, cr.off_e, cr.off_n);
                 glUniform2f(u_city_rscl_, cr.scl_e, cr.scl_n);
+                glUniform4f(u_city_style_, style.x, style.y, style.z, style.w);
                 glBindTextureUnit(0, bldg_alb_);
                 glBindTextureUnit(1, bldg_nrm_);
                 glBindTextureUnit(2, bldg_orm_);
@@ -2375,6 +2387,7 @@ void WorldObjects::update_and_render(
                 glUniform4f(u_cfar_mb_, mtn_min_e, mtn_min_n, mtn_inv_e, mtn_inv_n);
                 glUniform2f(u_cfar_roff_, cr.off_e, cr.off_n);
                 glUniform2f(u_cfar_rscl_, cr.scl_e, cr.scl_n);
+                glUniform4f(u_cfar_style_, style.x, style.y, style.z, style.w);
                 glBindTextureUnit(4, mtn_gi_tex_);
                 draw_chunk_batch(far_ch);
             }

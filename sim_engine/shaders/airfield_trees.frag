@@ -84,7 +84,20 @@ float crown_field(vec3 p, int sp, float seed, float width_scale) {
     float ang = atan(q.z, q.x);
     float bn = bough_noise(q, seed);
 
-    if (sp == 1) { // Pyrenean Scots Pine: broken radiating conifer whorls
+    if (sp == 6 || sp == 7) { // Irregular mountain pine and tall, tapered silver fir.
+        if (q.y < 0.16 || q.y > 1.02) return -1.0;
+        const bool fir = sp == 7;
+        float h = clamp((q.y - 0.16) / 0.86, 0.0, 1.0);
+        float branch = 0.90 + 0.16 * sin(q.y * 22.0 + ang * 3.0 + seed * 9.0);
+        float radius = fir ? mix(0.39, 0.026, pow(h, 0.78))
+                           : mix(0.41, 0.074, pow(h, 1.15));
+        return (radius * branch - r_xz) * 3.0 + bn * (fir ? 0.22 : 0.39);
+    } else if (sp == 4 || sp == 5) { // Broad Atlantic oak and taller oval beech.
+        if (q.y < 0.25 || q.y > 1.04) return -1.0;
+        vec3 radii = sp == 4 ? vec3(0.58, 0.34, 0.56) : vec3(0.39, 0.38, 0.37);
+        vec3 relative = (q - vec3(0.0, sp == 4 ? 0.63 : 0.66, 0.0)) / radii;
+        return 1.0 - length(relative) + bn * (sp == 4 ? 0.40 : 0.28);
+    } else if (sp == 1) { // Pyrenean Scots Pine: broken radiating conifer whorls
         if (q.y < 0.18 || q.y > 1.02) return -1.0;
         float h01 = clamp((q.y - 0.20) / 0.80, 0.0, 1.0);
         float base_rad = mix(0.48, 0.09, pow(h01, 0.85)) * (1.0 - 0.22 * exp(-h01 * 10.0));
@@ -117,6 +130,7 @@ float crown_field(vec3 p, int sp, float seed, float width_scale) {
 
 // Fast 1-tap cylindrical-projected botanical leaf-cluster UV inside species quadrant.
 vec2 leaf_atlas_uv(vec3 p, int sp, float seed) {
+    if (sp >= 4) sp = sp <= 5 ? 0 : 1;
     float freq = (sp == 3) ? 1.80 : ((sp == 1) ? 2.40 : 2.10);
     // Stable 3D projection: combine angle-around-trunk with vertical & radial depth so there is zero stretching.
     float u = fract((atan(p.z, p.x) * 0.48 + length(p.xz) * 0.95) * freq + seed * 3.7);
@@ -154,14 +168,14 @@ void main() {
 
     vec3 env_c = (sp == 3) ? vec3(0.0, 0.42, 0.0) : vec3(0.0, 0.56, 0.0);
     vec3 env_r = (sp == 3) ? vec3(0.84, 0.52, 0.84)
-               : ((sp == 0) ? vec3(0.70, 0.48, 0.70)
-               : ((sp == 1) ? vec3(0.58, 0.50, 0.58) : vec3(0.44, 0.50, 0.44)));
+               : ((sp == 0 || sp == 4) ? vec3(0.74, 0.49, 0.74)
+               : ((sp == 1 || sp >= 6) ? vec3(0.58, 0.50, 0.58) : vec3(0.51, 0.50, 0.51)));
     env_r.xz *= width_scale;
     vec2 env_t = hit_envelope(ro, rd, env_c, 1.0 / env_r);
 
-    float trunk_top = (sp == 1) ? 0.56 : ((sp == 0) ? 0.46 : ((sp == 2) ? 0.48 : 0.0));
-    float trunk_rb  = (sp == 0) ? 0.044 : ((sp == 1) ? 0.036 : 0.032);
-    float trunk_rt  = (sp == 0) ? 0.020 : 0.013;
+    float trunk_top = (sp == 3) ? 0.0 : ((sp == 1 || sp >= 6) ? 0.56 : 0.48);
+    float trunk_rb  = (sp == 0 || sp == 4) ? 0.044 : ((sp == 1) ? 0.036 : 0.032);
+    float trunk_rt  = (sp == 0 || sp == 4) ? 0.020 : 0.013;
     float t_tr = 1e9;
     vec3 n_tr = vec3(0.0, 1.0, 0.0);
     vec2 uv_tr = vec2(0.0);
@@ -254,12 +268,15 @@ void main() {
                     : ((sp == 2) ? vec3(1.06, 1.08, 0.82)  // warmer riverine poplar
                     : ((sp == 3) ? vec3(0.98, 0.96, 0.84)  // dusty maquis shrub
                     : vec3(0.92, 0.97, 0.86)));            // Mediterranean holm oak
+        if (sp == 4) sp_hue = vec3(0.91, 1.03, 0.89);
+        else if (sp == 5) sp_hue = vec3(1.02, 1.06, 0.86);
+        else if (sp >= 6) sp_hue = vec3(0.87, 0.97, 0.94);
         vec3 base_pnoa = pnoa * sp_hue * leaf_detail;
         col = mix(leaf_tex, base_pnoa, 0.78);
 
         // Exact same 4-season response as cdlod_terrain.frag!
         if (u_season == 0) {
-            col *= (sp == 2) ? vec3(0.82, 0.78, 0.68) : vec3(0.90, 0.94, 0.99);
+            col *= (sp == 2 || sp == 4 || sp == 5) ? vec3(0.82, 0.78, 0.68) : vec3(0.90, 0.94, 0.99);
             float snow_w = smoothstep(u_snowline_m - 170.0, u_snowline_m + 120.0, v_ground_msl) *
                            smoothstep(0.35, 0.82, n_world.y);
             col = mix(col, vec3(0.72, 0.78, 0.84), snow_w * 0.65);
@@ -268,7 +285,7 @@ void main() {
         } else if (u_season == 2) {
             col *= vec3(1.035, 0.99, 0.88);
         } else {
-            col *= (sp == 2) ? vec3(1.18, 0.94, 0.52) : vec3(1.04, 0.93, 0.80);
+            col *= (sp == 2 || sp == 4 || sp == 5) ? vec3(1.18, 0.94, 0.52) : vec3(1.04, 0.93, 0.80);
         }
     }
 

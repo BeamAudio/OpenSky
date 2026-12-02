@@ -1211,7 +1211,6 @@ def build_region(args: argparse.Namespace) -> int:
     full_plug = bool(getattr(args, "full", False))
     want_scenery = full_plug or bool(getattr(args, "bake_scenery", False))
     want_cities = full_plug or bool(getattr(args, "bake_cities", False))
-    want_weather = full_plug or bool(getattr(args, "bake_weather", False))
     if not getattr(args, "no_bake", False):
         if getattr(args, "bake_vegetation", True):
             in_spain = (-18.2 <= bbox[0] and bbox[2] <= 4.35 and 27.6 <= bbox[1] and bbox[3] <= 43.8)
@@ -1261,15 +1260,6 @@ def build_region(args: argparse.Namespace) -> int:
                 baked_files["nscity"] = city_out.name
             if sh_out.exists():
                 baked_files["nsshd"] = sh_out.name
-        if want_weather:
-            wx_out = PACKS_DIR / f"{stem_base}_weather.nswx"
-            log(f"[BAKE] Pre-baking ERA5 mesoscale weather states -> {wx_out.name}...")
-            subprocess.run([
-                sys.executable, str(ROOT / "builder" / "bake_weather.py"),
-                "--pack", str(out_path), "--out", str(wx_out),
-            ], check=True)
-            if wx_out.exists():
-                baked_files["nswx"] = wx_out.name
 
     from bake_map_relief import bake as bake_map_relief
     relief_path = bake_map_relief(out_path)
@@ -1342,7 +1332,7 @@ def _discover_installed_regions() -> dict[str, dict[str, Any]]:
                 files["relief"] = relief.name
             for ext, key in (
                 ("_scenery.nsscn", "nsscn"), ("_cities.nscity", "nscity"),
-                ("_city_sh.nsshd", "nsshd"), ("_weather.nswx", "nswx"),
+                ("_city_sh.nsshd", "nsshd"),
             ):
                 cand = PACKS_DIR / f"{stem_base}{ext}"
                 if not cand.exists():
@@ -1368,7 +1358,6 @@ def cmd_list() -> int:
         if "nsscn" in fl: layers.append("OSM-Roads")
         if "nscity" in fl: layers.append("Cities-10TOD")
         if "nsshd" in fl: layers.append("Shadows+NightRT")
-        if "nswx" in fl: layers.append("Weather-ERA5")
         q = info.get("quality", "high")
         print(f"{rid:24s} {q:8s} {info['total_mb']:6.1f} MB {str(info.get('airports', '?')):8s} {','.join(layers) or 'terrain-only':28s} {info.get('name', '')}")
     return 0
@@ -1435,9 +1424,8 @@ def _add_build_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--inset-elev-zooms", default=None)
     p.add_argument("--bake-scenery", action="store_true", help="also build OSM roads & buildings .nsscn")
     p.add_argument("--bake-cities", action="store_true", help="pre-bake 10-TOD exact-polygon cities & shadows")
-    p.add_argument("--bake-weather", action="store_true", help="bake regional 3D ERA5 weather .nswx")
     p.add_argument("--full", "--plug-and-play", dest="full", action="store_true",
-                   help="plug-and-play install: pack + LiDAR + OSM roads/buildings + 10-TOD cities + ERA5 weather + verify")
+                   help="plug-and-play install: pack + LiDAR + OSM roads/buildings + 10-TOD cities + verify")
     p.add_argument("--bake-vegetation", action=argparse.BooleanOptionalAction, default=True,
                    help="bake region-wide IGN LiDAR canopy heights for Spanish regions")
     p.add_argument("--no-night-lights", action="store_true", help="skip ray-traced night local lights bake")

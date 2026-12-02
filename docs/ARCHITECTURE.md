@@ -77,7 +77,7 @@ The game-facing piston systems are in `engine/src/c172_systems.cpp`. They model 
 
 The weather worker consumes fixed inputs, terrain and a world-frame domain, advances its regional grid, then publishes one coherent `WeatherSnapshot`. The snapshot includes region/domain coverage, source, generation and solved simulation time. Consumers use a snapshot instead of reading partially solved worker buffers. A new domain or region generation invalidates results from the old one.
 
-The World menu history and outlook read published model snapshots. Open-Meteo is an optional live boundary input. The worker evolves the local in-game weather; the UI does not present raw provider data as if it were a solved in-game history. Full details and the current resolution limit are in [weather system](WEATHER.md).
+The World menu history and outlook read published model snapshots from the same `RegionalAtmosphere` that drives flight. There is no live boundary input: the worker evolves the in-game weather from a fixed start date and the monotonic clock. Manual source is QA/replay only. Full details and the current resolution limit are in [weather system](WEATHER.md).
 
 ### Rendering order
 
@@ -87,7 +87,7 @@ The renderer consumes the most recently published aircraft and weather state. Re
 
 ## Content pipeline
 
-`builder/` creates region packs from licensed source data. `protocol/pack_format.*` defines `.nspack`; `protocol/weather_format.*` defines `.nswx`. Optional companions include `.relief.png`, `_cities.nscity`, `_city_sh.nsshd` and `_scenery.nsscn`. Installed readers are part of the runtime contract, so retiring a producer does not remove support for existing pack data without a format migration.
+`builder/` creates region packs from licensed source data. `protocol/pack_format.*` defines `.nspack`. Optional companions include `.relief.png`, `_cities.nscity`, `_city_sh.nsshd` and `_scenery.nsscn`. The Iberian climate domain and its coarse geographic data ship with the base game.
 
 The release baseline is one complete game containing both Aragón and Catalunya. Users can install compatible region packs under their user data directory. Generated packs, downloaded imagery, caches, screenshots and temporary bakes must stay outside tracked source.
 

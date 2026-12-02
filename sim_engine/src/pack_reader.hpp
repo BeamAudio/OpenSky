@@ -150,7 +150,6 @@ public:
         std::string pack_path;
         std::string city_path;
         std::string scenery_path;
-        std::string weather_path;
         nspain::PackHeader hdr{};
         FileHandle pack_fd = kInvalidFileHandle;
         double anchor_lat = 42.10, anchor_lon = -0.30;
@@ -190,7 +189,6 @@ public:
     const LoadedRegion *find_region_at(double lat_deg, double lon_deg) const;
     const LoadedRegion *find_region_by_id(const std::string &region_id) const;
     const std::deque<LoadedRegion> &regions() const { return regions_; }
-    std::string active_weather_path(double lat_deg, double lon_deg) const;
 
     double anchor_lat() const { return world_frame_->anchor_lat; }
     double anchor_lon() const { return world_frame_->anchor_lon; }

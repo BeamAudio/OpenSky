@@ -26,11 +26,13 @@ Full bundled third-party license texts live under `LICENSES/`
 The Saitek/Logitech Pro Flight Switch, Multi and Radio panel HID report layouts decoded in `engine/src/saitek_panels.cpp` were cross-checked against the public documentation and MIT/BSD-licensed drivers in [flightgear-saitek-pro-flight-switch-panel-hid-controller](https://github.com/Umleitungen/flightgear-saitek-pro-flight-switch-panel-hid-controller) (MIT) and [saitek-plugin-xplane](https://github.com/saitek-xplane/saitek-plugin-xplane) (BSD-3-Clause), plus [SaitekRadio](https://github.com/daibach142/SaitekRadio) (MIT). No source code from those projects is vendored here; only documented bit/report assignments are reproduced.
 
 ## Libraries
+
+Weather is generated in-game by `RegionalAtmosphere` with bundled geographic data and an offline climate model.
+
 | Component | License | Notes |
 |---|---|---|
 | JSBSim | LGPL-2.1-or-later | Upstream source pinned in `engine/thirdparty/jsbsim/UPSTREAM.md`, built as a separate `libJSBSim.so.1` by `sim_engine/Makefile`. `nspain_sim` links dynamically with `$ORIGIN` rpath; no static LGPL linking. License text: `engine/thirdparty/jsbsim/COPYING.LGPL-2.1`. |
 | cgltf, stb_image, stb_image_write, stb_easy_font, miniz_tinfl, KHR/glcorearb | MIT / Public Domain | Headers under `sim_engine/third_party/`. |
-| Open-Meteo | CC BY 4.0 (data, non-commercial API free tier) | Optional live boundary input; attribution is shown in-game. Data licensing and API service terms are separate (the public free tier is for non-commercial evaluation/personal use; disable live weather with `./run_sim.sh --no-live-weather` for commercial deployments). Check [Open-Meteo API terms](https://open-meteo.com/en/terms) and [data license](https://open-meteo.com/en/licence). |
 
 ## Geospatial Data
 | Source | License | Obligations |
@@ -38,6 +40,7 @@ The Saitek/Logitech Pro Flight Switch, Multi and Radio panel HID report layouts 
 | IGN Spain PNOA / MDT05 / MDT25 / INSPIRE Hidrografía | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | Attribution "© Instituto Geográfico Nacional de España" must appear in generated pack manifests **and** in the runtime UI. `builder/test_pack.py` enforces this. |
 | OpenStreetMap buildings & roads | ODbL 1.0 | **Share-alike**: any distributed `.nsscn` / `.nscity` derived database must be offered under ODbL with © OpenStreetMap contributors attribution. Do not place it under MIT. |
 | OurAirports | Public Domain | None. |
+| NOAA NCEI ETOPO 2022 | [CC0 1.0](https://www.ncei.noaa.gov/metadata/geoportal/rest/metadata/item/gov.noaa.ngdc.mgg.dem%3Aetopo_2022/html) | `game/assets/weather/iberia_etopo60.png` crops the [60 arc-second surface grid](https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/60s/60s_surface_elev_gtif/ETOPO_2022_v1_60s_N90W180_surface.tif) and encodes ocean and land elevations for the offline Iberian weather mesh. Cite [NOAA NCEI 2022](https://doi.org/10.25921/fd45-gt74). |
 | Natural Earth (1:50m land) | [Public Domain](https://www.naturalearthdata.com/about/terms-of-use/) | The globe uses a rasterized land mask from the Natural Earth 5.1.2 vector release. |
 | Poly Haven PBR textures | CC0 1.0 | None. |
 | AWS Terrarium (border DEM fallback) | Open data (Copernicus/SRTM) | Attribution outside Spain only. |
@@ -47,7 +50,7 @@ and build artifacts are gitignored, so no unlicensed imagery is committed.
 
 ## Frontend Typography
 
-The interface bitmap atlas was rendered from Inter Medium by the Inter Project Authors. The source font is distributed under the [SIL Open Font License 1.1](https://github.com/rsms/inter/blob/master/LICENSE.txt).
+The interface and HUD bitmap atlases are rendered from League Spartan SemiBold by the League Spartan Project Authors. The variable font source and its SIL Open Font License 1.1 are included at `game/assets/ui/LeagueSpartan[wght].ttf` and `LICENSES/LeagueSpartan-OFL.txt`; upstream: [Google Fonts](https://github.com/google/fonts/tree/main/ofl/leaguespartan).
 
 ## 3D Aircraft Model
 - **Exterior Aircraft Model (`game/assets/models/aircraft/c172s_exterior.glb`)**

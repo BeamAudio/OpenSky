@@ -18,6 +18,6 @@ The cockpit and the architecture/vegetation models are generated from checked-in
 
 ## Runtime services and data
 
-Open-Meteo is an optional live boundary input. Its data attribution appears in-game; its data license and API service terms are separate. Use `./run_sim.sh --no-live-weather` to disable live weather. Online PNOA imagery can be disabled separately with Settings or `./run_sim.sh --online-ortho off`.
+Weather is generated in-game and is fully offline; no live weather service or API terms apply. Online PNOA imagery can be disabled separately with Settings or `./run_sim.sh --online-ortho off`.
 
 Any distributed OSM-derived region pack must carry ODbL attribution and its share-alike terms. Keep the required IGN attribution with PNOA and elevation data. Recheck provider terms against the actual release contents.

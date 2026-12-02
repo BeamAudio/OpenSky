@@ -33,15 +33,15 @@ public:
     void draw_menu(AircraftAndHud &aircraft, SkyAndClouds &sky, const PlatformWindow &win,
                    bool preparing_airfield, int &time_of_day,
                    RegionalAtmosphere *reg_atmo = nullptr, double sim_time_sec = 0.0);
+    void focus_weather(const Vec4 &geo);
     void focus_map(const AirportInfo &airport) { focus_airport(airport, 48.0f); }
     void set_demo_view(int page_idx, double lat, double lon, float zoom, const std::string &selected_ap = "", bool show_weather = true);
     void add_demo_route_airport(const AirportInfo &airport);
     void set_demo_walk(double lat, double lon, double alt, float yaw, float pitch, bool inspecting = false);
     bool capture_world(AircraftAndHud &aircraft, SkyAndClouds &sky, const PlatformWindow &win,
-                       int &time_of_day, RegionalAtmosphere *weather, const std::string &path);
+                       int &time_of_day, RegionalAtmosphere *weather, const std::string &path, double sim_time_sec = 0.0);
     void draw_walk(AircraftAndHud &aircraft, const PlatformWindow &win,
-                   const RegionalAtmosphere *reg_atmo = nullptr, const AtmosphereState *atmo = nullptr,
-                   double sim_time_sec = 0.0);
+                   const RegionalAtmosphere *reg_atmo = nullptr);
     void draw_navigation(AircraftAndHud &aircraft, const PlatformWindow &win);
     ReplayAction draw_replay_bar(AircraftAndHud &aircraft, const PlatformWindow &win,
                                  const std::string &title, double cur_t, double total_t,
@@ -63,7 +63,7 @@ public:
     void step_flight(AircraftAndHud &aircraft, double dt);
     void open_airport(const AirportInfo &airport, const LocalAirSample *parked_weather = nullptr);
     void board(AircraftAndHud &aircraft, double ambient_temp_c = 15.0);
-    void park(AircraftAndHud &aircraft, const AirportInfo &airport);
+    bool park(AircraftAndHud &aircraft, const AirportInfo &airport);
     void save_profile() const;
 
     const AirportInfo *parked_airport() const;
@@ -83,7 +83,7 @@ private:
     enum class WalkStation { Nose = 0, LeftWing, RightWing, Gear, Tail, Door };
     using RoutePoint = FleetRoutePoint;
     void draw_world(AircraftAndHud &aircraft, const PlatformWindow &win,
-                    RegionalAtmosphere *reg_atmo, const AtmosphereState *atmo, double sim_time_sec);
+                    RegionalAtmosphere *reg_atmo, double sim_time_sec);
     void draw_logbook(AircraftAndHud &aircraft);
     void draw_settings(AircraftAndHud &aircraft, int &time_of_day, RegionalAtmosphere *reg_atmo);
     void draw_controls(AircraftAndHud &aircraft);
@@ -118,7 +118,7 @@ private:
     std::shared_ptr<const WeatherMapGrid> displayed_forecast_;
     int forecast_lead_ = -1;
     GLint globe_uniform_ = -1, region_count_uniform_ = -1, aspect_uniform_ = -1;
-    GLint wx_geo_uniform_ = -1, wx_local_geo_uniform_ = -1;
+    GLint wx_geo_uniform_ = -1, wx_local_geo_uniform_ = -1, wx_local_span_uniform_ = -1;
     GLint wx_wind_uniform_ = -1, wx_cloud_rain_uniform_ = -1, wx_time_uniform_ = -1;
     int region_count_ = 0;
     Page page_ = Page::World;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render quick visual previews of .nspack and .nswx for the GUI/compiler."""
+"""Render quick visual previews of .nspack for the GUI/compiler."""
 
 from __future__ import annotations
 
@@ -231,16 +231,11 @@ def inspect_installed_modules(packs_dir: Path | None = None, cache_dir: Path | N
                 if scn_p:
                     scn_meta = {"path": scn_p.name, "size_mb": round(scn_p.stat().st_size / 1e6, 2)}
 
-                wx_meta = None
-                wx_p = _find_comp("_weather.nswx")
-                if wx_p:
-                    wx_meta = {"path": wx_p.name, "size_mb": round(wx_p.stat().st_size / 1e6, 2), "states": 220}
-
                 max_img_z = max((s["z"] for s in layers_out["imagery"]["zooms"]), default=10)
                 max_elev_z = max((s["z"] for s in layers_out["elevation"]["zooms"]), default=10)
                 qual = reg_e.get("quality") or _infer_quality_label(max_img_z, max_elev_z, sh_meta["res"] if sh_meta else None)
                 total_mb = p.stat().st_size / 1e6 + sum(
-                    float(x["size_mb"]) for x in (sh_meta, city_meta, scn_meta, wx_meta) if x
+                    float(x["size_mb"]) for x in (sh_meta, city_meta, scn_meta) if x
                 )
 
                 airports = [
@@ -267,7 +262,6 @@ def inspect_installed_modules(packs_dir: Path | None = None, cache_dir: Path | N
                     "city_shadows": sh_meta,
                     "cities": city_meta,
                     "scenery": scn_meta,
-                    "weather": wx_meta,
                 })
 
     # Inspect Live Online Tile Cache (cache/online_tiles/pnoa_z{z}_{x}_{y}.jpg)
@@ -715,73 +709,3 @@ def render_pack_elevation_heatmap(pack_path: Path, out_png: Path, max_dim: int =
         out_png.parent.mkdir(parents=True, exist_ok=True)
         Image.fromarray(img).save(out_png)
         return out_png
-
-
-def render_nswx_previews(nswx_path: Path, out_dir: Path, season: int = 2, slot: int = 5, wtype: int = 0) -> list[Path]:
-    """Generate heatmaps for u,v,w,cloud per level and a wind vector map (level 1)."""
-    from protocol.weather_format import (
-        GRID_H, GRID_W, LEVELS, LEVEL_AGL_M,
-        HEADER_SIZE, STATE_SIZE, CHAN_HI, CHAN_LO,
-    )
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    data = nswx_path.read_bytes()
-    if len(data) < HEADER_SIZE + STATE_SIZE * 220:
-        return []
-    entries_off = HEADER_SIZE
-    idx = (season * 11 + slot) * 5 + wtype
-    entry_base = entries_off + idx * STATE_SIZE
-    fields = struct.unpack_from("<4IQ16f32s", data, entry_base)
-    comp_size = int(fields[3])
-    offset = int(fields[4])
-    comp = data[offset: offset + comp_size]
-    raw_sz = LEVELS * GRID_H * GRID_W * 4
-    raw = zlib.decompress(comp, wbits=15)
-    if len(raw) != raw_sz:
-        return []
-    arr = np.frombuffer(raw, dtype=np.uint8).reshape((LEVELS, GRID_H, GRID_W, 4)).astype(np.float32)
-    for ch in range(4):
-        lo, hi = CHAN_LO[ch], CHAN_HI[ch]
-        arr[:, :, :, ch] = lo + arr[:, :, :, ch] / 255.0 * (hi - lo)
-
-    import matplotlib.pyplot as plt
-    written: list[Path] = []
-    ch_names = ["u_mps (east+)", "v_mps (north+)", "w_mps (up+)", "cloud_delta"]
-    for lev in range(LEVELS):
-        for ch in range(4):
-            fig, ax = plt.subplots(figsize=(8, 6))
-            d = arr[lev, :, :, ch]
-            if ch == 2:
-                vmax = max(0.5, float(np.percentile(np.abs(d), 99)))
-                im = ax.imshow(d, origin="lower", cmap="RdBu_r", vmin=-vmax, vmax=vmax)
-            elif ch == 3:
-                im = ax.imshow(d, origin="lower", cmap="BrBG", vmin=-1, vmax=1)
-            else:
-                mx = max(0.5, float(np.percentile(np.abs(d), 99)))
-                im = ax.imshow(d, origin="lower", cmap="RdBu_r", vmin=-mx, vmax=mx)
-            ax.set_title(f"NSWX {nswx_path.stem}\nS{season} T{slot} W{wtype} | L{lev} {LEVEL_AGL_M[lev]}m AGL — {ch_names[ch]}")
-            plt.colorbar(im, ax=ax, shrink=0.8)
-            out = out_dir / f"nswx_L{lev}_{['u','v','w','cloud'][ch]}.png"
-            fig.tight_layout()
-            fig.savefig(out, dpi=140)
-            plt.close(fig)
-            written.append(out)
-
-    levm = 1
-    u = arr[levm, :, :, 0]
-    v = arr[levm, :, :, 1]
-    step = max(1, GRID_H // 24)
-    ys, xs = np.mgrid[0:GRID_H:step, 0:GRID_W:step]
-    uu, vv = u[::step, ::step], v[::step, ::step]
-    fig, ax = plt.subplots(figsize=(9, 7))
-    spd = np.hypot(u, v)
-    im = ax.imshow(spd, origin="lower", cmap="viridis")
-    ax.quiver(xs, ys, uu, vv, color="white", alpha=0.85, scale=None, width=0.0035)
-    ax.set_title(f"Wind speed + vectors (L{levm}, {LEVEL_AGL_M[levm]}m AGL) — baked blended state")
-    plt.colorbar(im, ax=ax, label="speed (m/s)", shrink=0.8)
-    outv = out_dir / "nswx_wind_vectors.png"
-    fig.tight_layout()
-    fig.savefig(outv, dpi=140)
-    plt.close(fig)
-    written.append(outv)
-    return written

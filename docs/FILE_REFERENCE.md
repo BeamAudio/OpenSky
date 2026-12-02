@@ -55,7 +55,6 @@ In grouped asset rows, filenames following the first path use the same parent di
 | `builder/gui_server.py` | Local HTTP service that bridges the editor UI to builder actions. |
 | `builder/build_scenery.py` | Bakes terrain, imagery and core region scenery into the pack format. |
 | `builder/airports.py` | Imports and normalizes airport and runway inputs. |
-| `builder/bake_weather.py` | Creates regional `.nswx` weather libraries with provenance. |
 | `builder/bake_map_relief.py` | Produces `.relief.png` sidecars for World-menu elevation shading. |
 | `builder/bake_static_cities.py` | Bakes OSM building, road and city chunks for runtime streaming. |
 | `builder/bake_vegetation.py` | Processes vegetation/canopy inputs for region packs. |
@@ -83,8 +82,6 @@ In grouped asset rows, filenames following the first path use the same parent di
 |---|---|
 | `protocol/pack_format.h` | C++ definitions for the `.nspack` binary format. |
 | `protocol/pack_format.py` | Python writer/reader definitions matching the C++ pack format. |
-| `protocol/weather_format.h` | C++ definitions for the `.nswx` weather library format. |
-| `protocol/weather_format.py` | Python writer/reader definitions matching the C++ weather format. |
 
 Change the paired Python and C++ format implementations together. Preserve the runtime reader for installed packs when changing builder outputs.
 
@@ -139,8 +136,6 @@ Change the paired Python and C++ format implementations together. Preserve the r
 | `sim_engine/src/frontend_font_metrics.hpp` | Glyph advance metrics for the bitmap frontend font. |
 | `sim_engine/src/regional_atmosphere.hpp` | Weather model, input, snapshot, outlook and worker interfaces. |
 | `sim_engine/src/regional_atmosphere.cpp` | Regional weather solver, terrain exposure, domain generations and snapshot publication. |
-| `sim_engine/src/weather_library.hpp` | Baked weather records and provenance interface. |
-| `sim_engine/src/weather_library.cpp` | `.nswx` loading, baked boundary inputs and source metadata. |
 | `sim_engine/src/volumetric_clouds.hpp` | Sky/cloud renderer, weather textures and post-processing interface. |
 | `sim_engine/src/volumetric_clouds.cpp` | Atmosphere textures, volumetric cloud rendering and scene resolve. |
 | `sim_engine/src/world_objects.hpp` | City, building, road and landmark renderer interface. |
@@ -239,7 +234,6 @@ The tables above explain subsystem responsibilities. This expanded index names e
 | `builder/bake_map_relief.py` | Produces `.relief.png` sidecars for World-menu elevation shading. |
 | `builder/bake_static_cities.py` | Bakes OSM building, road and city chunks for runtime streaming. |
 | `builder/bake_vegetation.py` | Processes vegetation/canopy inputs for region packs. |
-| `builder/bake_weather.py` | Creates regional `.nswx` weather libraries with provenance. |
 | `builder/build_region.py` | Main regional pack build command and preset/custom-region orchestration. |
 | `builder/build_region_gui.html` | World Editor browser interface. |
 | `builder/build_region_gui.py` | Local GUI entry point for selecting region sources and build options. |
@@ -646,8 +640,6 @@ The tables above explain subsystem responsibilities. This expanded index names e
 | `packaging/linux/opensky-vfr.svg` | Linux application icon. |
 | `protocol/pack_format.h` | C++ definitions for the `.nspack` binary format. |
 | `protocol/pack_format.py` | Python writer/reader definitions matching the C++ pack format. |
-| `protocol/weather_format.h` | C++ definitions for the `.nswx` weather library format. |
-| `protocol/weather_format.py` | Python writer/reader definitions matching the C++ weather format. |
 | `run_builder.sh` | Project build, launcher, package metadata or configuration; see README and the relevant guide. |
 | `run_custom_sim.sh` | Project build, launcher, package metadata or configuration; see README and the relevant guide. |
 | `run_sim.sh` | Project build, launcher, package metadata or configuration; see README and the relevant guide. |
@@ -732,8 +724,6 @@ The tables above explain subsystem responsibilities. This expanded index names e
 | `sim_engine/src/simulation_clock.hpp` | Fixed 120 Hz simulation-time accumulator. |
 | `sim_engine/src/volumetric_clouds.cpp` | Atmosphere textures, volumetric cloud rendering and scene resolve. |
 | `sim_engine/src/volumetric_clouds.hpp` | Sky/cloud renderer, weather textures and post-processing interface. |
-| `sim_engine/src/weather_library.cpp` | `.nswx` loading, baked boundary inputs and source metadata. |
-| `sim_engine/src/weather_library.hpp` | Baked weather records and provenance interface. |
 | `sim_engine/src/world_objects.cpp` | Baked scenery indexing, visibility and local GPU streaming. |
 | `sim_engine/src/world_objects.hpp` | City, building, road and landmark renderer interface. |
 | `sim_engine/third_party/GL/glcorearb.h` | Khronos OpenGL definitions and platform types. |

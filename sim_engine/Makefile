@@ -37,7 +37,6 @@ SRCS := \
 	src/cdlod_terrain.cpp \
 	src/volumetric_clouds.cpp \
 	src/regional_atmosphere.cpp \
-	src/weather_library.cpp \
 	src/world_objects.cpp \
 	src/living_traffic.cpp \
 	src/airfield_vegetation.cpp \

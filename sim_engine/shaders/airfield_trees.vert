@@ -39,7 +39,8 @@ void main() {
     // Gently sink distant crowns into the rising terrain-canopy height as they dissolve out.
     float H = t.pos_h.w * mix(0.68, 1.0, smoothstep(0.0, 0.65, fade));
     // Tight species bounding radius in unit tree space (covers irregular boughs & width variation).
-    float rad_u = (sp == 3) ? 0.94 : ((sp == 0) ? 0.80 : ((sp == 1) ? 0.68 : 0.50));
+    float rad_u = (sp == 3) ? 0.94 : ((sp == 0 || sp == 4) ? 0.86 :
+                  ((sp == 1 || sp >= 5) ? 0.70 : 0.50));
     float cy_u  = (sp == 3) ? 0.44 : 0.54;
     float bound_r = length(vec2(rad_u, 0.56)) * H;
 

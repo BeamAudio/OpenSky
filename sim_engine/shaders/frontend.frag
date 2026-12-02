@@ -11,6 +11,7 @@ uniform float u_aspect;
 uniform int u_region_count;
 uniform vec4 u_wx_geo; // lon_min, lat_min, inv_lon_span, inv_lat_span of the published model
 uniform vec4 u_local_wx_geo;
+uniform vec2 u_local_wx_span_m;
 uniform bool u_wx_wind;
 uniform bool u_wx_cloud_rain;
 uniform float u_wx_time;
@@ -30,8 +31,8 @@ bool sample_model(vec2 deg, out vec4 wx) {
     if (u_wx_geo.z <= 0.0 || any(lessThan(uv, vec2(0))) || any(greaterThan(uv, vec2(1)))) return false;
     wx = textureLod(u_wx_field, grid_uv(uv, textureSize(u_wx_field, 0)), 0.0);
     vec2 local = (deg - u_local_wx_geo.xy) * u_local_wx_geo.zw;
-    vec2 edge = min(local, 1.0 - local);
-    float weight = smoothstep(0.0, 0.16, min(edge.x, edge.y));
+    vec2 edge_m = min(local, 1.0 - local) * u_local_wx_span_m;
+    float weight = smoothstep(600.0, 2200.0, min(edge_m.x, edge_m.y));
     if (weight > 0.0)
         wx = mix(wx, textureLod(u_local_wx_field, grid_uv(local, textureSize(u_local_wx_field, 0)), 0.0), weight);
     return true;
@@ -140,33 +141,36 @@ void main() {
                                           geo_dx * texture_scale, geo_dy * texture_scale);
                 color = mix(color, relief.rgb, relief.a * land);
             }
-            // Use one coordinate scale for the whole view so seeds don't slide sideways with latitude.
-            float cos_lat = max(0.25, cos(u_globe.x));
-            if (u_wx_cloud_rain) {
-                vec4 wx;
-                if (sample_model(degrees, wx)) {
-                    color = mix(color, vec3(.89, .93, .97), .65 * clamp(wx.z, 0.0, 1.0));
-                    vec3 precip = mix(vec3(.17,.71,.56), vec3(.98,.76,.20), smoothstep(.2, 8.0, wx.w));
-                    precip = mix(precip, vec3(.94,.24,.28), smoothstep(8.0, 28.0, wx.w));
-                    color = mix(color, precip, .62 * smoothstep(.02, 1.2, wx.w) + .16 * smoothstep(8.0, 28.0, wx.w));
-                }
+        }
+        // Weather coverage follows the published grid even where there is no installed relief.
+        // Use one coordinate scale for the whole view so seeds don't slide sideways with latitude.
+        float cos_lat = max(0.25, cos(u_globe.x));
+        if (u_wx_cloud_rain) {
+            vec4 wx;
+            if (sample_model(degrees, wx)) {
+                color = mix(color, vec3(.89, .93, .97), .65 * clamp(wx.z, 0.0, 1.0));
+                vec3 precip = mix(vec3(.17,.71,.56), vec3(.98,.76,.20), smoothstep(.2, 8.0, wx.w));
+                precip = mix(precip, vec3(.94,.24,.28), smoothstep(8.0, 28.0, wx.w));
+                float light_rain = .30 * smoothstep(.05, .65, wx.w);
+                float stronger_rain = .38 * smoothstep(.65, 6.5, wx.w) + .17 * smoothstep(8.0, 28.0, wx.w);
+                color = mix(color, precip, light_rain + stronger_rain);
             }
-            if (u_wx_wind) {
-                vec2 wind;
-                if (sample_wind(degrees, wind)) {
-                    // Dual-octave zoom-adaptive flowmap streamlines stay crisp from globe to valley zoom.
-                    vec2 mpos = vec2(degrees.x * cos_lat, degrees.y);
-                    float target_cell = clamp(2.2 / max(0.45, u_globe.z), 0.018, 0.48);
-                    float oct_f = log2(target_cell);
-                    float oct0 = floor(oct_f);
-                    float blend = fract(oct_f);
-                    float cell0 = exp2(oct0);
-                    float f0 = flow_streaks(mpos, cos_lat, cell0, u_wx_time);
-                    float f1 = flow_streaks(mpos, cos_lat, cell0 * 2.0, u_wx_time * 0.72);
-                    float flow = mix(f0, f1, blend);
-                    vec3 streak_col = mix(wind_palette(length(wind)), vec3(0.96, 0.99, 1.0), 0.40);
-                    color = mix(color, streak_col, clamp(flow * 0.94, 0.0, 0.96));
-                }
+        }
+        if (u_wx_wind) {
+            vec2 wind;
+            if (sample_wind(degrees, wind)) {
+                // Dual-octave zoom-adaptive flowmap streamlines stay crisp from globe to valley zoom.
+                vec2 mpos = vec2(degrees.x * cos_lat, degrees.y);
+                float target_cell = clamp(2.2 / max(0.45, u_globe.z), 0.018, 0.48);
+                float oct_f = log2(target_cell);
+                float oct0 = floor(oct_f);
+                float blend = fract(oct_f);
+                float cell0 = exp2(oct0);
+                float f0 = flow_streaks(mpos, cos_lat, cell0, u_wx_time);
+                float f1 = flow_streaks(mpos, cos_lat, cell0 * 2.0, u_wx_time * 0.72);
+                float flow = mix(f0, f1, blend);
+                vec3 streak_col = mix(wind_palette(length(wind)), vec3(0.96, 0.99, 1.0), 0.40);
+                color = mix(color, streak_col, clamp(flow * 0.94, 0.0, 0.96));
             }
         }
         vec2 grid = degrees / (u_globe.z < 4.0 ? 15.0 : 1.0);

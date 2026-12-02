@@ -20,6 +20,7 @@ in float v_sky_ao;
 in float v_night_light;
 in vec4 v_meta;
 flat in uint v_flags;
+flat in int v_house_style;
 in float v_elev_m;
 in float v_dist;
 
@@ -52,6 +53,9 @@ void main() {
         vec3 base_w = (style == 0 || style == 6) ? vec3(0.34, 0.18, 0.13)
                     : ((style == 2 || style == 7) ? vec3(0.42, 0.41, 0.39)
                     : ((style == 4) ? vec3(0.44, 0.28, 0.22) : vec3(0.41, 0.36, 0.28)));
+        if (v_house_style == 1) base_w = vec3(0.55, 0.49, 0.40);
+        else if (v_house_style == 2) base_w = vec3(0.52, 0.47, 0.39);
+        else if (v_house_style == 3) base_w = vec3(0.38, 0.36, 0.31);
         float story_band = 0.88 + 0.18 * step(0.42, fract(v_uv.y * 0.32));
         col = base_w * (0.86 + 0.26 * bhash) * story_band;
         if (night_t > 0.01) {

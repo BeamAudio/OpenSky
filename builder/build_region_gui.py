@@ -83,12 +83,9 @@ class PackCompilerGUI:
         nb.pack(fill="both", expand=True, padx=8, pady=8)
 
         self.tab_pack = ttk.Frame(nb)
-        self.tab_weather = ttk.Frame(nb)
         nb.add(self.tab_pack, text="Module Manager + Compiler")
-        nb.add(self.tab_weather, text="Weather library (.nswx)")
 
         self._build_pack_tab()
-        self._build_weather_tab()
         self._build_log(root)
 
         self.log_q: queue.Queue[tuple[str, Any]] = queue.Queue()
@@ -166,16 +163,14 @@ class PackCompilerGUI:
 
         opt = ttk.LabelFrame(left, text="Baking steps (optional post-processing)")
         opt.pack(fill="x", padx=4, pady=4)
-        self.bake_weather_var = tk.BooleanVar(value=True)
         self.bake_cities_var = tk.BooleanVar(value=False)
         self.bake_scenery_var = tk.BooleanVar(value=False)
         self.bake_vegetation_var = tk.BooleanVar(value=True)
         self.no_night_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(opt, text="Bake weather library (.nswx) first", variable=self.bake_weather_var).grid(row=0, column=0, sticky="w", padx=4, pady=1)
-        ttk.Checkbutton(opt, text="Pre-bake cities + 10-TOD shadows/night RT", variable=self.bake_cities_var).grid(row=1, column=0, sticky="w", padx=4, pady=1)
-        ttk.Checkbutton(opt, text="Pre-bake OSM roads/buildings (.nsscn)", variable=self.bake_scenery_var).grid(row=2, column=0, sticky="w", padx=4, pady=1)
-        ttk.Checkbutton(opt, text="Skip night lights bake", variable=self.no_night_var).grid(row=3, column=0, sticky="w", padx=4, pady=1)
-        ttk.Checkbutton(opt, text="Bake LiDAR canopy across the whole region", variable=self.bake_vegetation_var).grid(row=4, column=0, sticky="w", padx=4, pady=1)
+        ttk.Checkbutton(opt, text="Pre-bake cities + 10-TOD shadows/night RT", variable=self.bake_cities_var).grid(row=0, column=0, sticky="w", padx=4, pady=1)
+        ttk.Checkbutton(opt, text="Pre-bake OSM roads/buildings (.nsscn)", variable=self.bake_scenery_var).grid(row=1, column=0, sticky="w", padx=4, pady=1)
+        ttk.Checkbutton(opt, text="Skip night lights bake", variable=self.no_night_var).grid(row=2, column=0, sticky="w", padx=4, pady=1)
+        ttk.Checkbutton(opt, text="Bake LiDAR canopy across the whole region", variable=self.bake_vegetation_var).grid(row=3, column=0, sticky="w", padx=4, pady=1)
 
         btns = ttk.Frame(left)
         btns.pack(fill="x", padx=4, pady=4)
@@ -245,26 +240,6 @@ class PackCompilerGUI:
         self.preview_label = ttk.Label(pv_frame, text="", anchor="center")
         self.preview_label.pack(fill="both", expand=True)
         self._refresh_pack_contents()
-
-    def _build_weather_tab(self) -> None:
-        f = self.tab_weather
-        info = ttk.LabelFrame(f, text="ERA5-calibrated mesoscale state library (.nswx)")
-        info.pack(fill="x", padx=6, pady=6)
-        ttk.Label(
-            info,
-            text=(
-                "Builds packs/es_aragon_weather.nswx from real ERA5 reanalysis (Open-Meteo archive),\n"
-                "solved offline (terrain flow, waves, slope circulation, LCL clouds).\n"
-                "All actions below run from this GUI (no terminal needed)."
-            ),
-            justify="left",
-        ).pack(anchor="w", padx=8, pady=6)
-        btns = ttk.Frame(f)
-        btns.pack(fill="x", padx=6, pady=8)
-        ttk.Button(btns, text="Self-test weather solvers", command=self._wx_selftest).pack(side="left", padx=4)
-        ttk.Button(btns, text="Bake weather library (fetch/cache ERA5)", command=lambda: self._wx_bake(offline=False)).pack(side="left", padx=4)
-        ttk.Button(btns, text="Bake weather library (offline/cache only)", command=lambda: self._wx_bake(offline=True)).pack(side="left", padx=4)
-        ttk.Button(btns, text="Generate weather previews", command=lambda: self._generate_visual_previews()).pack(side="left", padx=8)
 
     def _build_log(self, root: tk.Tk) -> None:
         lf = ttk.LabelFrame(root, text="Build log (step by step)")
@@ -493,9 +468,6 @@ class PackCompilerGUI:
             if r.get("cities"):
                 ct = r["cities"]
                 self.pack_tree.insert(node, "end", text="  City Polygons (.nscity)", values=(f"v{ct['version']}", f"{ct['chunks']} chunks", f"{ct['size_mb']} MB"))
-            if r.get("weather"):
-                wx = r["weather"]
-                self.pack_tree.insert(node, "end", text="  Weather (.nswx)", values=("ERA5 3D", f"{wx['states']} states", f"{wx['size_mb']} MB"))
 
         oc = mod.get("online_cache", {})
         if oc.get("total_tiles", 0) > 0:
@@ -596,7 +568,7 @@ class PackCompilerGUI:
         env["PYTHONPATH"] = str(ROOT / ".tools" / "pydeps") + ":" + str(ROOT)
         script = (
             "from pathlib import Path\n"
-            "from builder.pack_preview import render_pack_elevation_heatmap, render_nswx_previews, render_tile_quality_map\n"
+            "from builder.pack_preview import render_pack_elevation_heatmap, render_tile_quality_map\n"
             "ROOT = Path.cwd()\n"
             "packs = ROOT / 'packs'\n"
             "out = packs / 'preview_demo'\n"
@@ -611,13 +583,6 @@ class PackCompilerGUI:
             "        gen.append(str(c)); print('GEN', c)\n"
             "    except Exception as e:\n"
             "        print('ELEVERR', e)\n"
-            "for w in sorted(packs.glob('*.nswx')):\n"
-            "    try:\n"
-            "        outs = render_nswx_previews(w, out / 'nswx', season=2, slot=5, wtype=0)\n"
-            "        for x in outs:\n"
-            "            gen.append(str(x)); print('GEN', x)\n"
-            "    except Exception as e:\n"
-            "        print('WXERR', e)\n"
             "print('GENERATED_COUNT', len(gen))\n"
         )
         _run([PYTHON, "-c", script], lambda s: self.log_q.put(("line", s)),
@@ -676,8 +641,6 @@ class PackCompilerGUI:
                      "--name", f"World region {bounds[0]:.3f},{bounds[1]:.3f} to {bounds[2]:.3f},{bounds[3]:.3f}"]
         if dry_run:
             args.append("--dry-run")
-        if self.bake_weather_var.get():
-            args.append("--bake-weather")
         if self.bake_cities_var.get():
             args.append("--bake-cities")
         if self.bake_scenery_var.get():
@@ -720,25 +683,6 @@ class PackCompilerGUI:
             lambda rc: (self.log_q.put(("done", rc)), self.root.after(0, self._refresh_pack_contents), self.root.after(50, self._refresh_coverage_map)),
             env=env,
         )
-
-    def _wx_selftest(self) -> None:
-        self._append_log("\n=== WEATHER SELFTEST ===\n")
-        self._set_busy(True)
-        env = dict(__import__("os").environ)
-        env["PYTHONPATH"] = str(ROOT / ".tools" / "pydeps") + ":" + str(ROOT)
-        _run([PYTHON, str(ROOT / "builder" / "bake_weather.py"), "--selftest"],
-             lambda s: self.log_q.put(("line", s)), lambda rc: self.log_q.put(("done", rc)), env=env)
-
-    def _wx_bake(self, offline: bool = False) -> None:
-        self._append_log("\n=== WEATHER BAKE ===\n")
-        self._set_busy(True)
-        env = dict(__import__("os").environ)
-        env["PYTHONPATH"] = str(ROOT / ".tools" / "pydeps") + ":" + str(ROOT)
-        cmd = [PYTHON, str(ROOT / "builder" / "bake_weather.py")]
-        if offline:
-            cmd.append("--offline")
-        _run(cmd, lambda s: self.log_q.put(("line", s)), lambda rc: self.log_q.put(("done", rc)), env=env)
-
 
 def _run_selftest(render_check: str | None = None) -> int:
     from builder.pack_preview import inspect_installed_modules, inspect_point_tiles, render_tile_quality_map

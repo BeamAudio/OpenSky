@@ -63,7 +63,10 @@ void main() {
     float dt = clamp(u_flow_params.z, 0.002, 0.040);
     float rain_mm = max(0.0, u_flow_params.w);
     float time_s = u_wiper_params.w;
-    vec2 px = 1.0 / vec2(textureSize(u_prev_sim, 0));
+    vec2 resolution = vec2(textureSize(u_prev_sim, 0));
+    vec2 px = 1.0 / resolution;
+    // Keep the slope and diffusion in pane units when changing buffer size.
+    float grid_scale = resolution.x / (u_sim_pane == 2 ? 128.0 : 256.0);
 
     vec4 center = texture(u_prev_sim, v_uv);
     vec4 sL = texture(u_prev_sim, clamp(v_uv - vec2(px.x, 0.0), vec2(0.002), vec2(0.998)));
@@ -72,8 +75,8 @@ void main() {
     vec4 sU = texture(u_prev_sim, clamp(v_uv + vec2(0.0, px.y), vec2(0.002), vec2(0.998)));
 
     // 1. Real shallow-water momentum & height-slope + surface-tension channeling pressure
-    vec2 grad_h = vec2(sR.r - sL.r, sU.r - sD.r) * 0.5;
-    vec2 grad_wet = vec2(sR.a - sL.a, sU.a - sD.a) * 0.5;
+    vec2 grad_h = vec2(sR.r - sL.r, sU.r - sD.r) * (0.5 * grid_scale);
+    vec2 grad_wet = vec2(sR.a - sL.a, sU.a - sD.a) * (0.5 * grid_scale);
 
     // Base aerodynamic slipstream + cowl divergence + propeller swirl + crosswind + gravity (UV/sec)
     float airspeed_mps = max(0.0, u_env_params.x);
@@ -105,10 +108,11 @@ void main() {
     vec4 adv = texture(u_prev_sim, clamp(back_uv, vec2(0.002), vec2(0.998)));
     // Slight MacCormack error compensation / diffusion without smearing sharp channels
     float lap_h = (sL.r + sR.r + sD.r + sU.r) * 0.25 - center.r;
-    float h = mix(adv.r, center.r, 0.14 * (1.0 - mobility)) + lap_h * (0.12 * mobility + 0.025);
+    float h = mix(adv.r, center.r, 0.14 * (1.0 - mobility))
+        + lap_h * (0.12 * mobility + 0.025) * grid_scale * grid_scale;
 
     // Conserve lateral pooling by mildly boosting converging velocity regions (-div v)
-    float div_v = ((sR.g - sL.g) + (sU.b - sD.b)) * 0.5;
+    float div_v = ((sR.g - sL.g) + (sU.b - sD.b)) * (0.5 * grid_scale);
     h = max(0.0, h - div_v * (h * dt * 2.0));
 
     // Aerodynamic boundary-layer shedding at high speed shears thick pooled water off into crisp rivulets
@@ -116,8 +120,9 @@ void main() {
     h = max(0.0, h - h * shear_shed * mobility * dt);
 
     // 3. True dynamic stochastic raindrop impacts scaled by airspeed scoop flux & crosswind bias
-    if (rain_mm > 0.35) {
-        float rain_rate = clamp(rain_mm / 16.0, 0.05, 1.6);
+    float side_boost = (u_sim_pane == 1) ? 1.38 : 1.0;
+    if (rain_mm > 0.15) {
+        float rain_rate = clamp(rain_mm / 14.0, 0.05, 2.5);
         float impact_flux = clamp(0.85 + (airspeed_mps / 18.0) * 0.72 + abs(cross_mps) * 0.035, 0.70, 3.6);
         float cross_norm = clamp(cross_mps / 15.0, -1.0, 1.0);
         float windward = clamp(1.0 - cross_norm * (v_uv.x - 0.5) * 0.55, 0.65, 1.45);
@@ -131,20 +136,20 @@ void main() {
             vec2 cell = floor(gp);
             vec2 f = fract(gp) - 0.5;
             vec3 rnd = hash32(cell + vec2(t_tick * (0.71 + float(g) * 0.37), float(g) * 19.3));
-            float drop_prob = clamp(rain_rate * (g == 0 ? 0.18 : 0.26) * impact_flux * windward * (dt * 60.0), 0.0, 0.90);
+            float drop_prob = clamp(rain_rate * (g == 0 ? 0.18 : 0.26) * impact_flux * windward * side_boost * (dt * 60.0), 0.0, 0.94);
             if (rnd.x < drop_prob) {
                 vec2 center_d = (rnd.yz - 0.5) * 0.55;
                 float r_drop = mix(0.24, 0.45, rnd.z) * mix(1.0, 0.78, clamp(airspeed01 * 0.7, 0.0, 1.0));
                 float dist_d = length(f - center_d);
                 if (dist_d < r_drop) {
                     float dome = 1.0 - (dist_d / r_drop);
-                    h += dome * dome * (g == 0 ? 0.30 : 0.20) * clamp(rain_rate * 0.90, 0.30, 1.40);
+                    h += dome * dome * (g == 0 ? 0.38 : 0.26) * clamp(rain_rate * 0.95, 0.32, 1.45);
                     vel += normalize(f - center_d + 1e-4) * (0.055 * dome);
                 }
             }
         }
-        // Wind- and airspeed-driven spray film feed hitting forward-facing acrylic
-        h += rain_rate * 0.018 * impact_flux * windward * dt;
+        // Wind- and airspeed-driven spray film feed hitting forward-facing and side acrylic
+        h += rain_rate * 0.026 * impact_flux * windward * side_boost * dt;
     }
 
     // 4. Physical Wiper Blade Sweep + Mass-Conserving Bow-Wave Pileup!
@@ -168,12 +173,12 @@ void main() {
     // 5. Warm cockpit defroster & windshield boundary drainage
     float defrost_zone = 1.0 - smoothstep(0.18, 0.44, length((v_uv - vec2(0.46, 0.62)) * vec2(1.25, 1.55)));
     float defrost_evap = u_env_params.y * defrost_zone * 0.14;
-    float dry_evap = (rain_mm < 0.35) ? 0.16 : 0.015;
+    float dry_evap = (rain_mm < 0.15) ? 0.16 : 0.015;
     h = max(0.0, h - (dry_evap + defrost_evap) * dt);
 
     // Clean border drain near rubber seals so water leaves edge naturally
     float border = smoothstep(0.0, 0.025, min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y)));
-    h = clamp(h * border, 0.0, 1.45);
+    h = clamp(h * border, 0.0, 1.85);
 
     // Wet surface memory lags behind h slightly so running drops naturally follow established tracks
     float wet_mem = clamp(max(mix(adv.a, h, dt * 1.4), smoothstep(0.02, 0.30, h)) * (1.0 - 0.80 * swept), 0.0, 1.0);

@@ -24,7 +24,6 @@ ARAGON_FILES = (
     "es_aragon_cities.nscity",
     "es_aragon_city_sh.nsshd",
     "es_aragon_scenery.nsscn",
-    "es_aragon_weather.nswx",
 )
 
 CATALONIA_FILES = (
@@ -33,13 +32,11 @@ CATALONIA_FILES = (
     "es_catalonia_coast_cities.nscity",
     "es_catalonia_coast_city_sh.nsshd",
     "es_catalonia_coast_scenery.nsscn",
-    "es_catalonia_coast_weather.nswx",
     "es_catalonia_pyrenees.nspack",
     "es_catalonia_pyrenees.relief.png",
     "es_catalonia_pyrenees_cities.nscity",
     "es_catalonia_pyrenees_city_sh.nsshd",
     "es_catalonia_pyrenees_scenery.nsscn",
-    "es_catalonia_pyrenees_weather.nswx",
 )
 
 def region_file_tuple(region_id: str) -> tuple[str, ...]:
@@ -49,7 +46,6 @@ def region_file_tuple(region_id: str) -> tuple[str, ...]:
         f"{region_id}_cities.nscity",
         f"{region_id}_city_sh.nsshd",
         f"{region_id}_scenery.nsscn",
-        f"{region_id}_weather.nswx",
     )
 
 

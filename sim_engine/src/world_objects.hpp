@@ -281,6 +281,7 @@ private:
     bool baked_map_wide_ = false;
     GLint u_city_vp_ = -1, u_city_cam_ = -1, u_city_sun_ = -1, u_city_cool_ = -1, u_city_warm_ = -1, u_city_hd_ = -1, u_city_alt_ = -1, u_city_ph_ = -1, u_city_mb_ = -1, u_city_roff_ = -1, u_city_rscl_ = -1;
     GLint u_cfar_vp_ = -1, u_cfar_cam_ = -1, u_cfar_sun_ = -1, u_cfar_cool_ = -1, u_cfar_warm_ = -1, u_cfar_hd_ = -1, u_cfar_alt_ = -1, u_cfar_fs_ = -1, u_cfar_fe_ = -1, u_cfar_ph_ = -1, u_cfar_mb_ = -1, u_cfar_roff_ = -1, u_cfar_rscl_ = -1;
+    GLint u_city_style_ = -1, u_cfar_style_ = -1;
 
     // Streamed real OpenStreetMap streets & avenues + moving 3D PBR traffic!
     GLuint road_prog_ = 0;

@@ -3,8 +3,15 @@
 
 #include <cstdio>
 #include <cstring>
+#include <numeric>
 
 namespace nsim {
+namespace {
+const std::array<Vec3, kWeatherLevelCount> kLayerColors{{
+    {0.36f, 0.92f, 0.65f}, {0.24f, 0.90f, 0.95f}, {0.32f, 0.72f, 1.00f}, {0.48f, 0.60f, 1.00f},
+    {0.82f, 0.62f, 1.00f}, {1.00f, 0.54f, 0.73f}, {1.00f, 0.74f, 0.34f}, {0.97f, 0.91f, 0.45f}
+}};
+}
 
 void AircraftAndHud::hud_line(Vec2 a, Vec2 b, float width, Vec3 color, float alpha) {
     Vec2 delta = b - a;
@@ -70,16 +77,12 @@ void AircraftAndHud::render_debug_overlays(float w, float h, float top, const Re
         auto wx_text = [&](float x, float y, const char *msg, Vec3 color) {
             hud_text(x, y, wx_font, msg, color.x, color.y, color.z, 1.0f);
         };
-        static const Vec3 kLayerColors[4] = {
-            {0.36f, 0.92f, 0.65f}, {0.28f, 0.84f, 1.00f},
-            {1.00f, 0.74f, 0.34f}, {0.82f, 0.62f, 1.00f}
-        };
         static const Vec3 kRainColor{0.18f, 0.48f, 1.00f};
-        std::array<WeatherDebugSlice, 4> slices{};
-        std::array<float, 4> level_agl{};
+        std::array<WeatherDebugSlice, kWeatherLevelCount> slices{};
+        std::array<float, kWeatherLevelCount> level_agl{};
         uint64_t generation = 0;
         int visible_markers = 0;
-        for (int level = 0; level < 4; ++level) {
+        for (int level = 0; level < kWeatherLevelCount; ++level) {
             auto &slice = slices[static_cast<size_t>(level)];
             // Show a readable 13 x 13 sample window; the solver retains every cell.
             slice = atmo.debug_slice(view.east_m, view.north_m, level, 4);
@@ -143,15 +146,15 @@ void AircraftAndHud::render_debug_overlays(float w, float h, float top, const Re
             }
         }
 
-        // Dense, pre-seeded RK2 flow lines advected through the published 4-layer field across the camera frustum.
-        static constexpr size_t kTracesPerLevel[4] = {64, 48, 36, 24};
-        static constexpr size_t kTraceCount = kTracesPerLevel[0] + kTracesPerLevel[1] + kTracesPerLevel[2] + kTracesPerLevel[3];
+        // Pre-seeded RK2 flow lines follow the published wind at each height.
+        static constexpr std::array<size_t, kWeatherLevelCount> kTracesPerLevel{24, 18, 16, 14, 13, 13, 12, 10};
+        static constexpr size_t kTraceCount = std::accumulate(kTracesPerLevel.begin(), kTracesPerLevel.end(), size_t{0});
         const float cam_agl = std::max(1200.0f, static_cast<float>(st_.alt_msl_m - st_.ground_m));
         const float half_v = slices[0].locally_refined
             ? std::clamp(cam_agl * 0.46f, 1600.0f, 3400.0f)
             : std::clamp(cam_agl * 0.46f, 2200.0f, 6600.0f);
         const float half_u = half_v * std::clamp(w / std::max(1.0f, h), 0.45f, 1.85f);
-        const float min_seg_m = std::max(28.0f, std::min(half_u, half_v) * 0.032f);
+        const float min_seg_m = std::max(15.0f, std::min(half_u, half_v) * 0.018f);
         const float recycle_e = half_u * 1.25f, recycle_n = half_v * 1.25f;
 
         auto seed_trace = [&](WeatherFlowTrace &trace, size_t idx, bool prefill_curve) {
@@ -164,8 +167,8 @@ void AircraftAndHud::render_debug_overlays(float w, float h, float top, const Re
             trace.max_life_s = 42.0f + static_cast<float>(fz) * 28.0f;
             trace.life_s = prefill_curve ? static_cast<float>(fz) * (trace.max_life_s * 0.70f) : 0.0f;
             trace.points.clear();
-            const int warm_pts = prefill_curve ? 16 : 8;
-            const double step_m = min_seg_m * 1.65;
+            const int warm_pts = prefill_curve ? 12 : 6;
+            const double step_m = min_seg_m * 1.15;
             for (int s = 0; s < warm_pts / 2; ++s) {
                 const auto sb = atmo.debug_sample(trace.east_m, trace.north_m, trace.level);
                 if (!sb.valid) break;
@@ -193,7 +196,9 @@ void AircraftAndHud::render_debug_overlays(float w, float h, float top, const Re
             }
         };
 
+        const auto world = pack_->world_frame();
         const bool reset_traces = weather_flow_traces_.size() != kTraceCount ||
+            world->anchor_lat != weather_flow_anchor_lat_ || world->anchor_lon != weather_flow_anchor_lon_ ||
             (weather_flow_last_time_s_ >= 0.0 && view.simulation_time_s + 0.1 < weather_flow_last_time_s_) ||
             std::hypot(view.east_m - weather_flow_origin_e_, view.north_m - weather_flow_origin_n_) > std::max(4000.0f, half_v * 1.6f);
         if (reset_traces) {
@@ -201,8 +206,10 @@ void AircraftAndHud::render_debug_overlays(float w, float h, float top, const Re
             weather_flow_traces_.resize(kTraceCount);
             weather_flow_origin_e_ = view.east_m;
             weather_flow_origin_n_ = view.north_m;
+            weather_flow_anchor_lat_ = world->anchor_lat;
+            weather_flow_anchor_lon_ = world->anchor_lon;
             size_t cursor = 0;
-            for (int level = 0; level < 4; ++level) {
+            for (int level = 0; level < kWeatherLevelCount; ++level) {
                 for (size_t s = 0; s < kTracesPerLevel[level]; ++s) {
                     auto &trace = weather_flow_traces_[cursor];
                     trace.level = level;
@@ -235,7 +242,9 @@ void AircraftAndHud::render_debug_overlays(float w, float h, float top, const Re
                 trace.east_m += wm.x * flow_dt;
                 trace.north_m += wm.y * flow_dt;
                 const auto next_sample = atmo.debug_sample(trace.east_m, trace.north_m, trace.level);
-                if (next_sample.valid && length(next_sample.position_enu_m - trace.points.back()) >= min_seg_m)
+                const auto &last = trace.points.back();
+                if (next_sample.valid &&
+                    std::hypot(next_sample.position_enu_m.x - last.x, next_sample.position_enu_m.y - last.y) >= min_seg_m)
                     trace.points.push_back(next_sample.position_enu_m);
             }
             if (trace.points.size() > 24) trace.points.erase(trace.points.begin(), trace.points.end() - 24);
@@ -262,62 +271,63 @@ void AircraftAndHud::render_debug_overlays(float w, float h, float top, const Re
                 const float taper = std::lerp(0.38f, 1.0f, age);
                 hud_line(a_screen, b_screen, (4.8f * taper) * wx_scale, {0.010f, 0.018f, 0.028f}, (0.20f + age * 0.55f) * env_alpha);
                 hud_line(a_screen, b_screen, (3.1f * taper) * wx_scale, base_col, (0.14f + age * 0.84f) * env_alpha);
-                if (i + 1 == count) {
-                    const Vec2 dir = b_screen - a_screen;
-                    const float dl = std::hypot(dir.x, dir.y);
-                    if (dl > 1.0f) {
-                        const Vec2 fwd = dir * (std::min(7.0f * wx_scale, dl * 0.45f) / dl);
-                        const Vec2 perp{-fwd.y * 0.50f, fwd.x * 0.50f};
-                        hud_line(b_screen, b_screen - fwd + perp, 2.2f * wx_scale, white, 0.82f * env_alpha);
-                        hud_line(b_screen, b_screen - fwd - perp, 2.2f * wx_scale, white, 0.82f * env_alpha);
-                    }
-                }
+            }
+            Vec3 head_world;
+            Vec2 head;
+            if (world_point(atmo.debug_sample(trace.east_m, trace.north_m, trace.level), head_world) &&
+                project(head_world, head)) {
+                const auto &last = trace.points.back();
+                Vec2 tail;
+                if (project({static_cast<float>(last.x - view.east_m),
+                             static_cast<float>(last.z - st_.alt_msl_m),
+                             static_cast<float>(view.north_m - last.y)}, tail))
+                    hud_line(tail, head, 3.1f * wx_scale, base_col, 0.92f * env_alpha);
+                const float dot = 3.2f * wx_scale;
+                hud_rect(head.x - dot * 0.5f, head.y - dot * 0.5f, dot, dot,
+                         base_col.x, base_col.y, base_col.z, env_alpha);
             }
         }
 
         if (!promo) {
-        const float x = wx_pad, y = wx_pad, pw = std::min(w - 2.0f * wx_pad, 760.0f * wx_scale), ph = 5.95f * wx_row;
+        const float x = wx_pad, y = wx_pad, pw = std::min(w - 2.0f * wx_pad, 760.0f * wx_scale), ph = 6.95f * wx_row;
         hud_rect(x, y, pw, ph, 0.012f, 0.027f, 0.046f, 0.97f);
         hud_border(x, y, pw, ph, 2.0f * wx_scale, 0.35f, 0.78f, 1.0f, 0.92f);
         if (slices[0].locally_refined) {
-            std::snprintf(line, sizeof(line), "REGIONAL %d x %d x 4  +  LOCAL %d x %d / 8 km",
-                          atmo.grid_width(), atmo.grid_height(), atmo.local_grid_width(), atmo.local_grid_height());
+            std::snprintf(line, sizeof(line), "REGIONAL %d x %d x %d  +  LOCAL %d x %d / %.1f km",
+                          atmo.grid_width(), atmo.grid_height(), kWeatherLevelCount,
+                          atmo.local_grid_width(), atmo.local_grid_height(),
+                          atmo.local_span_metres().x * 0.001f);
             wx_text(x + wx_pad, y + wx_row * 0.35f, line, white);
         } else {
-            std::snprintf(line, sizeof(line), "REGIONAL WEATHER MODEL  |  %d x %d x 4  |  local tile off",
-                          atmo.grid_width(), atmo.grid_height());
+            std::snprintf(line, sizeof(line), "REGIONAL WEATHER MODEL  |  %d x %d x %d  |  local tile off",
+                          atmo.grid_width(), atmo.grid_height(), kWeatherLevelCount);
             wx_text(x + wx_pad, y + wx_row * 0.35f, line, white);
         }
-        wx_text(x + wx_pad, y + wx_row * 1.25f, "Flow lines: model wind streamlines   Dot: cloud   Blue: rain", white);
-        for (int level = 0; level < 4; ++level) {
-            const float col_x = x + wx_pad + level * 150.0f * wx_scale;
+        wx_text(x + wx_pad, y + wx_row * 1.25f, "Trails: wind   Grid marker: cloud   Blue: rain", white);
+        for (int level = 0; level < kWeatherLevelCount; ++level) {
+            const float col_x = x + wx_pad + (level % 4) * 150.0f * wx_scale;
+            const float row = static_cast<float>(level / 4);
             const float swatch = 13.0f * wx_scale;
-            hud_rect(col_x, y + wx_row * 2.25f, swatch, swatch,
+            hud_rect(col_x, y + wx_row * (2.25f + row), swatch, swatch,
                      kLayerColors[level].x, kLayerColors[level].y, kLayerColors[level].z, 1.0f);
             char label[32];
             if (level_agl[static_cast<size_t>(level)] >= 1000.0f)
                 std::snprintf(label, sizeof(label), "L%d %.1fkm", level, level_agl[static_cast<size_t>(level)] * 0.001f);
             else
                 std::snprintf(label, sizeof(label), "L%d %.0fm", level, level_agl[static_cast<size_t>(level)]);
-            wx_text(col_x + 18.0f * wx_scale, y + wx_row * 2.12f, label, white);
+            wx_text(col_x + 18.0f * wx_scale, y + wx_row * (2.12f + row), label, white);
         }
-        const char *source = "DEFAULT";
-        switch (atmo.model_source()) {
-            case WeatherSource::Live: source = "LIVE"; break;
-            case WeatherSource::Manual: source = "MANUAL"; break;
-            case WeatherSource::Default: source = "DEFAULT"; break;
-            case WeatherSource::Dynamic: source = "DYNAMIC"; break;
-        }
+        const char *source = weather_source_label(atmo.model_source());
         std::snprintf(line, sizeof(line), "Input: %s   Snapshot: %llu   Shown: %d   Step: %.0f m",
                       source, static_cast<unsigned long long>(generation), visible_markers,
                       slices[0].step_e_m);
-        wx_text(x + wx_pad, y + wx_row * 3.12f, line, white);
+        wx_text(x + wx_pad, y + wx_row * 4.12f, line, white);
         std::snprintf(line, sizeof(line), "Flow trails: accumulated pathlines advected by model wind");
-        wx_text(x + wx_pad, y + wx_row * 4.12f, line, yellow);
+        wx_text(x + wx_pad, y + wx_row * 5.12f, line, yellow);
         const int model_minutes = static_cast<int>(std::max(0.0, view.simulation_time_s) / 60.0);
         const int model_seconds = static_cast<int>(std::max(0.0, view.simulation_time_s)) % 60;
         std::snprintf(line, sizeof(line), "MODEL TIME  +%02d:%02d", model_minutes, model_seconds);
-        wx_text(x + wx_pad, y + wx_row * 5.12f, line, yellow);
+        wx_text(x + wx_pad, y + wx_row * 6.12f, line, yellow);
         }
     } else if (view.weather_level >= 0) {
         const auto slice = atmo.debug_slice(view.east_m, view.north_m, view.weather_level);
@@ -669,7 +679,7 @@ void AircraftAndHud::render_debug_overlays(float w, float h, float top, const Re
         text_at(px + 20.0f * scale, top_y + 60.0f * scale, line, white, 25.0f * scale);
         std::snprintf(line, sizeof(line), st_.view_mode == 0
             ? "AIRFLOW %.0f KT  |  XWIND %+.1f m/s  |  WIPERS %s"
-            : "GRID 384x288x4 + 8KM LOCAL  |  UPDRAFT %+.1f m/s",
+            : "8 LOGARITHMIC WEATHER LEVELS  |  UPDRAFT %+.1f m/s",
             st_.view_mode == 0 ? rain_airspeed_mps_ * 1.94384f : static_cast<float>(last_air_.wind_up_mps),
             rain_cross_mps_,
             st_.wiper_mode >= 2 ? "ACTIVE" : "AUTO");
@@ -678,20 +688,21 @@ void AircraftAndHud::render_debug_overlays(float w, float h, float top, const Re
         const float bot_y = h - 320.0f * scale;
         panel(px, bot_y, pw, 300.0f * scale, blue, 0.92f);
         if (st_.view_mode != 0) {
-            static const Vec3 kLC[4] = {{0.36f, 0.92f, 0.65f}, {0.28f, 0.84f, 1.0f}, {1.0f, 0.74f, 0.34f}, {0.82f, 0.62f, 1.0f}};
-            for (int lvl = 0; lvl < 4; ++lvl) {
+            for (int lvl = 0; lvl < kWeatherLevelCount; ++lvl) {
                 const auto s = atmo.debug_slice(view.east_m, view.north_m, lvl, 1);
                 const WeatherDebugCell c = s.cells.empty() ? WeatherDebugCell{} : s.cells[s.cells.size() / 2];
                 const float spd_kt = std::hypot(c.wind_enu_mps.x, c.wind_enu_mps.y) * 1.94384f;
-                const float ry = bot_y + 22.0f * scale + lvl * 66.0f * scale;
+                const float ry = bot_y + 16.0f * scale + lvl * 34.0f * scale;
                 std::snprintf(line, sizeof(line), "L%d %.0fm   WIND %2.0fKT   CLD %3.0f%%   RAIN %.1f",
                               lvl, s.agl_m, spd_kt, c.cloud_fraction * 100.0f, c.rain_mm_hr);
-                text_at(px + 24.0f * scale, ry, line, white, 22.0f * scale);
-                draw_bar(px + 24.0f * scale, ry + 30.0f * scale, pw - 48.0f * scale, 20.0f * scale, c.cloud_fraction, kLC[lvl]);
+                text_at(px + 24.0f * scale, ry, line, white, 17.0f * scale);
+                draw_bar(px + 24.0f * scale, ry + 19.0f * scale, pw - 48.0f * scale, 9.0f * scale, c.cloud_fraction, kLayerColors[lvl]);
             }
         } else {
             const float pip_x = 42.0f * scale, pip_y = h - 294.0f * scale, pip_w = 400.0f * scale, pip_h = 250.0f * scale;
-            text_at(pip_x, bot_y + 12.0f * scale, "LIVE GPU FLUID BUFFER", blue, 20.0f * scale);
+            const auto &glass = windshield_fx_preset(win_sim_quality_);
+            std::snprintf(line, sizeof(line), "LIVE GPU FILM %d x %d", glass.width, glass.height);
+            text_at(pip_x, bot_y + 12.0f * scale, line, blue, 20.0f * scale);
             hud_rect(pip_x, pip_y, pip_w, pip_h, 0.02f, 0.05f, 0.09f, 0.98f);
 
             const float rx = px + 448.0f * scale, rw = pw - 472.0f * scale;

@@ -23,6 +23,8 @@ struct FleetPassportStamp {
 };
 struct FleetRoutePoint { std::string label; double lat, lon; };
 inline constexpr size_t max_route_points = 12;
+inline constexpr size_t max_route_label_bytes = 256;
+inline constexpr size_t max_passport_stamps = 8192;
 
 struct FleetProfile {
     std::string parked_id_;

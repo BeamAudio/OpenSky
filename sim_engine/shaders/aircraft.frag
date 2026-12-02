@@ -7,9 +7,9 @@ layout(binding = 4) uniform sampler3D u_windscreen_rain_front; // Four physicall
 layout(binding = 5) uniform sampler3D u_windscreen_rain_side;
 layout(binding = 6) uniform sampler2D u_output_lut;
 layout(binding = 7) uniform sampler2D u_backdrop_tex; // Resolved linear HDR world+sky for true optical raindrop refraction!
-layout(binding = 8) uniform sampler2D u_windshield_sim;     // front 256x160 fluid PDE (R=h, GB=vel, A=wet)
-layout(binding = 9) uniform sampler2D u_windshield_sim_side; // lateral 128x80, same model
-layout(binding = 10) uniform sampler2D u_windshield_sim_rear; // rear 128x80, same model
+layout(binding = 8) uniform sampler2D u_windshield_sim;      // front fluid PDE (R=h, GB=vel, A=wet)
+layout(binding = 9) uniform sampler2D u_windshield_sim_side; // lateral, same resolution as front
+layout(binding = 10) uniform sampler2D u_windshield_sim_rear; // rear, half the front resolution
 
 uniform vec3 u_sun_dir;
 uniform vec3 u_haze_cool;
@@ -308,11 +308,22 @@ float wiper_wipe_state(vec2 uv, float rain_mm, out float out_ridge) {
     return clamp(max(w_l, w_r), 0.0, 1.0);
 }
 
-// Forward declaration for non-periodic fluid ripples on side glazing.
+vec4 sample_glass_water(sampler2D film, vec2 uv, float base_width, out vec2 gradient) {
+    vec2 resolution = vec2(textureSize(film, 0));
+    vec2 px = 1.0 / resolution;
+    float left  = texture(film, uv - vec2(px.x, 0.0)).r;
+    float right = texture(film, uv + vec2(px.x, 0.0)).r;
+    float down  = texture(film, uv - vec2(0.0, px.y)).r;
+    float up    = texture(film, uv + vec2(0.0, px.y)).r;
+    gradient = vec2(right - left, down - up) * (resolution.x / base_width);
+    return texture(film, uv);
+}
+
+// Forward declaration for non-periodic fluid ripples on rear glazing.
 float cabin_grain(vec3 p);
 
-// Side-window organic domain-warped fluid wave normals (zero periodic sine bars).
-vec2 side_glass_film_normals(vec2 base_uv, vec2 flow_dir, vec2 flow_off, float sim_time, float speed01) {
+// Rear-window fluid wave normals.
+vec2 rear_glass_film_normals(vec2 base_uv, vec2 flow_dir, vec2 flow_off, float sim_time, float speed01) {
     vec2 perp = vec2(-flow_dir.y, flow_dir.x);
     vec2 p = base_uv - flow_off * 0.35;
     float u_a = dot(p, perp);
@@ -512,32 +523,69 @@ void main() {
         float drop_relief = 0.0;
         float film_sheet = 0.0;
         float bow_ridge = 0.0;
+        bool use_windshield_rain = front_glass;
+        mat2 rain_to_screen = mat2(1.0);
         if (wet > 0.005) {
-            float wipe_clear = 0.0;
-            float sim_fill = 1.0;
             vec4 flow_in = front_glass ? u_glass_flow_front : u_glass_flow_side;
             float airspeed_mps = max(0.0, u_glass_weather.z);
-            vec2 flow_vel = flow_in.zw;
+            vec2 rain_uv = v_uv;
+            vec2 base_uv = vec2(v_uv.x * 1.45, v_uv.y);
+            vec2 gradient;
+            vec4 water;
             if (front_glass) {
-                // Sample true 256x160 GPU Shallow-Water Fluid & Wiper Simulation (R=height, GB=vel, A=wet trail)
-                const vec2 sim_px = vec2(1.0 / 256.0, 1.0 / 160.0);
-                vec4 sc  = texture(u_windshield_sim, v_uv);
-                float hL = texture(u_windshield_sim, v_uv - vec2(sim_px.x, 0.0)).r;
-                float hR = texture(u_windshield_sim, v_uv + vec2(sim_px.x, 0.0)).r;
-                float hD = texture(u_windshield_sim, v_uv - vec2(0.0, sim_px.y)).r;
-                float hU = texture(u_windshield_sim, v_uv + vec2(0.0, sim_px.y)).r;
-                float sim_h = sc.r;
-                float sim_wet = sc.a;
-                // Couple local fluid simulation velocity (crosswind, prop swirl, gravity & wiper) directly into bead streaks!
-                flow_vel = mix(flow_vel, sc.gb * 1.25, clamp(max(sim_h * 4.0, sim_wet), 0.0, 0.85));
-                // Surface gradient bends light smoothly along real pooled channels, rivulets, and bow-waves!
-                vec2 grad_sim = vec2(hR - hL, hD - hU) * 16.5;
+                water = sample_glass_water(u_windshield_sim, rain_uv, 256.0, gradient);
+            } else {
+                vec3 pos_dx = dFdx(v_obj_pos);
+                vec3 pos_dy = dFdy(v_obj_pos);
+                vec3 pane_normal = abs(cross(pos_dx, pos_dy));
+                use_windshield_rain = pane_normal.x >= pane_normal.z;
+                if (use_windshield_rain) {
+                    vec2 pane_m = vec2(v_obj_pos.z, -v_obj_pos.y);
+                    vec2 pane_dx = vec2(pos_dx.z, -pos_dx.y);
+                    vec2 pane_dy = vec2(pos_dy.z, -pos_dy.y);
+                    vec2 uv_dx = dFdx(rain_uv);
+                    vec2 uv_dy = dFdy(rain_uv);
+                    float det = uv_dx.x * uv_dy.y - uv_dy.x * uv_dx.y;
+                    vec2 pane_u = (pane_dx * uv_dy.y - pane_dy * uv_dx.y) * sign(det);
+                    vec2 pane_v = (pane_dy * uv_dx.x - pane_dx * uv_dy.x) * sign(det);
+                    // The factory panes map each full UV rectangle aft and down.
+                    // Other aircraft can use model-space coordinates if their glass UVs differ.
+                    if (pane_u.x <= abs(pane_u.y) || pane_v.y <= abs(pane_v.x)) {
+                        const vec2 pane_scale = vec2(0.40, 1.25);
+                        rain_uv = clamp(pane_m * pane_scale + vec2(0.30, 0.60), vec2(0.04), vec2(0.96));
+                        base_uv = vec2(rain_uv.x * 1.45, rain_uv.y);
+                        uv_dx = pane_dx * pane_scale;
+                        uv_dy = pane_dy * pane_scale;
+                        det = uv_dx.x * uv_dy.y - uv_dy.x * uv_dx.y;
+                    }
+                    if (u_native_output != 0 && abs(det) > 1e-9) {
+                        vec2 pixel_uv = 1.0 / vec2(textureSize(u_backdrop_tex, 0));
+                        vec2 aft = vec2(uv_dy.y, -uv_dx.y) * pixel_uv / det;
+                        vec2 up = vec2(uv_dy.x, -uv_dx.x) * pixel_uv / det;
+                        // Convert pane-space offsets to screen space, bounding the footprint
+                        // when a nearby pane fills more than the viewport.
+                        rain_to_screen = mat2(aft / max(1.0, length(aft)), up / max(1.0, length(up)));
+                    }
+                    water = sample_glass_water(u_windshield_sim_side, rain_uv, 256.0, gradient);
+                } else {
+                    vec2 pane_m = vec2(v_obj_pos.x, -v_obj_pos.y) * 1.05;
+                    base_uv = pane_m * vec2(1.35, 1.0);
+                    rain_uv = clamp(pane_m * vec2(0.85 / 1.6, 0.85 / 1.4) + 0.5, vec2(0.04), vec2(0.96));
+                    water = sample_glass_water(u_windshield_sim_rear, rain_uv, 128.0, gradient);
+                }
+            }
+
+            float sim_h = water.r;
+            float sim_wet = water.a;
+            float sim_fill = 0.0;
+            vec2 flow_vel = flow_in.zw;
+            if (use_windshield_rain) {
+                // Both the windshield and side panes shade the simulated water film and rivulets the same way.
+                flow_vel = mix(flow_vel, water.gb * 1.25, clamp(max(sim_h * 4.0, sim_wet), 0.0, 0.85));
+                vec2 grad_sim = gradient * (front_glass ? 19.5 : 22.0);
                 sheet_nrm = clamp(grad_sim, vec2(-1.4), vec2(1.4));
                 film_sheet = clamp(smoothstep(0.02, 0.30, sim_h) * 0.92 + smoothstep(0.05, 0.45, sim_wet) * 0.24, 0.0, 1.0);
-                // Live bead density & rivulets fill wiped areas strictly from dynamic fluid sim accumulation!
                 sim_fill = clamp(smoothstep(0.015, 0.22, max(sim_h, sim_wet * 0.65)), 0.0, 1.0);
-                wipe_clear = 1.0 - sim_fill;
-                // Bow-wave highlight from steep pushed wavefront on simulated water height
                 bow_ridge = clamp(length(grad_sim) * smoothstep(0.18, 0.55, sim_h) * 0.38, 0.0, 1.0);
             }
             float vel_mag = length(flow_vel);
@@ -545,63 +593,22 @@ void main() {
             vec2 raw_dir = (vel_mag > 1e-4) ? (flow_vel / vel_mag) : vec2(0.0, 1.0);
             vec2 flow_dir = normalize(mix(vec2(0.0, 1.0), raw_dir, smoothstep(0.02, 0.14, vel_mag)));
             if (front_glass) {
-                // Aerodynamic outward radial push around curved windshield sides when airflow lifts drops.
+                // Curved windshield airflow pushes drops outward as they climb the pane.
                 float up_flow = clamp(-flow_vel.y, 0.0, 1.5);
                 flow_dir = normalize(flow_dir + vec2((v_uv.x - 0.5) * 0.42 * up_flow, 0.0));
+            } else if (!use_windshield_rain) {
+                flow_dir = normalize(vec2(v_obj_pos.x * 0.25 * speed01, 1.0));
+                vec2 ripples = rear_glass_film_normals(base_uv, flow_dir, flow_in.xy, sim_time, speed01);
+                float sheet_base = wet * mix(0.32, 0.86, smoothstep(0.6, 8.0, rain_mm));
+                film_sheet = clamp(max(sheet_base, smoothstep(0.02, 0.26, max(sim_h, sim_wet * 0.6)) * 0.92), 0.0, 1.0);
+                sheet_nrm = clamp(mix(vec2(ripples.x, -ripples.y), gradient * 14.5, 0.82) * film_sheet, vec2(-1.35), vec2(1.35));
+                sim_fill = clamp(smoothstep(0.012, 0.16, max(sim_h, sim_wet * 0.65)), 0.0, 1.0);
+                if (length(water.gb) > 0.05) flow_dir = normalize(mix(flow_dir, normalize(water.gb), 0.55));
             }
             float flow_drive = mix(0.14, 2.35, clamp(max(vel_mag, airspeed_mps / 42.0), 0.0, 1.35)) * (0.72 + 0.48 * wet);
             float stretch = mix(1.02, 2.35, speed01);
 
-            // Use physical meter-scale object-space glass coordinates on lateral & rear windows so droplets and
-            // rivulets match the front windshield's exact millimeter scale (never stretched by atlas UVs!).
-            vec2 base_uv;
-            if (front_glass) {
-                base_uv = vec2(v_uv.x * 1.45, v_uv.y);
-            } else {
-                vec3 fn_obj = abs(normalize(cross(dFdx(v_obj_pos), dFdy(v_obj_pos)) + vec3(1e-6, 0.0, 0.0)));
-                bool is_side = (fn_obj.x >= fn_obj.z);
-                // Side glass: horizontal = aft (+Z), vertical = down (-Y); Rear glass: horizontal = X, vertical = down (-Y).
-                vec2 pane_m = is_side ? vec2(v_obj_pos.z * 0.95, -v_obj_pos.y * 1.05)
-                                      : vec2(v_obj_pos.x * 1.05, -v_obj_pos.y * 1.05);
-                base_uv = pane_m * vec2(1.35, 1.0);
-                // On lateral glass, slipstream drives water streaks aft (+X in pane_m) and gravity pulls downward (+Y).
-                if (is_side) {
-                    vec2 side_air = vec2(mix(0.25, 1.45, speed01), mix(0.95, 0.35, speed01));
-                    flow_dir = normalize(side_air);
-                } else {
-                    flow_dir = normalize(vec2((v_obj_pos.x) * 0.25 * speed01, 1.0));
-                }
-                // Each lateral/rear pane has its own 128x80 fluid PDE using the same
-                // model as the windshield, with crosswind/gravity flow and no wiper holes.
-                const vec2 sim_px = vec2(1.0 / 128.0, 1.0 / 80.0);
-                vec2 s_raw = is_side ? vec2(-pane_m.y * 0.72, pane_m.x * 0.65) : (pane_m * vec2(0.85, 0.85));
-                vec2 s_uv = clamp(s_raw / vec2(1.6, 1.4) + 0.5, vec2(0.04), vec2(0.96));
-                vec4 sc;
-                float hL, hR, hD, hU;
-                if (is_side) {
-                    sc  = texture(u_windshield_sim_side, s_uv);
-                    hL = texture(u_windshield_sim_side, s_uv - vec2(sim_px.x, 0.0)).r;
-                    hR = texture(u_windshield_sim_side, s_uv + vec2(sim_px.x, 0.0)).r;
-                    hD = texture(u_windshield_sim_side, s_uv - vec2(0.0, sim_px.y)).r;
-                    hU = texture(u_windshield_sim_side, s_uv + vec2(0.0, sim_px.y)).r;
-                } else {
-                    sc  = texture(u_windshield_sim_rear, s_uv);
-                    hL = texture(u_windshield_sim_rear, s_uv - vec2(sim_px.x, 0.0)).r;
-                    hR = texture(u_windshield_sim_rear, s_uv + vec2(sim_px.x, 0.0)).r;
-                    hD = texture(u_windshield_sim_rear, s_uv - vec2(0.0, sim_px.y)).r;
-                    hU = texture(u_windshield_sim_rear, s_uv + vec2(0.0, sim_px.y)).r;
-                }
-                vec2 grad_sim = vec2(hR - hL, hD - hU) * 14.5;
-                vec2 s_uv_n = side_glass_film_normals(base_uv, flow_dir, flow_in.xy, sim_time, speed01);
-                float sheet_base = wet * mix(0.32, 0.86, smoothstep(0.6, 8.0, rain_mm));
-                film_sheet = clamp(max(sheet_base, smoothstep(0.02, 0.26, max(sc.r, sc.a * 0.6)) * 0.92), 0.0, 1.0);
-                sheet_nrm = clamp(mix(vec2(s_uv_n.x, -s_uv_n.y), grad_sim, 0.82) * film_sheet, vec2(-1.35), vec2(1.35));
-                // Gate procedural beads/rivulets with the live fluid sheet, as on the windshield.
-                sim_fill = clamp(smoothstep(0.012, 0.16, max(sc.r, sc.a * 0.65)), 0.0, 1.0);
-                if (length(sc.gb) > 0.05) flow_dir = normalize(mix(flow_dir, normalize(sc.gb), 0.55));
-            }
-
-            float rain_dens = clamp((0.24 + 0.46 * wet + 0.26 * heavy_rain) * mix(0.04, 1.0, sim_fill), 0.0, 0.94);
+            float rain_dens = clamp((0.30 + 0.52 * wet + 0.28 * heavy_rain) * mix(0.06, 1.0, sim_fill), 0.0, 0.98);
 
             float rel0 = 0.0, rel1 = 0.0;
             vec4 rv0 = rain_rivulet_streams(base_uv, flow_dir, 22.0,
@@ -660,7 +667,7 @@ void main() {
         float drop_alpha = smoothstep(0.02, 0.30, drop_mask);
         // Active optical superficial water layer across all rain intensities (cleared cleanly by wipers!)
         float film_alpha = film_sheet > 0.01 ?
-            clamp(film_sheet * (front_glass ? 0.14 : 0.09) + bow_ridge * 0.14, 0.0, 0.28) : 0.0;
+            clamp(film_sheet * (use_windshield_rain ? 0.14 : 0.09) + bow_ridge * 0.14, 0.0, 0.28) : 0.0;
         float non_drop_alpha = fresnel * 0.055 + frost_mask * 0.80 + mist_mask + grime_mask + crack_mask * 0.72;
         float glass_alpha = clamp(max(max(drop_alpha * 0.45, film_alpha), non_drop_alpha), 0.0, 0.96);
         if (glass_alpha < 0.012) { frag_color = vec4(0.0); return; }
@@ -687,23 +694,24 @@ void main() {
                 // Continuous superficial water-layer refraction + discrete droplet lenses over live HDR backdrop!
                 vec2 screen_uv = clamp((v_clip_pos.xy / max(1e-5, v_clip_pos.w)) * 0.5 + 0.5, vec2(0.002), vec2(0.998));
                 float edge_guard = smoothstep(0.0, 0.035, min(min(screen_uv.x, 1.0 - screen_uv.x), min(screen_uv.y, 1.0 - screen_uv.y)));
-                vec2 sheet_scale = front_glass ? vec2(0.011, 0.016) : vec2(0.010, 0.015);
-                vec2 drop_scale  = front_glass ? vec2(0.025, 0.039) : vec2(0.023, 0.036);
-                vec2 total_refr  = (sheet_nrm * sheet_scale + drop_nrm * drop_scale * (0.55 + 0.65 * drop_relief)) * edge_guard;
+                vec2 sheet_scale = use_windshield_rain ? vec2(0.014, 0.020) : vec2(0.011, 0.016);
+                vec2 drop_scale  = use_windshield_rain ? vec2(0.030, 0.046) : vec2(0.025, 0.038);
+                vec2 pane_refr = sheet_nrm * sheet_scale + drop_nrm * drop_scale * (0.55 + 0.65 * drop_relief);
+                vec2 total_refr = (rain_to_screen * pane_refr) * edge_guard;
                 vec2 refr_uv = clamp(screen_uv - total_refr, vec2(0.002), vec2(0.998));
                 vec3 refr_hdr = textureLod(u_backdrop_tex, refr_uv, 0.0).rgb;
                 if (film_sheet > 0.25 && drop_alpha < 0.75) {
                     // Subtle flow-aligned directional light dispersion only in thickest unwiped sheet pockets
-                    vec2 blur_r = (abs(sheet_nrm) * 0.0014 + vec2(0.0008, 0.0012)) * (film_sheet * edge_guard);
+                    vec2 blur_r = abs(rain_to_screen * (abs(sheet_nrm) * 0.0014 + vec2(0.0008, 0.0012))) * (film_sheet * edge_guard);
                     vec3 film_hdr = 0.5 * (
                         textureLod(u_backdrop_tex, clamp(refr_uv + blur_r, vec2(0.002), vec2(0.998)), 0.0).rgb +
                         textureLod(u_backdrop_tex, clamp(refr_uv - blur_r, vec2(0.002), vec2(0.998)), 0.0).rgb);
                     refr_hdr = mix(refr_hdr, film_hdr, clamp((film_sheet - 0.25) * 0.65 * (1.0 - drop_alpha), 0.0, 0.55));
                 }
                 // Dark total-internal-reflection drop rim + crystal-clear wavy water lens + liquid specular glint (ZERO milky veil!)
-                float rim_tint = smoothstep(0.65, 0.96, clamp(length(drop_nrm), 0.0, 1.0)) * 0.42 * drop_alpha;
+                float rim_tint = smoothstep(0.65, 0.96, clamp(length(drop_nrm), 0.0, 1.0)) * 0.50 * drop_alpha;
                 float sheet_edge_hl = smoothstep(0.38, 0.96, sheet_slope) * film_sheet * (1.0 - drop_alpha);
-                float glints = spec * 1.15 + sheet_edge_hl * 0.08 * daylight;
+                float glints = spec * 1.30 + sheet_edge_hl * 0.08 * daylight;
                 water_hdr = mix(refr_hdr * mix(1.0, 0.96, film_sheet * 0.4 + drop_alpha * 0.6), vec3(0.06, 0.08, 0.11), rim_tint)
                           + sky_refl * (water_fresnel * 0.34 + sky_arc * 0.26)
                           + spec_col * glints

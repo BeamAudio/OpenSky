@@ -47,12 +47,28 @@ void edge(std::vector<SaitekEvent> &out, bool now, bool was, SaitekEventKind kin
 
 } // namespace
 
+struct SaitekOverlappedState {
+#ifdef _WIN32
+    OVERLAPPED ol{};
+    HANDLE event = nullptr;
+    std::array<uint8_t, 8> read_buf{};
+#endif
+};
+
+size_t saitek_feature_report_len(SaitekPanelKind kind) {
+    switch (kind) {
+        case SaitekPanelKind::MultiPanel:  return 13;
+        case SaitekPanelKind::SwitchPanel: return 2;
+        case SaitekPanelKind::RadioPanel:  return 22;
+        default: return 0;
+    }
+}
+
 std::vector<SaitekEvent> decode_switch_panel(const std::array<uint8_t, 4> &now4,
                                              const std::array<uint8_t, 4> &prev4, bool have_prev) {
     const std::array<uint8_t, 3> now{now4[0], now4[1], now4[2]};
     const std::array<uint8_t, 3> prev{prev4[0], prev4[1], prev4[2]};
     std::vector<SaitekEvent> out;
-    if (!have_prev) return out;
     struct Bit { int byte, bit, code; };
     static constexpr Bit kBits[] = {
         {0, 0, SW_MASTER_BAT}, {0, 1, SW_MASTER_ALT}, {0, 2, SW_AVIONICS}, {0, 3, SW_FUEL_PUMP},
@@ -62,6 +78,21 @@ std::vector<SaitekEvent> decode_switch_panel(const std::array<uint8_t, 4> &now4,
         {1, 5, SW_MAG_OFF}, {1, 6, SW_MAG_RIGHT}, {1, 7, SW_MAG_LEFT},
         {2, 0, SW_MAG_BOTH}, {2, 1, SW_STARTER}, {2, 2, SW_GEAR_UP}, {2, 3, SW_GEAR_DOWN},
     };
+    if (!have_prev) {
+        const bool taxi_on = (now[1] & (1u << 3)) != 0;
+        const bool land_on = (now[1] & (1u << 4)) != 0;
+        for (const auto &b : kBits) {
+            const bool n = (now[b.byte] & (1u << b.bit)) != 0;
+            if ((b.code >= SW_MAG_OFF && b.code <= SW_MAG_BOTH) || b.code == SW_STARTER) {
+                if (n) out.push_back({SaitekEventKind::Switch, b.code, 0, true});
+                continue;
+            }
+            if ((b.code == SW_TAXI_LIGHT || b.code == SW_LANDING_LIGHT) && !n && (taxi_on || land_on))
+                continue;
+            out.push_back({SaitekEventKind::Switch, b.code, 0, n});
+        }
+        return out;
+    }
     for (const auto &b : kBits) {
         const bool n = (now[b.byte] & (1u << b.bit)) != 0;
         const bool p = (prev[b.byte] & (1u << b.bit)) != 0;
@@ -75,7 +106,6 @@ std::vector<SaitekEvent> decode_multi_panel(const std::array<uint8_t, 4> &now4,
     const std::array<uint8_t, 3> now{now4[0], now4[1], now4[2]};
     const std::array<uint8_t, 3> prev{prev4[0], prev4[1], prev4[2]};
     std::vector<SaitekEvent> out;
-    if (!have_prev) return out;
     struct Bit { int byte, bit, code; SaitekEventKind kind; int delta; };
     static constexpr Bit kBits[] = {
         {0, 0, MODE_ALT, SaitekEventKind::Mode, 0}, {0, 1, MODE_VS, SaitekEventKind::Mode, 0},
@@ -94,11 +124,23 @@ std::vector<SaitekEvent> decode_multi_panel(const std::array<uint8_t, 4> &now4,
         {2, 1, ENC_FLAPS, SaitekEventKind::Encoder, +1}, // flaps down
         {2, 2, ENC_TRIM, SaitekEventKind::Encoder, -1}, {2, 3, ENC_TRIM, SaitekEventKind::Encoder, +1},
     };
+    if (!have_prev) {
+        for (const auto &b : kBits) {
+            const bool n = (now[b.byte] & (1u << b.bit)) != 0;
+            if (b.kind == SaitekEventKind::Mode && n)
+                out.push_back({b.kind, b.code, 0, true});
+            else if (b.kind == SaitekEventKind::Switch)
+                out.push_back({b.kind, b.code, 0, n});
+        }
+        return out;
+    }
     for (const auto &b : kBits) {
         const bool n = (now[b.byte] & (1u << b.bit)) != 0;
         const bool p = (prev[b.byte] & (1u << b.bit)) != 0;
         if (b.kind == SaitekEventKind::Encoder) {
             if (n && !p) out.push_back({b.kind, b.code, b.delta, true});
+        } else if (b.kind == SaitekEventKind::Switch) {
+            if (n != p) out.push_back({b.kind, b.code, 0, n});
         } else {
             edge(out, n, p, b.kind, b.code);
         }
@@ -111,7 +153,6 @@ std::vector<SaitekEvent> decode_radio_panel(const std::array<uint8_t, 4> &now4,
     const std::array<uint8_t, 3> now{now4[0], now4[1], now4[2]};
     const std::array<uint8_t, 3> prev{prev4[0], prev4[1], prev4[2]};
     std::vector<SaitekEvent> out;
-    if (!have_prev) return out;
     struct Bit { int byte, bit, code; SaitekEventKind kind; int delta; };
     static constexpr Bit kBits[] = {
         {0, 0, MODE_TOP_COM1, SaitekEventKind::Mode, 0},
@@ -139,6 +180,13 @@ std::vector<SaitekEvent> decode_radio_panel(const std::array<uint8_t, 4> &now4,
         {2, 6, ENC_BOTTOM_BIG, SaitekEventKind::Encoder, +1},
         {2, 7, ENC_BOTTOM_BIG, SaitekEventKind::Encoder, -1},
     };
+    if (!have_prev) {
+        for (const auto &b : kBits) {
+            if (b.kind == SaitekEventKind::Mode && (now[b.byte] & (1u << b.bit)) != 0)
+                out.push_back({b.kind, b.code, 0, true});
+        }
+        return out;
+    }
     for (const auto &b : kBits) {
         const bool n = (now[b.byte] & (1u << b.bit)) != 0;
         const bool p = (prev[b.byte] & (1u << b.bit)) != 0;
@@ -155,9 +203,21 @@ void SaitekPanels::close_all() {
     for (auto &p : panels_) {
 #ifdef _WIN32
         if (p.handle) {
-            if (p.read_pending) CancelIoEx(static_cast<HANDLE>(p.handle), nullptr);
-            if (p.read_event) { CloseHandle(static_cast<HANDLE>(p.read_event)); p.read_event = nullptr; }
-            CloseHandle(static_cast<HANDLE>(p.handle)); p.handle = nullptr;
+            HANDLE h = static_cast<HANDLE>(p.handle);
+            if (p.read_pending && p.io) {
+                CancelIoEx(h, &p.io->ol);
+                DWORD bytes = 0;
+                if (!GetOverlappedResult(h, &p.io->ol, &bytes, FALSE) && p.io->event)
+                    WaitForSingleObject(p.io->event, 200);
+                p.read_pending = false;
+            }
+            if (p.io && p.io->event) {
+                CloseHandle(p.io->event);
+                p.io->event = nullptr;
+            }
+            p.io.reset();
+            CloseHandle(h);
+            p.handle = nullptr;
         }
 #else
         if (p.fd >= 0) { ::close(p.fd); p.fd = -1; }
@@ -228,10 +288,11 @@ void SaitekPanels::rescan() {
                         HidD_FreePreparsedData(prep);
                     }
                     if (p.input_len == 0 || p.input_len > p.read_buf.size()) p.input_len = 4;
-                    p.read_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-                    panels_.push_back(p);
-                    std::printf("[SAITEK] Connected %s (kind=%d)\n", p.name.c_str(),
-                                static_cast<int>(p.kind));
+                    p.io = std::make_shared<SaitekOverlappedState>();
+                    p.io->event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+                    panels_.push_back(std::move(p));
+                    std::printf("[SAITEK] Connected %s (kind=%d)\n", panels_.back().name.c_str(),
+                                static_cast<int>(panels_.back().kind));
                     h = INVALID_HANDLE_VALUE;
                 }
             }
@@ -284,12 +345,9 @@ void SaitekPanels::rescan() {
 
 void SaitekPanels::refresh_feature(SaitekPanel &p) {
     if (p.feature_len == 0) {
-        switch (p.kind) {
-            case SaitekPanelKind::MultiPanel:  p.feature_len = 13; break;
-            case SaitekPanelKind::SwitchPanel: p.feature_len = 1; break;
-            case SaitekPanelKind::RadioPanel:  p.feature_len = 22; break;
-            default: return;
-        }
+        p.feature_len = saitek_feature_report_len(p.kind);
+        if (p.feature_len == 0) return;
+        p.feature[0] = 0x00;
 #ifdef _WIN32
         if (p.handle)
             HidD_GetFeature(static_cast<HANDLE>(p.handle), p.feature.data(), static_cast<ULONG>(p.feature_len));
@@ -370,26 +428,36 @@ void SaitekPanels::poll(std::vector<SaitekEvent> &out) {
         bool got = false;
         size_t raw_len = 0;
 #ifdef _WIN32
-        if (p.handle && p.input_len > 0 && p.read_event) {
+        if (p.handle && p.input_len > 0 && p.io && p.io->event) {
             // HidD_GetInputReport fails with ERROR_GEN_FAILURE on the Pro Flight
             // panels. An overlapped ReadFile is the supported nonblocking path
             // (the same one hidapi uses). Keep one read in flight across polls
-            // so a short button pulse cannot be missed between frames.
+            // using a heap-pinned OVERLAPPED and buffer so short button pulses
+            // are never missed and stack/vector lifetimes remain valid.
             HANDLE h = static_cast<HANDLE>(p.handle);
-            OVERLAPPED ol{};
-            ol.hEvent = static_cast<HANDLE>(p.read_event);
+            OVERLAPPED &ol = p.io->ol;
             if (!p.read_pending) {
-                p.read_buf.fill(0);
+                std::memset(&ol, 0, sizeof(ol));
+                ol.hEvent = p.io->event;
+                p.io->read_buf.fill(0);
                 ResetEvent(ol.hEvent);
-                const BOOL res = ReadFile(h, p.read_buf.data(),
-                                          static_cast<DWORD>(p.input_len), nullptr, &ol);
-                if (res) { got = true; raw_len = p.input_len; }
-                else if (GetLastError() == ERROR_IO_PENDING) p.read_pending = true;
+                DWORD immediate = 0;
+                const BOOL res = ReadFile(h, p.io->read_buf.data(),
+                                          static_cast<DWORD>(p.input_len), &immediate, &ol);
+                if (res) {
+                    got = true;
+                    raw_len = immediate > 0 ? static_cast<size_t>(immediate) : p.input_len;
+                    p.read_buf = p.io->read_buf;
+                } else if (GetLastError() == ERROR_IO_PENDING) {
+                    p.read_pending = true;
+                }
             }
-            if (!got && p.read_pending && WaitForSingleObject(ol.hEvent, 0) == WAIT_OBJECT_0) {
+            if (!got && p.read_pending && WaitForSingleObject(p.io->event, 0) == WAIT_OBJECT_0) {
                 DWORD n = 0;
                 if (GetOverlappedResult(h, &ol, &n, FALSE) && n > 0) {
-                    got = true; raw_len = n;
+                    got = true;
+                    raw_len = n;
+                    p.read_buf = p.io->read_buf;
                 }
                 p.read_pending = false;
             }
@@ -436,7 +504,19 @@ void SaitekPanels::poll(std::vector<SaitekEvent> &out) {
 }
 
 bool SaitekPanels::run_selftest() {
+    if (saitek_feature_report_len(SaitekPanelKind::SwitchPanel) != 2) return false;
+    if (saitek_feature_report_len(SaitekPanelKind::MultiPanel) != 13) return false;
+    if (saitek_feature_report_len(SaitekPanelKind::RadioPanel) != 22) return false;
+
     const std::array<uint8_t, 4> a{0x01, 0x00, 0x04, 0x00};
+    const auto sw_init = decode_switch_panel(a, {}, false);
+    bool init_bat = false, init_gear_up = false;
+    for (const auto &e : sw_init) {
+        if (e.kind == SaitekEventKind::Switch && e.code == SW_MASTER_BAT && e.press) init_bat = true;
+        if (e.kind == SaitekEventKind::Switch && e.code == SW_GEAR_UP && e.press) init_gear_up = true;
+    }
+    if (!init_bat || !init_gear_up) return false;
+
     const std::array<uint8_t, 4> b{0x00, 0x01, 0x08, 0x00};
     const auto sw = decode_switch_panel(b, a, true);
     bool battery_off = false, beacon_on = false, gear_down = false;
@@ -446,21 +526,33 @@ bool SaitekPanels::run_selftest() {
         if (e.kind == SaitekEventKind::Switch && e.code == SW_GEAR_DOWN && e.press) gear_down = true;
     }
     if (!battery_off || !beacon_on || !gear_down) return false;
-    const std::array<uint8_t, 4> m0{0x00, 0x00, 0x00, 0x00};
-    const std::array<uint8_t, 4> m1{0x80, 0x00, 0x01, 0x00};
+
+    const std::array<uint8_t, 4> m0{0x08, 0x00, 0x00, 0x00};
+    const auto m_init = decode_multi_panel(m0, {}, false);
+    bool init_hdg = false, init_at_off = false;
+    for (const auto &e : m_init) {
+        if (e.kind == SaitekEventKind::Mode && e.code == MODE_HDG && e.press) init_hdg = true;
+        if (e.kind == SaitekEventKind::Switch && e.code == SW_AUTOTHROTTLE && !e.press) init_at_off = true;
+    }
+    if (!init_hdg || !init_at_off) return false;
+
+    const std::array<uint8_t, 4> m1{0x80, 0x80, 0x01, 0x00};
     const auto multi = decode_multi_panel(m1, m0, true);
-    bool ap = false, flaps_up = false;
+    bool ap = false, flaps_up = false, at_on = false;
     for (const auto &e : multi) {
         if (e.kind == SaitekEventKind::Button && e.code == BTN_AP) ap = true;
+        if (e.kind == SaitekEventKind::Switch && e.code == SW_AUTOTHROTTLE && e.press) at_on = true;
         if (e.kind == SaitekEventKind::Encoder && e.code == ENC_FLAPS && e.delta < 0) flaps_up = true;
     }
     const std::array<uint8_t, 4> m2{0x00, 0x00, 0x02, 0x00};
-    const auto multi_down = decode_multi_panel(m2, m0, true);
-    bool flaps_down = false;
+    const auto multi_down = decode_multi_panel(m2, m1, true);
+    bool flaps_down = false, at_off = false;
     for (const auto &e : multi_down) {
+        if (e.kind == SaitekEventKind::Switch && e.code == SW_AUTOTHROTTLE && !e.press) at_off = true;
         if (e.kind == SaitekEventKind::Encoder && e.code == ENC_FLAPS && e.delta > 0) flaps_down = true;
     }
-    if (!ap || !flaps_up || !flaps_down) return false;
+    if (!ap || !flaps_up || !flaps_down || !at_on || !at_off) return false;
+
     const std::array<uint8_t, 4> r0{0x00, 0x00, 0x00, 0x00};
     const std::array<uint8_t, 4> r1{0x01, 0x40, 0x01, 0x00};
     const auto radio = decode_radio_panel(r1, r0, true);

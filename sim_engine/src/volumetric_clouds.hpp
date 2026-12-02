@@ -3,9 +3,9 @@
 #include "gl_loader.hpp"
 #include "math3d.hpp"
 #include "regional_atmosphere.hpp"
-#include "weather_library.hpp"
+#include "simulation_date_time.hpp"
+#include "weather_snapshot.hpp"
 
-#include <ctime>
 #include <string>
 
 namespace nsim {
@@ -23,15 +23,14 @@ struct AtmosphereState {
     float precip = 0.0f;
     float exposure = 1.0f;
     float sun_elev_deg = 19.0f;
-    float day_cycle_phase = 0.0f;
-    int simulated_day = 1;
+    int utc_minute = 9 * 60;
     bool is_night = false;
     bool fair_vfr = true;
     std::string hud_wx_line;
 };
 
 // Manages:
-//  1. Real-time UTC NOAA Solar Ephemeris + Compressed Short-Night VFR Cycle (no Midnight Sun clamp!)
+//  1. Simulated UTC solar position and compressed short-night cycle
 //  2. Reverse-Z Main Scene FBO (GL_RGBA16F + GL_DEPTH_COMPONENT32F, quality-scaled 720p..1440p)
 //  3. Quarter-Resolution Temporally Reprojected 3D Volumetric Raymarched Clouds (~0.35ms on iGPU, ZERO 2D sprites!)
 //  4. Rayleigh + Mie Sky pass + AgX Filmic Tonemap + 1D Spain LUT Composite!
@@ -50,19 +49,18 @@ public:
     void resize_scene_only(int pixel_percent, int aa_mode);
 
     void update_solar_and_weather(
-        double lat_deg, double lon_deg, double ground_m,
-        int tod_slot, double sim_time_sec, float fog_regime_mult = 1.0f, float wx_advance01 = 0.28f,
-        const WeatherSnapshot *baked = nullptr, int season_override = -1,
-        double day_cycle_elapsed_sec = -1.0,
+        double ground_m, int tod_slot, double sim_time_sec,
+        const SimulationDateTime &time, const SimulationSun &sun,
+        float fog_regime_mult = 1.0f, float wx_advance01 = 0.28f,
+        const WeatherSnapshot *baked = nullptr,
         const Vec2 *cloud_steer_wind_en_mps = nullptr,
-        const LocalAirSample *local_air = nullptr
+        const LocalAirSample *local_air = nullptr,
+        WeatherSource source = WeatherSource::Default
     );
     void reset_temporal_history() {
         history_valid_ = post_history_valid_ = prev_camera_valid_ = false;
         cloud_filter_time_ = -1.0;
     }
-    // A season change must re-seed the accelerated solar declination and day length.
-    void reset_cycle_clock() { cycle_clock_seeded_ = false; cycle_seed_tod_slot_ = -2; }
     void update_reflection_map_if_needed(double sim_time_sec);
 
     void begin_scene_pass();
@@ -154,12 +152,6 @@ private:
     float cloud_base_ = 0.0f, cloud_thickness_ = 0.0f, cloud_coverage_ = 0.0f, cloud_precip_ = 0.0f;
     Vec3 prev_camera_forward_{0.0f, 0.0f, -1.0f};
     bool prev_camera_valid_ = false;
-    bool cycle_clock_seeded_ = false;
-    int cycle_seed_tod_slot_ = -2;
-    double cycle_seed_phase_ = 0.0;
-    double cycle_seed_lon_ = 0.0;
-    int cycle_seed_doy_ = 1;
-    std::time_t cycle_seed_utc_ = 0;
 
     GLuint post_fbo_[2]{};
     GLuint display_fbo_ = 0;

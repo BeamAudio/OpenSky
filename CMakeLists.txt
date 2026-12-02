@@ -27,7 +27,6 @@ set(SIM_SOURCES
     sim_engine/src/cdlod_terrain.cpp
     sim_engine/src/volumetric_clouds.cpp
     sim_engine/src/regional_atmosphere.cpp
-    sim_engine/src/weather_library.cpp
     sim_engine/src/world_objects.cpp
     sim_engine/src/living_traffic.cpp
     sim_engine/src/airfield_vegetation.cpp

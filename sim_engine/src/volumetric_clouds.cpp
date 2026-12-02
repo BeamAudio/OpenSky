@@ -207,8 +207,8 @@ void SkyAndClouds::alloc_fbos(int win_w, int win_h, int quality, int pixel_perce
     free_fbos();
     cur_win_w_ = std::max(320, win_w);
     cur_win_h_ = std::max(240, win_h);
-    static constexpr int kPresetToCloudQ[4] = {0, 2, 4, 6};
-    cur_quality_ = std::clamp(quality, 0, 3);
+    static constexpr int kPresetToCloudQ[3] = {0, 4, 6};
+    cur_quality_ = std::clamp(quality, 0, 2);
     cloud_quality_ = weather_detail == 0 ? kPresetToCloudQ[cur_quality_] : std::clamp(weather_detail - 1, 0, 6);
     cur_pixel_percent_ = std::clamp(pixel_percent, 35, 150);
     cur_aa_mode_ = std::clamp(aa_mode, 0, 2);
@@ -396,8 +396,8 @@ void SkyAndClouds::resize_if_needed(int win_w, int win_h, int quality, int pixel
     pixel_percent = std::clamp(pixel_percent, 35, 150);
     aa_mode = std::clamp(aa_mode, 0, 2);
     const int norm_cloud_res = (cloud_res_percent <= 0) ? 0 : std::clamp(cloud_res_percent, 35, 100);
-    static constexpr int kPresetToCloudQ[4] = {0, 2, 4, 6};
-    const int target_cloud_q = weather_detail == 0 ? kPresetToCloudQ[std::clamp(quality, 0, 3)] : std::clamp(weather_detail - 1, 0, 6);
+    static constexpr int kPresetToCloudQ[3] = {0, 4, 6};
+    const int target_cloud_q = weather_detail == 0 ? kPresetToCloudQ[std::clamp(quality, 0, 2)] : std::clamp(weather_detail - 1, 0, 6);
     const bool structural = win_w != cur_win_w_ || win_h != cur_win_h_ || quality != cur_quality_ ||
                             cloud_quality_ != target_cloud_q || norm_cloud_res != cur_cloud_res_percent_;
     if (structural) {

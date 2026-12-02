@@ -1328,11 +1328,10 @@ void GameFrontend::draw_settings(AircraftAndHud &ui, int &time_of_day, RegionalA
     (void)time_of_day; // Time is driven by the monotonic simulation clock, not a player preset.
     bool changed = false;
 
-    // One-click hardware profile bar (adapts all tuning sliders for laptops/iGPUs vs dedicated GPUs)
-    if (button(ui, {91,  274, 248, 34}, "iGPU Power Saving",  true, s.quality_preset == 0)) { apply_graphics_profile(s, 0); changed = true; }
-    if (button(ui, {356, 274, 248, 34}, "Balanced 60 FPS",    true, s.quality_preset == 1)) { apply_graphics_profile(s, 1); changed = true; }
-    if (button(ui, {621, 274, 248, 34}, "High",               true, s.quality_preset == 2)) { apply_graphics_profile(s, 2); changed = true; }
-    if (button(ui, {886, 274, 248, 34}, "Ultra",              true, s.quality_preset == 3)) { apply_graphics_profile(s, 3); changed = true; }
+    // One-click hardware profile bar (Balanced adaptive 60 FPS for iGPUs vs dedicated GPU High/Ultra)
+    if (button(ui, {91,  274, 336, 34}, "Balanced (60 FPS)", true, s.quality_preset == 0)) { apply_graphics_profile(s, 0); changed = true; }
+    if (button(ui, {445, 274, 336, 34}, "High",              true, s.quality_preset == 1)) { apply_graphics_profile(s, 1); changed = true; }
+    if (button(ui, {799, 274, 336, 34}, "Ultra",             true, s.quality_preset == 2)) { apply_graphics_profile(s, 2); changed = true; }
 
     auto setting = [&](int row, const char *name, const char *value) {
         const int y = 320 + row * 36;
@@ -1343,7 +1342,7 @@ void GameFrontend::draw_settings(AircraftAndHud &ui, int &time_of_day, RegionalA
         if (button(ui, {1095,y,42,29}, ">")) { changed = true; return 1; }
         return 0;
     };
-    static const char *presets[] = {"iGPU Power Saving (F1)", "Balanced 60 FPS (F2)", "High (F3)", "Ultra (F4)"};
+    static const char *presets[] = {"Balanced (F1)", "High (F2)", "Ultra (F3)"};
     static const char *weather[] = {
         "Follow preset", "Very Low", "Low", "Medium",
         "Medium-High", "High", "Very High", "Ultra (Max Clouds)"
@@ -1355,10 +1354,10 @@ void GameFrontend::draw_settings(AircraftAndHud &ui, int &time_of_day, RegionalA
     static const char *clarity[] = {"Crisp VFR", "Natural", "Hazy"};
     static constexpr int kAnisoVals[] = {1, 2, 4, 8, 16};
     char value[48];
-    const int profile_delta = setting(0, "Performance preset", presets[s.quality_preset]);
-    if (profile_delta != 0) apply_graphics_profile(s, (s.quality_preset + profile_delta + 4) % 4);
+    const int profile_delta = setting(0, "Performance preset", presets[std::clamp(s.quality_preset, 0, 2)]);
+    if (profile_delta != 0) apply_graphics_profile(s, (s.quality_preset + profile_delta + 3) % 3);
     std::snprintf(value, sizeof(value), "%d%%", s.pixel_percent);
-    const bool adaptive_resolution = s.quality_preset == 1 && s.fps_limit == 60;
+    const bool adaptive_resolution = s.quality_preset == 0 && s.fps_limit == 60;
     s.pixel_percent = std::clamp(s.pixel_percent + 5 * setting(1,
         adaptive_resolution ? "Render resolution limit" : "Render resolution", value), 35, 150);
     s.aa_mode = (s.aa_mode + setting(2, "Anti-aliasing", aa[s.aa_mode]) + 3) % 3;

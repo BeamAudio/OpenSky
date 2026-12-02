@@ -5,8 +5,10 @@
 #include "pack_reader.hpp"
 #include "volumetric_clouds.hpp"
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -14,25 +16,29 @@
 
 namespace nsim {
 
-// Volumetric ray-cast ground-level vegetation (ZERO 3D tree meshes: 1 proxy quad / 2 tris per tree!).
-// Renders interlocking multi-lobe 3D crowns + HQ botanical leaf clusters + 3D bark trunks with
-// exact Reverse-Z depth writing and Hi-Z conservative depth rejection for <80 C iGPU efficiency.
+// Volumetric ray-cast ground-level vegetation (1 proxy quad / 2 tris per tree on Balanced iGPU),
+// upgraded with real 3D multi-species botanical GLB meshes in the near field on High/Ultra dGPU.
 class AirfieldVegetation {
 public:
     ~AirfieldVegetation();
     bool init(const std::string &assets, const std::string &shaders);
     void prepare(const PackReader &pack, const AirportInfo &airport);
-    void update_around(const PackReader &pack, double lat_deg, double lon_deg, float agl);
+    void update_around(const PackReader &pack, double lat_deg, double lon_deg, float agl, int veg_detail = 2);
     void invalidate();
     void draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereState &atmo,
               float agl, float time_sec, Vec2 wind_en, int season, float snowline_m,
-              int veg_detail = 2, float density_scale = 1.0f);
+              int veg_detail = 2, float density_scale = 1.0f,
+              GLuint mtn_gi_tex = 0, Vec4 mtn_gi_bounds = {0.0f, 0.0f, 1.0f, 1.0f});
     int instance_count() const { return count_; }
 
 private:
     struct TreeVolGpu {
         float east, ground_y, north, height;
         float pnoa_r, pnoa_g, pnoa_b, species_seed;
+    };
+    struct Tree3dSubmesh {
+        uint32_t first_index = 0;
+        uint32_t index_count = 0;
     };
 
     void prepare_at(const PackReader &pack, const PackReader::WorldFrame &frame,
@@ -42,6 +48,7 @@ private:
     GLuint load_tex2d(const std::string &path, bool srgb);
 
     static constexpr int max_instances = 2800;
+    static constexpr int kTree3dTypes = 6;
     GLuint prog_ = 0;
     GLuint vao_ = 0;
     GLuint ssbo_ = 0;
@@ -51,7 +58,17 @@ private:
 
     GLint u_vp_ = -1, u_cam_ = -1, u_agl_ = -1, u_time_ = -1, u_wind_ = -1;
     GLint u_sun_ = -1, u_cool_ = -1, u_warm_ = -1, u_haze_ = -1;
-    GLint u_season_ = -1, u_snowline_ = -1;
+    GLint u_season_ = -1, u_snowline_ = -1, u_near_cut_ = -1, u_veg_q_ = -1, u_mb_ = -1;
+
+    GLuint tree3d_prog_ = 0;
+    GLuint tree3d_vao_ = 0, tree3d_vbo_ = 0, tree3d_ebo_ = 0, tree3d_idx_ssbo_ = 0;
+    Tree3dSubmesh tree3d_meshes_[kTree3dTypes]{};
+    bool tree3d_loaded_ = false;
+    GLint u3_vp_ = -1, u3_cam_ = -1, u3_time_ = -1, u3_wind_ = -1, u3_base_ = -1, u3_near_cut_ = -1;
+    GLint u3_sun_ = -1, u3_cool_ = -1, u3_warm_ = -1, u3_haze_ = -1, u3_season_ = -1, u3_snowline_ = -1, u3_mb_ = -1;
+    std::vector<TreeVolGpu> active_trees_;
+    std::array<std::vector<uint32_t>, kTree3dTypes> tree3d_buckets_;
+    std::vector<uint32_t> tree3d_flat_idx_;
 
     Vec2 centre_{};
     Vec2 req_centre_{};

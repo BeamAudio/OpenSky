@@ -56,6 +56,8 @@ Five `1080×1920` vertical @ 60 FPS technical clips recorded directly from the s
 
 ### Promo flight videos
 
+Fly over fishing villages, inland stone towns, Barcelona, the Ebro Delta, and the Pyrenean valleys in the [Catalan scenery showcase](docs/CATALAN_SCENERY.md).
+
 See the [0.3.5 release videos](docs/RELEASE_0.3.5.md#videos) for the versioned weather and scenery clips.
 
 All six 1080×1920 vertical regional promos below were captured at **60 fps** using real 120 Hz JSBSim physics, live streamed IGN PNOA ortho imagery, and in-game audio:

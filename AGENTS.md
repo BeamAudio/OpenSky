@@ -38,9 +38,9 @@ OpenSky VFR is an open-source, free-roam VFR flight sandbox built with C++20, Op
 
 ## 3. Hardware & Tiered Quality Philosophy (iGPU Balanced + dGPU High/Ultra)
 
-- **Balanced (`F2`) — iGPU baseline:** Target **60 FPS or better on AMD Radeon Renoir** with top visual craftsmanship: baked 10-TOD lighting/shadows/AO, crisp PNOA orthophotos, authentic regional buildings and roofs, clean continuous road geometry, natural-scale canopies, and native-resolution cockpit instruments. Avoid full-resolution depth copies and SSAO on `F1`/`F2`, and avoid real-time shadow maps for large populations of alpha-tested foliage.
-- **High / Ultra (`F3` / `F4`) — Dedicated GPU tier:** Bumping up quality MUST deliver genuinely **much higher quality assets, 3D architectural models (roofs, eaves, balconies, shutters, chimneys, landmarks), real 3D multi-species vegetation, higher-detail road/curb/surface work, higher-resolution textures/atlases, denser volumetric clouds, and richer lighting/windshield/water FX** — never merely higher render scale or draw distance on identical flat boxes and uniform blobs.
-- **Strict isolation:** Adding High/Ultra assets, meshes, or shader passes MUST NEVER regress `F1`/`F2` frame times, draw call counts, or VRAM budgets.
+- **Balanced (`F1`) — iGPU baseline:** Target **60 FPS or better on AMD Radeon Renoir** with adaptive internal scene resolution (`36–100%`) and top visual craftsmanship: baked 10-TOD lighting/shadows/AO, crisp PNOA orthophotos, authentic regional buildings and roofs, clean continuous road geometry, natural-scale canopies, and native-resolution cockpit instruments. Avoid full-resolution depth copies and SSAO on `F1`, and avoid real-time shadow maps for large populations of alpha-tested foliage.
+- **High / Ultra (`F2` / `F3`) — Dedicated GPU tier:** Bumping up quality MUST deliver genuinely **much higher quality assets, 3D architectural models (roofs, eaves, balconies, shutters, chimneys, landmarks), real 3D multi-species vegetation, higher-detail road/curb/surface work, higher-resolution textures/atlases, denser volumetric clouds, and richer lighting/windshield/water FX** — never merely higher render scale or draw distance on identical flat boxes and uniform blobs.
+- **Strict isolation:** Adding High/Ultra assets, meshes, or shader passes MUST NEVER regress `F1` frame times, draw call counts, or VRAM budgets.
 
 ## 4. Regional Scenery & Depth-Over-Breadth Mandate
 
@@ -60,7 +60,7 @@ OpenSky VFR is an open-source, free-roam VFR flight sandbox built with C++20, Op
 - **Platforms & builds:** Develop the C++20 / OpenGL 4.6 runtime on Linux/X11/GLX and keep the native Windows/WGL path usable. Build on Linux with `make -C sim_engine -j"$(nproc)"` and launch `./run_sim.sh` from the repository root (`CMAKE=/path/to/cmake` when needed). For native Windows, use the CMake/Ninja workflow in [README.md](README.md) and launch the built executable with its runtime DLLs.
 - **Ownership, saves & JSBSim:** `AircraftSession` owns fleet rules. `fleet_profile` validates and writes saves atomically. Retain old readers (including v1–v4) and preserve unreadable saves. Scripted runs use isolated profiles. Keep JSBSim at 120 Hz, dynamically linked under LGPL.
 - **Jobs & packs:** Terrain jobs hold immutable `PackReader::WorldFrame` snapshots. Centralize region transitions and reject stale terrain and weather results before publication. Keep pack formats in `protocol/` and producers in `builder/`. Store generated packs, captures, caches, and temporary bakes outside tracked source.
-- **Budgets & scheduling:** Use `F1–F4` to control internal scene resolution, fit the native window to the monitor work area, and aim for at least 720p logical space on HiDPI displays. Prefer baked lighting, inexpensive shader approximations, and offline/startup texture synthesis. Bound street traffic density by segment length. Bake night lighting across DSM slices at 0, 5, and 10 m. Schedule expensive sky and reflection work for significant weather changes or at most 0.5 Hz. Treat 60 fps video output and 60 fps runtime performance as separate measurements.
+- **Budgets & scheduling:** Use `F1–F3` (`Balanced` adaptive / `High` / `Ultra`) to control internal scene resolution and asset/shader tiers, fit the native window to the monitor work area, and aim for at least 720p logical space on HiDPI displays. Prefer baked lighting, inexpensive shader approximations, and offline/startup texture synthesis. Bound street traffic density by segment length. Bake night lighting across DSM slices at 0, 5, and 10 m. Schedule expensive sky and reflection work for significant weather changes or at most 0.5 Hz. Treat 60 fps video output and 60 fps runtime performance as separate measurements.
 
 ## 6. Branching, Releases & Separate Terrain Pack Distribution
 
@@ -73,7 +73,7 @@ OpenSky VFR is an open-source, free-roam VFR flight sandbox built with C++20, Op
 
 - **Visual changes:** Capture live GPU screenshots with `--autotest` on the target platform and compare the same locations against cockpit, aerial, or local reference material.
 - **Performance comparisons:** Use comparable terrain residency and settings; report mean FPS, frame time p95, and whether the capture crossed a region boundary. Prior evidence is in [docs/2026-11-23_opensky-engine-audit.md](docs/2026-11-23_opensky-engine-audit.md) and [docs/2026-11-23_flight-weather-audit.md](docs/2026-11-23_flight-weather-audit.md).
-- **Automated checks:** Run engine unit tests (`test_flight_and_systems`, `test_geo_and_pack`), `--runtime-checks`, and `builder/test_pack.py` for pack changes.
+- **Automated checks:** Run engine unit tests (`test_flight_and_systems`, `test_geo_and_pack`), `--runtime-check`, and `builder/test_pack.py` for pack changes.
 
 ## 8. Licenses and Provenance
 

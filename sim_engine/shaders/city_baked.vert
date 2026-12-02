@@ -12,7 +12,7 @@ uniform vec3 u_cam_enu; // x=east, y=alt, z=north
 uniform float u_sun_phase10;
 uniform vec2 u_reg_offset = vec2(0.0, 0.0);
 uniform vec2 u_reg_scale  = vec2(1.0, 1.0);
-uniform vec4 u_scenery_style; // Basque west/east/south in world metres, style selector
+uniform vec4 u_scenery_style; // Basque west/east/south in world metres, regional chunk style
 
 out vec3 v_world_pos;
 out vec3 v_world_n;
@@ -50,17 +50,48 @@ void main() {
     v_meta = a_meta;
     v_flags = uint(a_flags + 0.5);
     v_house_style = 0;
+    int zone = int(u_scenery_style.w);
     if ((v_flags & 3u) == 0u) {
         float ground = a_pos.y - a_uv.y;
         int arch = int(a_meta.z + 0.5);
         float eave = a_meta.y * (64.0 / 255.0);
-        if (u_scenery_style.w == 1.0 && en_w.x >= u_scenery_style.x &&
+        bool house = arch <= 1;
+        if (zone == 1 && en_w.x >= u_scenery_style.x &&
             en_w.x <= u_scenery_style.y && en_w.y >= u_scenery_style.z) {
             if (ground < 85.0 && arch <= 2 && eave < 17.0) v_house_style = 2; // coastal painted trim
-            else if (arch <= 1 && eave < 11.5 && a_meta.x < 185.0) v_house_style = 1; // baserri
-        } else if (u_scenery_style.w == 2.0 && ground >= 820.0 && arch <= 1 && eave < 13.0) {
-            v_house_style = 3; // Catalan Pyrenees stone village house
+            else if (house && eave < 11.5 && a_meta.x < 185.0) v_house_style = 1; // baserri
+        } else if (zone == 2 && ground >= 800.0 && arch <= 4 && eave < 15.0) {
+            v_house_style = 3; // Pyrenean stone and timber
+        } else if (zone == 3 && ground < 95.0 && arch <= 4 && eave < 13.5) {
+            v_house_style = 4; // Whitewashed fishing village core
+        } else if (zone == 4 && arch <= 4 && eave < 13.5) {
+            v_house_style = 5; // Empordà heritage core
+        } else if (zone == 5 && arch == 2 && eave >= 11.0 && eave < 32.0) {
+            v_house_style = 6; // Eixample apartment block
+        } else if (zone == 6 && ground < 24.0 && arch <= 4 && eave < 10.5) {
+            v_house_style = 7; // Low-rise delta housing
+        } else if (zone == 7 && arch <= 2 && eave < 11.5) {
+            v_house_style = 8; // Rural inland stone and plaster
+        } else if (zone == 8 && ground < 24.0 && arch <= 4 && eave < 10.5) {
+            v_house_style = 9; // Poblenou's white, low-rise courtyard housing
         }
+    } else if ((v_flags & 1u) != 0u) {
+        int roof_kind = int((v_flags >> 5u) & 3u);
+        if (zone == 2 && a_pos.y >= 800.0 && roof_kind != 2) v_house_style = 3;
+        else if (zone == 3 && a_pos.y < 110.0) v_house_style = 4;
+        else if (zone == 4) v_house_style = 5;
+        else if (zone == 5 && (roof_kind == 2 || a_nrm.y > 0.985)) v_house_style = 6;
+        else if (zone == 6 && a_pos.y < 34.0 && roof_kind <= 1) v_house_style = 7;
+        else if (zone == 7 && roof_kind <= 1) v_house_style = 8;
+        else if (zone == 8 && a_pos.y < 34.0) v_house_style = 9;
+    } else if ((v_flags & 2u) != 0u) {
+        if (zone == 2 && a_pos.y >= 800.0) v_house_style = 3;
+        else if (zone == 3 && a_pos.y < 110.0) v_house_style = 4;
+        else if (zone == 4) v_house_style = 5;
+        else if (zone == 5) v_house_style = 6;
+        else if (zone == 6 && a_pos.y < 34.0) v_house_style = 7;
+        else if (zone == 7) v_house_style = 8;
+        else if (zone == 8 && a_pos.y < 34.0) v_house_style = 9;
     }
     v_elev_m = a_pos.y;
     v_dist = length(wpos);

@@ -47,17 +47,33 @@ void main() {
         vec3 arch_r = (roof_kind == 0) ? vec3(0.32, 0.15, 0.09)
                     : ((roof_kind == 1) ? vec3(0.30, 0.21, 0.14)
                     : ((roof_kind == 2) ? vec3(0.28, 0.25, 0.22) : vec3(0.24, 0.25, 0.27)));
-        col = mix(arch_r, pnoa_lin, 0.56);
+        if (v_house_style == 3) col = mix(vec3(0.08, 0.09, 0.115), pnoa_lin, 0.18);
+        else if (v_house_style == 6 && (roof_kind == 2 || nrm.y > 0.985)) col = mix(vec3(0.24, 0.14, 0.09), pnoa_lin, 0.62);
+        else if (v_house_style == 5) col = mix(vec3(0.24, 0.125, 0.068), pnoa_lin, 0.25);
+        else if (v_house_style >= 4) col = mix(vec3(0.25, 0.11, 0.058), pnoa_lin, 0.24);
+        else col = mix(arch_r * 0.78, pnoa_lin, 0.50);
     } else {
         float bhash = v_meta.x / 255.0;
         vec3 base_w = (style == 0 || style == 6) ? vec3(0.34, 0.18, 0.13)
                     : ((style == 2 || style == 7) ? vec3(0.42, 0.41, 0.39)
                     : ((style == 4) ? vec3(0.44, 0.28, 0.22) : vec3(0.41, 0.36, 0.28)));
-        if (v_house_style == 1) base_w = vec3(0.55, 0.49, 0.40);
-        else if (v_house_style == 2) base_w = vec3(0.52, 0.47, 0.39);
-        else if (v_house_style == 3) base_w = vec3(0.38, 0.36, 0.31);
-        float story_band = 0.88 + 0.18 * step(0.42, fract(v_uv.y * 0.32));
-        col = base_w * (0.86 + 0.26 * bhash) * story_band;
+        if (v_house_style == 1) base_w = vec3(0.46, 0.42, 0.34);
+        else if (v_house_style == 2) base_w = vec3(0.44, 0.40, 0.33);
+        else if (v_house_style == 3) base_w = vec3(0.26, 0.24, 0.21);
+        else if (v_house_style == 4) base_w = vec3(0.54, 0.52, 0.46);
+        else if (v_house_style == 5) base_w = vec3(0.40, 0.31, 0.20);
+        else if (v_house_style == 6) base_w = vec3(0.46, 0.39, 0.30);
+        else if (v_house_style == 7) base_w = vec3(0.50, 0.46, 0.38);
+        else if (v_house_style == 8) base_w = mix(base_w, vec3(0.40, 0.31, 0.22), 0.53);
+        else if (v_house_style == 9) base_w = vec3(0.56, 0.54, 0.48);
+        float story_band = 0.90 + 0.14 * step(0.42, fract(v_uv.y * 0.32));
+        col = base_w * (0.88 + 0.22 * bhash) * story_band;
+        vec2 wf_day = fract(vec2(v_uv.x * 0.85, v_uv.y * 0.32));
+        float win_m = step(0.24, wf_day.x) * step(wf_day.x, 0.76) * step(0.24, wf_day.y) * step(wf_day.y, 0.76);
+        float win_fade = 1.0 - smoothstep(1400.0, 2800.0, v_dist);
+        vec3 win_tint = (v_house_style == 4 || v_house_style == 9) ? vec3(0.18, 0.30, 0.34)
+                      : ((v_house_style == 5 || v_house_style == 3) ? vec3(0.18, 0.14, 0.11) : vec3(0.20, 0.19, 0.18));
+        col = mix(col, col * win_tint, win_m * win_fade * 0.78);
         if (night_t > 0.01) {
             vec2 wcell = floor(vec2(v_uv.x * 0.42, v_uv.y * 0.32));
             vec2 wf = fract(vec2(v_uv.x * 0.42, v_uv.y * 0.32));

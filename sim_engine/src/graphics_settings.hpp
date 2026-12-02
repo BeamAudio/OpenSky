@@ -56,7 +56,7 @@ struct GraphicsSettings {
     int head_motion_mode = 2; // 0 = Off, 1 = Subtle, 2 = Realistic (G-inertia, turn-look, touchdown jolt)
     int audio_volume_percent = 85; // 0..100 master audio level
     int atmosphere_clarity = 0; // 0 = Crisp VFR, 1 = Natural, 2 = Hazy
-    int quality_preset = 1; // 0 = Low, 1 = Medium, 2 = High, 3 = Ultra
+    int quality_preset = 0; // 0 = Balanced (adaptive 60 FPS), 1 = High, 2 = Ultra
     bool show_flight_hud = false;
     int display_mode = 0; // 0 = Windowed, 1 = Fullscreen, 2 = Fullscreen windowed
     bool vsync = kLaptopVsync;
@@ -93,7 +93,7 @@ inline void clamp_graphics_settings(GraphicsSettings &settings) {
     settings.head_motion_mode = std::clamp(settings.head_motion_mode, 0, 2);
     settings.audio_volume_percent = std::clamp(settings.audio_volume_percent, 0, 100);
     settings.atmosphere_clarity = std::clamp(settings.atmosphere_clarity, 0, 2);
-    settings.quality_preset = std::clamp(settings.quality_preset, 0, 3);
+    settings.quality_preset = std::clamp(settings.quality_preset, 0, 2);
     settings.display_mode = std::clamp(settings.display_mode, 0, 2);
     settings.fps_limit = settings.fps_limit <= 0 ? 0 : std::clamp(settings.fps_limit, 24, 240);
     settings.yoke_deadzone_pct = std::clamp(settings.yoke_deadzone_pct, 0, 20);
@@ -101,13 +101,14 @@ inline void clamp_graphics_settings(GraphicsSettings &settings) {
 }
 
 inline void apply_graphics_profile(GraphicsSettings &settings, int profile_id) {
-    // All presets keep the cockpit at native output resolution.
-    profile_id = std::clamp(profile_id, 0, 3);
+    // Balanced (0) uses adaptive resolution (36..100%) targeting 60 FPS & cool temps on iGPUs;
+    // High (1) and Ultra (2) unlock dedicated-GPU 3D assets, POM, and native/SSAA resolution.
+    profile_id = std::clamp(profile_id, 0, 2);
     settings.quality_preset = profile_id;
     settings.cockpit_native = true;
     if (profile_id == 0) {
-        settings.pixel_percent = 40;
-        settings.aa_mode = 0;
+        settings.pixel_percent = 100;
+        settings.aa_mode = 1;
         settings.terrain_lod_percent = 200;
         settings.aircraft_detail = 0;
         settings.weather_detail = 1;
@@ -115,32 +116,35 @@ inline void apply_graphics_profile(GraphicsSettings &settings, int profile_id) {
         settings.terrain_detail = 1;
         settings.world_detail = 1;
         settings.vegetation_detail = 1;
-        settings.anisotropy = 2;
+        settings.windshield_fx_quality = 0;
+        settings.anisotropy = 4;
         settings.vsync = kLaptopVsync;
         settings.fps_limit = 60;
     } else if (profile_id == 1) {
-        settings.pixel_percent = 65;
-        settings.aa_mode = 1;
-        settings.terrain_lod_percent = 240;
-        settings.aircraft_detail = 0;
-        settings.weather_detail = 0;
+        settings.pixel_percent = 100;
+        settings.aa_mode = 2;
+        settings.terrain_lod_percent = 300;
+        settings.aircraft_detail = 1;
+        settings.weather_detail = 6;
         settings.cloud_res_percent = 0;
-        settings.terrain_detail = 0;
-        settings.world_detail = 0;
-        settings.vegetation_detail = 0;
-        settings.anisotropy = 8;
-        settings.vsync = kLaptopVsync;
-        settings.fps_limit = 60;
+        settings.terrain_detail = 3;
+        settings.world_detail = 3;
+        settings.vegetation_detail = 3;
+        settings.windshield_fx_quality = 1;
+        settings.anisotropy = 16;
+        settings.vsync = false;
+        settings.fps_limit = 0;
     } else {
-        settings.pixel_percent = profile_id == 3 ? 150 : 100;
+        settings.pixel_percent = 150;
         settings.aa_mode = 2;
         settings.terrain_lod_percent = 450;
         settings.aircraft_detail = 1;
-        settings.weather_detail = profile_id == 3 ? 7 : 6;
+        settings.weather_detail = 7;
         settings.cloud_res_percent = 0;
         settings.terrain_detail = 4;
         settings.world_detail = 4;
         settings.vegetation_detail = 4;
+        settings.windshield_fx_quality = 2;
         settings.anisotropy = 16;
         settings.vsync = false;
         settings.fps_limit = 0;

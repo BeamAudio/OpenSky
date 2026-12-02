@@ -15,6 +15,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -149,6 +150,7 @@ public:
         std::string stem_base;
         std::string pack_path;
         std::string city_path;
+        std::string rtt_city_path;
         std::string scenery_path;
         nspain::PackHeader hdr{};
         FileHandle pack_fd = kInvalidFileHandle;
@@ -224,7 +226,7 @@ public:
     void fill_elevation_grid(const WorldFrame &frame, double center_east_m, double center_north_m,
                             double half_span_m, int width, int height,
                             std::vector<float> &out_height) const;
-    float sample_canopy_height(double lat_deg, double lon_deg) const;
+    std::optional<float> sample_canopy_height(double lat_deg, double lon_deg) const;
     Vec3 sample_surface(double lat_deg, double lon_deg) const;
     Vec3 sample_imagery_rgb(double lat_deg, double lon_deg) const;
 

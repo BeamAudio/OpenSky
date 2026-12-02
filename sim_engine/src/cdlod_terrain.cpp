@@ -654,7 +654,7 @@ void CdlodTerrain::update_and_render(
     else if (cam_agl_m > 1150.0) max_lod = std::min(max_lod, 8);
 
     // Balanced LOD distance scale keeps sharp L8/L9 near camera while hitting 60 FPS on Renoir iGPUs
-    float q_mult = (quality == 0) ? 2.25f : (quality == 1 ? 2.25f : (quality == 2 ? 2.25f : 3.45f));
+    float q_mult = (quality == 0) ? 2.25f : (quality == 1 ? 2.80f : 3.45f);
     q_mult *= (std::clamp(lod_distance_percent, 75, MAX_LOD_DISTANCE_PERCENT) / 100.0f) *
               std::clamp(lod_scale, 0.70f, 1.15f);
     for (int l = 1; l <= AsyncTerrainStreamer::MAX_LOD; l++) {

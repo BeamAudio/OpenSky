@@ -1465,7 +1465,10 @@ void RegionalAtmosphere::start_weather_worker() {
 }
 
 void RegionalAtmosphere::stop_weather_worker() {
-    weather_worker_stop_.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(weather_job_mtx_);
+        weather_worker_stop_.store(true, std::memory_order_release);
+    }
     weather_job_cv_.notify_all();
     if (weather_worker_.joinable()) weather_worker_.join();
     std::lock_guard<std::mutex> lk(weather_job_mtx_);

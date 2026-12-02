@@ -11,6 +11,7 @@ out vec3 v_world_pos;
 out vec3 v_nrm;
 out vec4 v_col;
 out vec2 v_meta;
+out vec2 v_world_en;
 out float v_elev_m;
 out float v_dist;
 
@@ -23,6 +24,7 @@ void main() {
     v_nrm = normalize(a_nrm);
     v_col = a_col;
     v_meta = a_meta;
+    v_world_en = a_pos.xz;
     v_elev_m = a_pos.y;
     v_dist = length(wpos);
     gl_Position = u_vp * vec4(wpos, 1.0);

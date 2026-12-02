@@ -52,8 +52,8 @@ public:
         }
         if (ceiling_ != ceiling) {
             ceiling_ = ceiling;
-            // Start at full requested ceiling (100% native when Balanced) and step down only if sustained GPU/thermal pressure demands it.
-            pixels_ = ceiling_;
+            // Start at 50% (>720p) on Balanced for immediate 60 FPS, climbing to 100% native when GPU/thermal headroom allows.
+            pixels_ = std::min(ceiling_, 50);
             start_frame_ = frame;
             gpu_ema_ms_ = 11.0;
             gpu_peak_ms_ = 12.0;
@@ -97,13 +97,13 @@ public:
             }
         }
 
-        // Begin shedding load well before 90 C so the package never reaches the
-        // hard throttle point. Full pressure at 88 C, hard clamp at 90 C.
+        // Begin shedding load gently at 74 C so the package stays cool.
+        // Full pressure at 84 C, hard clamp at 86 C.
         const float thermal_p = (package_temp_c > 0.0)
-            ? std::clamp(static_cast<float>((package_temp_c - 78.0) / 10.0), 0.0f, 1.0f)
+            ? std::clamp(static_cast<float>((package_temp_c - 74.0) / 10.0), 0.0f, 1.0f)
             : 0.0f;
-        const double soft_budget_ms = 14.6 - thermal_p * 3.0;
-        const double recover_budget_ms = soft_budget_ms - 1.4;
+        const double soft_budget_ms = 13.8 - thermal_p * 2.8;
+        const double recover_budget_ms = soft_budget_ms - 1.8;
 
         if ((frame - start_frame_) >= 24 && (now - last_eval_s_) >= 0.25) {
             last_eval_s_ = now;
@@ -120,9 +120,9 @@ public:
             const float rate = (raw_p > pressure_) ? 0.30f : 0.20f;
             pressure_ = std::clamp(pressure_ + (raw_p - pressure_) * rate, 0.0f, 1.0f);
 
-            // Protect full-res rendering first via Tier-1 zero-realloc scaling; scale down to 44% (720p+) or 36% under thermal load to protect 60 FPS.
-            const int min_pix = (thermal_p >= 0.75f) ? std::min(36, ceiling_) : std::min(44, ceiling_);
-            const double down_cooldown_s = (frame - start_frame_) < 180 ? 0.50 : 2.0;
+            // Protect 60 FPS & cool temps by adapting down to 40% (or 36% under thermal pressure).
+            const int min_pix = (thermal_p >= 0.60f) ? std::min(36, ceiling_) : std::min(40, ceiling_);
+            const double down_cooldown_s = (frame - start_frame_) < 180 ? 0.30 : 1.5;
             if ((now - last_resize_s_) >= down_cooldown_s &&
                 (pressure_ >= 0.58f || consec_missed_ >= 4 || missed_ >= 8 || gpu_ema_ms_ > soft_budget_ms + 0.9) &&
                 pixels_ > min_pix) {
@@ -143,7 +143,7 @@ public:
                 reset_samples(now);
             }
 
-            if (package_temp_c >= 90.0) {
+            if (package_temp_c >= 86.0) {
                 // Hard thermal guard: stay at the smallest internal buffer and
                 // minimum continuous detail until the package cools.
                 pressure_ = 1.0f;

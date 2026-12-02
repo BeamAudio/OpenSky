@@ -3962,7 +3962,7 @@ void AircraftAndHud::render_hud(
 ) {
     hud_verts_.clear();
     const float wf = static_cast<float>(win_w), hf = static_cast<float>(win_h);
-    static const char *kQNames[4] = {"LOW iGPU", "MEDIUM", "HIGH", "ULTRA"};
+    static const char *kQNames[3] = {"BALANCED", "HIGH", "ULTRA"};
     static const char *kVNames[3] = {"COCKPIT", "CHASE", "FREE CAM"};
 
     // HiDPI-aware & portrait-aware sizing: crisp text on both 16:9 desktop and 9:16 portrait captures!
@@ -3987,7 +3987,7 @@ void AircraftAndHud::render_hud(
         last_air_.from_dir_deg(), last_air_.speed_kt(), last_air_.gust_mps * 1.94384, last_air_.wind_up_mps,
         last_air_.ridge_lift_mps, last_air_.wave_lift_mps, last_air_.thermal_lift_mps, wtag);
     std::snprintf(L[4], sizeof(L[4]), "AERO AoA %+.1f | %.1fG | FLP %.0f | RPM %.0f | QNH %.0f", fs.alpha_deg, fs.g_load, systems_.get_flaps_actual_deg(), fs.rpm, last_air_.qnh_hpa);
-    std::snprintf(L[5], sizeof(L[5]), "KEYS C:View R:Center RMB:Look Y:Yoke Esc:Controls F1-4:Quality");
+    std::snprintf(L[5], sizeof(L[5]), "KEYS C:View R:Center RMB:Look Y:Yoke Esc:Controls F1-3:Quality");
 
     double ap_d = 0.0;
     const AirportInfo *near_ap = pack_->find_nearest_airport(st_.lat_deg, st_.lon_deg, &ap_d);
@@ -4007,7 +4007,7 @@ void AircraftAndHud::render_hud(
         std::snprintf(R[3], sizeof(R[3]), "%s", regime_name ? regime_name : reg_atmo.regime_name());
     }
     std::snprintf(R[4], sizeof(R[4]), "PERF %.1f FPS (avg %.1fms p95 %.1fms) | %s | %s",
-                  fps, avg_ms, p95_ms, kQNames[quality], kVNames[st_.view_mode]);
+                  fps, avg_ms, p95_ms, kQNames[std::clamp(quality, 0, 2)], kVNames[st_.view_mode]);
     std::snprintf(R[5], sizeof(R[5]), "CDLOD %d(L%d) | CACHE %d/%d | WORLD %d bldgs | CANOPY SHADE | %s %d hits / %d new",
                   cd.visible_nodes, cd.max_active_lod, st.resident_pages, st.max_pages,
                   total_bldgs, pack_->online_provider_name(), pack_->online_tiles_used(), pack_->online_tiles_fetched());

@@ -20,7 +20,7 @@
 
 ## Verification Entry Points
 
-- `--runtime-checks` — Runs `runtime_checks.*` invariants (saves, world-frame snapshots, stale-work rejection, weather handoff, Saitek decoders).
+- `--runtime-check` — Runs `runtime_checks.*` invariants (saves, world-frame snapshots, stale-work rejection, weather handoff, Saitek decoders).
 - `--quick-profile` / `--profile-route <name>` — Comparable FPS & p95 frame-time profiling.
 - `--autotest <dir>` — Automated GPU capture for visual verification (pair with `--offscreen` or `--portrait-promo` as needed).
 - `--list-aircraft` — Validates `game/aircraft/` and user aircraft manifests.

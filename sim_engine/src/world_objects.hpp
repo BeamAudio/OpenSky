@@ -116,6 +116,16 @@ public:
         for (const auto &cr : city_regions_) if (cr.gpu_streamed) n += static_cast<int>(cr.chunks.size());
         return n;
     }
+    GLuint mtn_gi_tex() const { return mtn_gi_tex_; }
+    Vec4 mtn_gi_bounds() const {
+        if (!pack_) return {0.0f, 0.0f, 1.0f, 1.0f};
+        return {
+            static_cast<float>(pack_->corridor_min_e()),
+            static_cast<float>(pack_->corridor_min_n()),
+            1.0f / static_cast<float>(std::max(1.0, pack_->corridor_span_e())),
+            1.0f / static_cast<float>(std::max(1.0, pack_->corridor_span_n()))
+        };
+    }
 
 private:
     struct DrawCmd {
@@ -159,6 +169,7 @@ private:
         uint32_t index_count = 0;
         int32_t base_vertex = 0;
         float ce = 0.0f, cy = 0.0f, cn = 0.0f, rad = 0.0f;
+        uint8_t scenery_style = 0;
     };
     struct CityChunkDiskMeta {
         uint32_t is_urban = 0;
@@ -204,6 +215,7 @@ private:
         std::vector<RoadSeg> segs;
         std::vector<std::vector<uint32_t>> adj;
         std::vector<TrafficAgent> agents;
+        std::vector<CarGpu> lamps;
         double ce = 0.0, cn = 0.0;
         int q = -1;
     };
@@ -216,8 +228,9 @@ private:
 
     static constexpr int MAX_PER_ARCH = 16000;
     static constexpr int MAX_LOD1 = 65536;
-    static constexpr int MAX_ROAD_VERTS = 180000;
+    static constexpr int MAX_ROAD_VERTS = 260000;
     static constexpr int MAX_CARS = 900;
+    static constexpr int MAX_LAMPS = 512;
 
     bool load_textured_glb_append(
         const std::string &path,
@@ -243,6 +256,7 @@ private:
     GLuint create_runway_vao(GLuint vbo);
     GLuint create_landmark_vao(GLuint vbo);
     void build_car_mesh();
+    void build_lamp_mesh();
     static PreparedRoads build_roads_cpu(const PackReader *pack, std::shared_ptr<const PackReader::WorldFrame> frame,
                                          double cam_e, double cam_n, int quality);
     static void plan_vehicle_route_on(const std::vector<RoadSeg> &segs, const std::vector<std::vector<uint32_t>> &adj,
@@ -269,6 +283,7 @@ private:
     int total_bldgs_ = 0;
     int baked_city_bldgs_ = 0;
     GLuint bldg_alb_ = 0, bldg_nrm_ = 0, bldg_orm_ = 0, interior_tex_ = 0;
+    GLuint cat_bldg_alb_ = 0, cat_bldg_nrm_ = 0, cat_bldg_orm_ = 0;
 
     // Offline Map-Wide Pre-Baked Exact-Polygon Populated Zones (streamed per region across ALL Spain!)
     GLuint city_prog_ = 0;
@@ -282,6 +297,7 @@ private:
     GLint u_city_vp_ = -1, u_city_cam_ = -1, u_city_sun_ = -1, u_city_cool_ = -1, u_city_warm_ = -1, u_city_hd_ = -1, u_city_alt_ = -1, u_city_ph_ = -1, u_city_mb_ = -1, u_city_roff_ = -1, u_city_rscl_ = -1;
     GLint u_cfar_vp_ = -1, u_cfar_cam_ = -1, u_cfar_sun_ = -1, u_cfar_cool_ = -1, u_cfar_warm_ = -1, u_cfar_hd_ = -1, u_cfar_alt_ = -1, u_cfar_fs_ = -1, u_cfar_fe_ = -1, u_cfar_ph_ = -1, u_cfar_mb_ = -1, u_cfar_roff_ = -1, u_cfar_rscl_ = -1;
     GLint u_city_style_ = -1, u_cfar_style_ = -1;
+    GLint u_city_atlas_mode_ = -1, u_city_detail_tier_ = -1;
 
     // Streamed real OpenStreetMap streets & avenues + moving 3D PBR traffic!
     GLuint road_prog_ = 0;
@@ -300,6 +316,9 @@ private:
     std::vector<TrafficAgent> agents_;
     std::vector<CarGpu> car_gpu_buf_;
     int active_cars_ = 0;
+    GLuint lamp_vao_ = 0, lamp_vbo_ = 0, lamp_ebo_ = 0, lamp_ssbo_ = 0;
+    int lamp_idx_count_ = 0;
+    std::vector<CarGpu> lamps_;
 
     // Iconic Northern Spain Hero Landmarks (Basilica del Pilar, Puente de Piedra, Torre del Agua, Catedral Huesca, Loarre, Mediano!)
     GLuint landmark_prog_ = 0;
@@ -314,9 +333,9 @@ private:
 
     // Cached GL uniform locations (ZERO per-frame glGetUniformLocation!)
     GLint u_rwy_vp_ = -1, u_rwy_cam_ = -1, u_rwy_sun_ = -1, u_rwy_cool_ = -1, u_rwy_warm_ = -1, u_rwy_hd_ = -1;
-    GLint u_road_vp_ = -1, u_road_cam_ = -1, u_road_sun_ = -1, u_road_cool_ = -1, u_road_warm_ = -1, u_road_hd_ = -1, u_road_alt_ = -1, u_road_ph_ = -1;
+    GLint u_road_vp_ = -1, u_road_cam_ = -1, u_road_sun_ = -1, u_road_cool_ = -1, u_road_warm_ = -1, u_road_hd_ = -1, u_road_alt_ = -1, u_road_ph_ = -1, u_road_detail_tier_ = -1;
     GLint u_car_vp_ = -1, u_car_cam_ = -1, u_car_sun_ = -1, u_car_cool_ = -1, u_car_warm_ = -1, u_car_hd_ = -1, u_car_alt_ = -1;
-    GLint u_lm_vp_ = -1, u_lm_cam_ = -1, u_lm_sun_ = -1, u_lm_cool_ = -1, u_lm_warm_ = -1, u_lm_hd_ = -1, u_lm_alt_ = -1;
+    GLint u_lm_vp_ = -1, u_lm_cam_ = -1, u_lm_sun_ = -1, u_lm_cool_ = -1, u_lm_warm_ = -1, u_lm_hd_ = -1, u_lm_alt_ = -1, u_lm_mb_ = -1;
     GLint u_cull_tot_ = -1, u_cull_max_ = -1, u_cull_max_l1_ = -1, u_cull_cam_ = -1, u_cull_dist_ = -1, u_cull_far_ = -1, u_cull_frust_ = -1;
     GLint u_bldg_vp_ = -1, u_bldg_cam_ = -1, u_bldg_sun_ = -1, u_bldg_cool_ = -1, u_bldg_warm_ = -1, u_bldg_hd_ = -1, u_bldg_alt_ = -1, u_bldg_fs_ = -1, u_bldg_fe_ = -1;
     GLint u_bsh_vp_ = -1, u_bsh_cam_ = -1, u_bsh_sun_ = -1, u_bsh_fs_ = -1, u_bsh_fe_ = -1;

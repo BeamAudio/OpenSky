@@ -626,6 +626,8 @@ bool PackReader::append_pack_internal(const std::string &nspack_path) {
     };
     reg.city_path = find_companion("_cities.nscity");
     reg.scenery_path = find_companion("_scenery.nsscn");
+    const std::string rtt_city = find_companion("_rtt_cities.nscity");
+    const std::string rtt_scenery = find_companion("_rtt_footprints.nsscn");
 
     index_.reserve(index_.size() + raw_idx.size());
     for (const auto &e : raw_idx) {
@@ -636,6 +638,10 @@ bool PackReader::append_pack_internal(const std::string &nspack_path) {
     std::string sh_path = find_companion("_city_sh.nsshd");
     if (!sh_path.empty()) load_city_shadows(sh_path, ridx);
     if (!reg.scenery_path.empty()) load_scenery(reg.scenery_path, true);
+    // Keep independently licensed topographic additions as a companion
+    // pair so collision/exclusions and visible geometry load together.
+    if (!rtt_city.empty() && !rtt_scenery.empty() && load_scenery(rtt_scenery, true))
+        reg.rtt_city_path = rtt_city;
     return true;
 }
 
@@ -1479,8 +1485,13 @@ bool PackReader::is_near_building(const WorldFrame &frame, double lat_deg, doubl
                 const BuildingRec &b = buildings_[idx];
                 double de = (lon_deg - b.lon) * frame.metres_lon;
                 double dn = (lat_deg - b.lat) * frame.metres_lat;
-                double r = 0.52 * std::max(b.width_m, b.depth_m) + pad_m;
-                if (de * de + dn * dn < r * r) return true;
+                const double r = 0.5 * (b.width_m + b.depth_m) + pad_m;
+                if (de * de + dn * dn >= r * r) continue;
+                const double c = std::cos(b.yaw_rad), s = std::sin(b.yaw_rad);
+                const double x = de * c + dn * s;
+                const double z = de * s - dn * c;
+                if (std::abs(x) < b.width_m * 0.5 + pad_m && std::abs(z) < b.depth_m * 0.5 + pad_m)
+                    return true;
             }
         }
     }
@@ -1841,7 +1852,7 @@ void PackReader::fill_elevation_grid(const WorldFrame &frame, double center_east
     }
 }
 
-float PackReader::sample_canopy_height(double lat, double lon) const {
+std::optional<float> PackReader::sample_canopy_height(double lat, double lon) const {
     for (int z : vegetation_zooms_desc_) {
         const auto p = nspain::latlon_to_tile(lat, lon, z);
         const auto tile = get_rgb_tile(nspain::LAYER_VEGETATION, z, p.tx, p.ty);
@@ -1851,7 +1862,7 @@ float PackReader::sample_canopy_height(double lat, double lon) const {
         const size_t offset = (size_t(y) * tile->width + x) * 3;
         if (tile->rgb[offset + 1] > 127) return tile->rgb[offset] * (25.0f / 255.0f);
     }
-    return 0;
+    return std::nullopt;
 }
 
 Vec3 PackReader::sample_surface(double lat_deg, double lon_deg) const {
@@ -2690,12 +2701,12 @@ PackReader::ObjectCollisionHit PackReader::query_object_collision(
                 std::string rid;
                 if (query_runway(tlat, tlon, re, mu, rg, rid) ||
                     is_excluded_for_vegetation(*wf, tlat, tlon) ||
-                    is_near_building(*wf, tlat, tlon, 2.2) ||
-                    is_near_road(*wf, tlat, tlon, 2.4)) continue;
+                    is_near_building(*wf, tlat, tlon, 3.2) ||
+                    is_near_road(*wf, tlat, tlon, 3.2)) continue;
 
-                const float lidar = sample_canopy_height(tlat, tlon);
                 const Vec3 surf = sample_surface(tlat, tlon);
-                const float eff_h = (lidar >= 2.4f) ? lidar : (surf.x > 0.45f ? (4.8f + surf.x * 6.0f) : 0.0f);
+                const float eff_h = sample_canopy_height(tlat, tlon).value_or(
+                    surf.x > 0.55f ? (4.8f + surf.x * 6.0f) : 0.0f);
                 if (eff_h < 2.4f || surf.z > 0.22f) continue;
 
                 const uint32_t s2 = mix_bits(seed ^ 0x517cc1b7u);

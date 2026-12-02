@@ -12,12 +12,14 @@ layout(std430, binding = 0) readonly buffer TreeVolBuf {
 uniform mat4 u_vp;
 uniform vec3 u_camera;   // (cam_east, cam_alt_m, cam_north)
 uniform float u_cam_agl;
+uniform float u_near_cut_m = 0.0;
 
 out vec3 v_ray_dir;
 flat out vec3 v_base_cam;
 flat out vec4 v_meta;
 flat out vec3 v_params; // x=height, y=fade, z=min_hit_world_t
 flat out float v_ground_msl;
+flat out vec2 v_world_en;
 
 void main() {
     TreeVolGpu t = trees[gl_InstanceID];
@@ -25,23 +27,26 @@ void main() {
     float d2_xz = dot(base_cam.xz, base_cam.xz);
     base_cam.y -= d2_xz / 12756274.0; // Spherical Earth curvature drop matching terrain
 
+    int sp = int(floor(t.meta_col.w));
+    bool low_shrub = sp == 3 || sp == 11;
     float dist = length(base_cam);
     // Wide complementary crossfade (360..720 m distance, 160..340 m AGL) matching cdlod_terrain.vert!
     float dist_fade = 1.0 - smoothstep(360.0, 720.0, dist);
     float agl_fade = 1.0 - smoothstep(160.0, 340.0, u_cam_agl);
-    float fade = dist_fade * agl_fade;
+    float near_fade = (!low_shrub && u_near_cut_m > 1.0) ? smoothstep(u_near_cut_m - 25.0, u_near_cut_m + 15.0, dist) : 1.0;
+    float fade = dist_fade * agl_fade * near_fade;
     if (fade <= 0.01) {
         gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
 
-    int sp = int(floor(t.meta_col.w));
     // Gently sink distant crowns into the rising terrain-canopy height as they dissolve out.
     float H = t.pos_h.w * mix(0.68, 1.0, smoothstep(0.0, 0.65, fade));
     // Tight species bounding radius in unit tree space (covers irregular boughs & width variation).
-    float rad_u = (sp == 3) ? 0.94 : ((sp == 0 || sp == 4) ? 0.86 :
-                  ((sp == 1 || sp >= 5) ? 0.70 : 0.50));
-    float cy_u  = (sp == 3) ? 0.44 : 0.54;
+    bool new_broad = (sp >= 8 && sp <= 10) || sp == 13;
+    float rad_u = low_shrub ? 0.94 : (new_broad ? 0.90 : ((sp == 0 || sp == 4) ? 0.86 :
+                  ((sp == 1 || sp >= 5) ? 0.70 : 0.50)));
+    float cy_u  = low_shrub ? 0.44 : 0.54;
     float bound_r = length(vec2(rad_u, 0.56)) * H;
 
     vec3 vol_c = base_cam + vec3(0.0, cy_u * H, 0.0);
@@ -71,5 +76,6 @@ void main() {
     v_meta = t.meta_col;
     v_params = vec3(H, fade, plane_d);
     v_ground_msl = t.pos_h.y;
+    v_world_en = t.pos_h.xz;
     gl_Position = u_vp * vec4(quad_pos, 1.0);
 }

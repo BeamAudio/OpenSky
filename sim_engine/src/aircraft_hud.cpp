@@ -78,6 +78,11 @@ bool AircraftAndHud::init(const PackReader *pack, const std::string &asset_root,
     u_ac_native_output_ = glGetUniformLocation(ac_prog_, "u_native_output");
     u_ac_output_exposure_ = glGetUniformLocation(ac_prog_, "u_output_exposure");
     u_ac_output_lut_ = glGetUniformLocation(ac_prog_, "u_output_lut");
+    u_ac_refl_vp_ = glGetUniformLocation(ac_prog_, "u_refl_vp");
+    u_ac_ssr_enabled_ = glGetUniformLocation(ac_prog_, "u_ssr_enabled");
+    u_ac_ultra_ = glGetUniformLocation(ac_prog_, "u_ac_ultra");
+    u_ac_sun_ac_ = glGetUniformLocation(ac_prog_, "u_sun_ac");
+    u_ac_ext_ssr_ = glGetUniformLocation(ac_prog_, "u_ext_ssr_enabled");
     u_hud_scr_  = glGetUniformLocation(hud_prog_, "u_screen_size");
     u_hud_tex_mode_ = glGetUniformLocation(hud_prog_, "u_tex_mode");
     if (precip_prog_) {
@@ -3163,7 +3168,8 @@ void AircraftAndHud::draw_glb(
     const std::vector<float> &node_alpha,
     const std::vector<float> &node_emiss,
     const AtmosphereState &atmo, GLuint refl_env_tex, bool is_interior, float sim_time_sec,
-    bool output_resolution
+    bool output_resolution,
+    GLuint ext_hdr_tex, const Mat4 *ext_refl_vp
 ) {
     if (!mesh.vao || mesh.submeshes.empty() || mesh.nodes.empty()) return;
 
@@ -3201,6 +3207,31 @@ void AircraftAndHud::draw_glb(
     glUniform1i(u_ac_native_output_, output_resolution ? 1 : 0);
     glUniform1f(u_ac_output_exposure_, atmo.exposure);
     glUniform1i(u_ac_output_lut_, 6);
+    const bool f3_ultra = graphics_settings_.quality_preset == 2;
+    if (u_ac_ultra_ >= 0) glUniform1i(u_ac_ultra_, f3_ultra ? 1 : 0);
+    if (u_ac_sun_ac_ >= 0) {
+        const Vec3 sx{root_world.m[0], root_world.m[1], root_world.m[2]};
+        const Vec3 sy{root_world.m[4], root_world.m[5], root_world.m[6]};
+        const Vec3 sz{root_world.m[8], root_world.m[9], root_world.m[10]};
+        const Vec3 sun_ac = normalize(Vec3{dot(sx, atmo.sun_dir), dot(sy, atmo.sun_dir), dot(sz, atmo.sun_dir)});
+        glUniform3f(u_ac_sun_ac_, sun_ac.x, sun_ac.y, sun_ac.z);
+    }
+    const bool ext_ssr_on = !is_interior && f3_ultra && ext_hdr_tex != 0 && ext_refl_vp != nullptr;
+    if (ext_ssr_on) {
+        if (u_ac_refl_vp_ >= 0) glUniformMatrix4fv(u_ac_refl_vp_, 1, GL_FALSE, ext_refl_vp->m);
+        glBindTextureUnit(7, ext_hdr_tex);
+    } else {
+        const Vec3 refl_cam_off{
+            root_world.m[12] - root_cam_rel.m[12],
+            root_world.m[13] - root_cam_rel.m[13],
+            root_world.m[14] - root_cam_rel.m[14]
+        };
+        const Mat4 refl_vp = vp * Mat4::translate(refl_cam_off);
+        if (u_ac_refl_vp_ >= 0) glUniformMatrix4fv(u_ac_refl_vp_, 1, GL_FALSE, refl_vp.m);
+    }
+    const bool ssr_on = output_resolution && is_interior && ssr_backdrop_valid_ && f3_ultra;
+    if (u_ac_ssr_enabled_ >= 0) glUniform1i(u_ac_ssr_enabled_, ssr_on ? 1 : 0);
+    if (u_ac_ext_ssr_ >= 0) glUniform1i(u_ac_ext_ssr_, ext_ssr_on ? 1 : 0);
     glUniform1i(u_ac_rain_luts_, (windshield_rain_front_tex_ ? 1 : 0) | (windshield_rain_side_tex_ ? 2 : 0));
     glBindVertexArray(mesh.vao);
     // Pass full coupled body-axis airflow (JSBSim TAS + ambient wind + propwash) computed in render_aircraft_3d.
@@ -3403,10 +3434,51 @@ void AircraftAndHud::apply_damage_rig(std::vector<Mat4> &anim, float flaps_rad, 
     set_node(ext_mesh_, anim, "Rudder",    Mat4::rotate_yxz(+rud * 24.0f * DEG2RAD_F + td * 0.18f, 0.0f, td * 0.05f));
 }
 
+void AircraftAndHud::render_aircraft_shadow(GLuint prog, GLint u_model, GLint u_use_model,
+                                            const Vec3 &ac_offset, float heading_deg, float pitch_deg, float roll_deg) {
+    if (!prog || !ext_mesh_.vao || ext_mesh_.submeshes.empty() || ext_mesh_.nodes.empty()) return;
+    const size_t nn = ext_mesh_.nodes.size();
+    thread_local std::vector<Mat4> local_m, world_m, node_anim;
+    thread_local std::vector<uint8_t> done;
+    node_anim.assign(nn, Mat4::identity());
+    apply_damage_rig(node_anim, 0.0f,
+                     static_cast<float>(st_.aileron), static_cast<float>(st_.elevator),
+                     0.0f, static_cast<float>(st_.rudder));
+    local_m.resize(nn);
+    world_m.resize(nn);
+    done.assign(nn, 0);
+    for (size_t i = 0; i < nn; ++i) {
+        local_m[i] = ext_mesh_.nodes[i].base_local * node_anim[i];
+    }
+    auto eval_node = [&](auto &&self, size_t i) -> const Mat4 & {
+        if (done[i]) return world_m[i];
+        int p = ext_mesh_.nodes[i].parent;
+        world_m[i] = (p >= 0 && static_cast<size_t>(p) < nn) ? (self(self, static_cast<size_t>(p)) * local_m[i]) : local_m[i];
+        done[i] = 1;
+        return world_m[i];
+    };
+    for (size_t i = 0; i < nn; ++i) eval_node(eval_node, i);
+
+    const Mat4 root = Mat4::translate(ac_offset) *
+                      Mat4::rotate_yxz(-heading_deg * DEG2RAD_F, pitch_deg * DEG2RAD_F, -roll_deg * DEG2RAD_F);
+    glUseProgram(prog);
+    glUniform1i(u_use_model, 1);
+    glBindVertexArray(ext_mesh_.vao);
+    for (const auto &sm : ext_mesh_.submeshes) {
+        if (sm.base_color.w < 0.90f) continue;
+        size_t ni = static_cast<size_t>(std::max(0, sm.node_idx));
+        Mat4 m = root * world_m[ni];
+        glUniformMatrix4fv(u_model, 1, GL_FALSE, m.m);
+        glDrawElements(GL_TRIANGLES, sm.index_count, GL_UNSIGNED_INT,
+                       reinterpret_cast<const void *>(static_cast<size_t>(sm.first_index) * sizeof(uint32_t)));
+    }
+}
+
 void AircraftAndHud::render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, const AtmosphereState &atmo,
                                         GLuint refl_env_tex, float sim_time_sec,
                                         bool output_resolution, GLuint output_lut_tex,
-                                        GLuint backdrop_hdr_tex) {
+                                        GLuint backdrop_hdr_tex,
+                                        GLuint ext_hdr_tex, const Mat4 *ext_refl_vp) {
     if (st_.view_mode == 2) return; // Free cam
     update_windshield_sim_buffers();
     Mat4 ac_rot = Mat4::rotate_yxz(
@@ -3614,8 +3686,9 @@ void AircraftAndHud::render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, con
         float rpm_cw = 230.0f + (r100 / 35.0f) * 260.0f;
         set_node(ckpt_mesh_, anim, "Needle_RPM", Mat4::rotate_yxz(0.0f, 0.0f, -rpm_cw * DEG2RAD_F));
 
+        ssr_backdrop_valid_ = output_resolution && backdrop_hdr_tex != 0;
         if (output_resolution && output_lut_tex) glBindTextureUnit(6, output_lut_tex);
-        glBindTextureUnit(7, (output_resolution && backdrop_hdr_tex) ? backdrop_hdr_tex : white_tex_);
+        glBindTextureUnit(7, ssr_backdrop_valid_ ? backdrop_hdr_tex : white_tex_);
         Mat4 cockpit_cam_rel = Mat4::translate({-cam_off.x, -cam_off.y, -cam_off.z}) * ckpt_root;
         draw_glb(ckpt_mesh_, vp, ckpt_root, cockpit_cam_rel, anim, alpha, emiss, atmo, refl_env_tex, true,
                  sim_time_sec, output_resolution);
@@ -3651,7 +3724,7 @@ void AircraftAndHud::render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, con
         const Mat4 hull_rot = ac_rot * Mat4::rotate_yxz(0.0f, tilt_pitch, tilt_roll);
         Mat4 root_cam_rel = Mat4::translate({-cam_off.x, -cam_off.y + 0.16f + belly_drop, -cam_off.z}) * hull_rot;
         draw_glb(ext_mesh_, vp, hull_rot, root_cam_rel, anim, alpha, emiss, atmo, refl_env_tex, false,
-                 sim_time_sec, output_resolution);
+                 sim_time_sec, output_resolution, ext_hdr_tex, ext_refl_vp);
     }
 }
 
@@ -3733,15 +3806,18 @@ void AircraftAndHud::render_precip_streaks(const Mat4 &vp, const Vec3 &cam_world
 }
 
 void AircraftAndHud::render_parked_aircraft(const Mat4 &vp, Vec3 offset, float heading,
-                                          const AtmosphereState &atmo, GLuint reflection, GLuint lut) {
+                                          const AtmosphereState &atmo, GLuint reflection, GLuint lut,
+                                          GLuint ext_hdr_tex, const Mat4 *ext_refl_vp) {
     const Mat4 model = Mat4::translate(offset) * Mat4::rotate_yxz(-heading * DEG2RAD_F, 0, 0);
+    ssr_backdrop_valid_ = false; // walkaround preview never has the native cockpit HDR backdrop
     if (lut) glBindTextureUnit(6, lut);
     std::vector<Mat4> anim(ext_mesh_.nodes.size(), Mat4::identity());
     apply_damage_rig(anim, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     std::vector<float> alpha(ext_mesh_.nodes.size(), 1.0f);
     const auto blur = ext_mesh_.node_index.find(visual_node_name(ext_mesh_, "PropBlurDisc"));
     if (blur != ext_mesh_.node_index.end()) alpha[blur->second] = 0.0f;
-    draw_glb(ext_mesh_, vp, model, model, anim, alpha, {}, atmo, reflection, false, 0.0f, lut != 0);
+    draw_glb(ext_mesh_, vp, model, model, anim, alpha, {}, atmo, reflection, false, 0.0f, lut != 0,
+             ext_hdr_tex, ext_refl_vp);
 }
 
 void AircraftAndHud::start_owned_flight(double lat, double lon, double alt, double heading,

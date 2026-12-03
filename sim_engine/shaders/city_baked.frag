@@ -6,6 +6,7 @@ layout(binding = 2) uniform sampler2D u_atlas_orm;
 layout(binding = 3) uniform sampler2D u_interior_rooms;
 layout(binding = 4) uniform sampler2D u_mtn_gi;   // 512x384 RG8: R=50km mountain 10-TOD shadow, G=valley Sky AO
 layout(binding = 5) uniform sampler2D u_refl_env; // Pre-baked 256x128 RGBA16F equirectangular reflection map + mip chain!
+layout(binding = 6) uniform sampler2DShadow u_sun_shadow;
 
 uniform vec3 u_sun_dir;
 uniform vec3 u_haze_cool;
@@ -15,6 +16,30 @@ uniform float u_cam_alt_m;
 uniform vec4 u_mtn_bounds; // (min_e, min_n, inv_span_e, inv_span_n)
 uniform int u_atlas_mode = 0; // 0 = baseline Spanish atlas, 1 = curated Catalan 4x4 atlas
 uniform int u_detail_tier = 1; // <= 1 Balanced iGPU, >= 2 High/Ultra dGPU
+uniform float u_wx_wetness = 0.0;
+uniform int u_sun_shadow_enable = 0;
+uniform mat4 u_sun_shadow_vp;
+uniform vec4 u_sun_shadow_bounds = vec4(0.0, 0.0, 540.0, 0.0);
+
+float sample_rt_sun_shadow(vec3 rel_pos, vec3 N, vec3 L) {
+    if (u_sun_shadow_enable == 0) return 1.0;
+    float d = length(rel_pos.xz - u_sun_shadow_bounds.xy);
+    float fade = 1.0 - smoothstep(u_sun_shadow_bounds.z * 0.78, u_sun_shadow_bounds.z * 0.96, d);
+    if (fade <= 0.01) return 1.0;
+    vec3 pb = rel_pos + N * (0.28 + 0.55 * (1.0 - max(0.0, dot(N, L)))) + L * 0.18;
+    vec4 sc = u_sun_shadow_vp * vec4(pb, 1.0);
+    vec3 suv = sc.xyz / max(1e-5, sc.w);
+    suv.xy = suv.xy * 0.5 + 0.5;
+    if (any(lessThan(suv.xy, vec2(0.002))) || any(greaterThan(suv.xy, vec2(0.998))) || suv.z <= 0.0 || suv.z >= 1.0) return 1.0;
+    const float t = 1.15 / 2048.0;
+    float pcf = 0.25 * (
+        texture(u_sun_shadow, vec3(suv.xy + vec2(-0.7, -0.4) * t, suv.z)) +
+        texture(u_sun_shadow, vec3(suv.xy + vec2( 0.7,  0.4) * t, suv.z)) +
+        texture(u_sun_shadow, vec3(suv.xy + vec2(-0.4,  0.7) * t, suv.z)) +
+        texture(u_sun_shadow, vec3(suv.xy + vec2( 0.4, -0.7) * t, suv.z))
+    );
+    return mix(1.0, mix(0.18, 1.0, pcf), fade);
+}
 
 in vec3 v_world_pos;
 in vec3 v_world_n;
@@ -26,6 +51,7 @@ in float v_night_light;
 in vec4 v_meta;
 flat in uint v_flags;
 flat in int v_house_style;
+flat in int v_facade_tile;
 in float v_elev_m;
 in float v_dist;
 
@@ -93,10 +119,13 @@ void sample_atlas_tile_tiered(int col, int row, vec2 cont_uv, vec3 N, vec3 pos, 
         vec3 V = -view_dir;
         vec2 v_tan = vec2(dot(V, T * invm), dot(V, B * invm));
         float p_fade = (1.0 - smoothstep(140.0, 420.0, dist_m)) * 0.028;
-        uv_q -= v_tan * ((1.0 - h0) * p_fade);
-        vec2 f1 = clamp(fract(uv_q), vec2(0.008), vec2(0.992));
-        float h1 = texture(u_atlas_orm, (vec2(float(col), float(row)) + f1) * 0.25).r;
-        uv_q -= v_tan * ((1.0 - h1) * p_fade * 0.5);
+        int pom_steps = (u_detail_tier >= 3) ? 4 : 2;
+        float step_w = (u_detail_tier >= 3) ? 0.42 : 1.0;
+        for (int s = 0; s < pom_steps; ++s) {
+            vec2 fs = clamp(fract(uv_q), vec2(0.008), vec2(0.992));
+            float hs = (s == 0) ? h0 : texture(u_atlas_orm, (vec2(float(col), float(row)) + fs) * 0.25).r;
+            uv_q -= v_tan * ((1.0 - hs) * p_fade * (s == 0 ? step_w : step_w * 0.65));
+        }
     }
     sample_atlas_tile(col, row, uv_q, alb, map_n, orm);
 }
@@ -229,10 +258,8 @@ void main() {
             // Curated photo-scanned Catalan 4x4 atlas with per-parcel townhouse subdivision (zero extra taps!).
             float parcel_id = floor(u_tile * 0.44 + bhash * 13.0);
             float ph = hash21(vec2(parcel_id, floor(bhash * 255.0)));
-            float bay_s = (v_house_style == 6) ? 1.08 : 0.82;
+            float bay_s = (v_house_style == 6) ? mix(0.86, 1.18, bhash) : mix(0.70, 0.96, bhash);
             float u_p = u_tile * bay_s + ph * 0.37;
-            bool village_zone = (v_house_style == 3 || v_house_style == 4 || v_house_style == 5 ||
-                                 v_house_style == 7 || v_house_style == 9);
 
             float gf_h = (eave_h > 5.8 && arch != 4 && arch != 5) ? 3.5 : 0.0;
             vec3 alb;
@@ -246,14 +273,9 @@ void main() {
                 float up_span = max(2.8, eave_h - gf_h);
                 float n_stories = max(1.0, floor(up_span / 3.1 + 0.5));
                 float y_frac = clamp((y_m - gf_h) / up_span, 0.0, 1.0);
-                int uc = 2, ur = 3;
-                if (arch == 4 && !village_zone) { uc = 3; ur = 3; }
-                else if (v_house_style == 4) { uc = 0; ur = 2; }
-                else if (v_house_style == 5) { uc = 1; ur = 2; }
-                else if (v_house_style == 3) { uc = 2; ur = 2; }
-                else if (v_house_style == 7 || v_house_style == 9) { uc = 3; ur = 2; }
-                else if (v_house_style == 6) { uc = (ph < 0.52) ? 0 : 1; ur = 3; }
-                else { uc = 2; ur = 3; }
+                int uc = v_facade_tile & 3;
+                int ur = v_facade_tile >> 2;
+                if (v_house_style == 6 && uc < 2 && ph < 0.24) uc = 1 - uc;
                 cont_uv = vec2(u_p, (1.0 - y_frac) * (n_stories * 0.5));
                 sample_atlas_tile_tiered(uc, ur, cont_uv, geom_n, v_world_pos, view_dir, v_dist, alb, map_n, orm);
             }
@@ -406,6 +428,7 @@ void main() {
     vec2 mtn_uv = clamp((v_world_en - u_mtn_bounds.xy) * u_mtn_bounds.zw, vec2(0.002), vec2(0.998));
     vec2 mtn_gi = texture(u_mtn_gi, mtn_uv).rg;
     float sun_comb = clamp(v_sun_vis, 0.0, 1.0) * mtn_gi.r;
+    sun_comb = min(sun_comb, sample_rt_sun_shadow(v_world_pos, nrm, sdir));
     float ao_comb  = clamp(v_sky_ao, 0.0, 1.0) * mix(0.65, 1.0, mtn_gi.g);
     float baked_sun_vis = mix(0.12, 1.0, sun_comb);
     float baked_sky_ao  = mix(0.36, 1.0, ao_comb);
@@ -447,9 +470,17 @@ void main() {
     vec3 F_ibl = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 4.0);
 
     float direct_vis = baked_sun_vis * ndl;
+    float wet_f = clamp(u_wx_wetness, 0.0, 1.0);
+    if (wet_f > 0.02) {
+        float w_surf = wet_f * (is_roof ? 0.85 : 0.45);
+        col *= mix(1.0, 0.72, w_surf * 0.75);
+        rough = mix(rough, 0.14, w_surf);
+        ibl_env = textureLod(u_refl_env, ruv, rough * 5.6).rgb;
+        F_ibl = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 4.0);
+    }
     vec3 lit = kD * col * (amb_c * ao_tot + bounce_gi + sun_c * direct_vis) +
                sun_c * (spec * direct_vis * 0.45) +
-               ibl_env * F_ibl * (0.64 * ao_tot * mix(0.25, 1.0, day_t));
+               ibl_env * F_ibl * ((0.64 + wet_f * 0.35) * ao_tot * mix(0.25, 1.0, day_t));
     // 3-Layer (0m Ground, 5m Mid-Canyon, 10m Upper-Canyon) Pre-Baked 2.5D DSM Ray-Traced Volumetric Night Light!
     if (!is_roof && night_t > 0.01 && v_night_light > 0.02) {
         float h_agl = max(0.0, y_local);

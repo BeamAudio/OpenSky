@@ -18,6 +18,7 @@ uniform int u_season;
 uniform float u_snowline_m;
 uniform int u_veg_quality = 1;
 uniform vec4 u_mtn_bounds = vec4(0.0, 0.0, 1.0, 1.0);
+uniform int u_dem_enabled = 0; // 1 only in F3 with a valid DEM texture bound
 
 in vec3 v_ray_dir;
 flat in vec3 v_base_cam;
@@ -25,6 +26,8 @@ flat in vec4 v_meta;
 flat in vec3 v_params; // x=height, y=fade, z=min_hit_world_t
 flat in float v_ground_msl;
 flat in vec2 v_world_en;
+flat in float v_dist;
+flat in float v_dem_sun;
 
 layout(location = 0) out vec4 frag_color;
 
@@ -64,7 +67,7 @@ bool hit_trunk(vec3 ro, vec3 rd, float y_top, float r_base, float r_top,
     float t = (-b - sqrt(disc)) / a;
     if (t <= 0.0) return false;
     vec3 p = ro + rd * t;
-    if (p.y < -0.02 || p.y > y_top) return false;
+    if (p.y < -0.10 || p.y > y_top) return false;
     float h01 = clamp(p.y / max(y_top, 0.01), 0.0, 1.0);
     float r_y = mix(r_base, r_top, h01) * (1.0 + 0.32 * exp(-h01 * 12.0));
     float c2 = dot(ro.xz, ro.xz) - r_y * r_y;
@@ -73,7 +76,7 @@ bool hit_trunk(vec3 ro, vec3 rd, float y_top, float r_base, float r_top,
     t = (-b - sqrt(disc2)) / a;
     if (t <= 0.0) return false;
     p = ro + rd * t;
-    if (p.y < -0.02 || p.y > y_top) return false;
+    if (p.y < -0.10 || p.y > y_top) return false;
     out_t = t;
     out_n = normalize(vec3(p.x, 0.08 * r_base, p.z));
     out_uv = vec2(atan(p.z, p.x) * 0.31831 + 0.5, p.y * 2.6);
@@ -196,7 +199,8 @@ void main() {
     mat2 inv_rot = mat2(cy, sy, -sy, cy);
     mat2 fwd_rot = mat2(cy, -sy, sy, cy);
 
-    float width_scale = 0.85 + fract(seed * 17.31) * 0.34;
+    float far_w = mix(1.0, 1.18, smoothstep(800.0, 2200.0, v_dist));
+    float width_scale = (0.76 + fract(seed * 17.31) * 0.50) * far_w;
     vec3 rd_world = normalize(v_ray_dir);
     vec3 ro_w = -v_base_cam / H;
     vec3 ro = vec3(inv_rot * ro_w.xz, ro_w.y).xzy;
@@ -217,17 +221,17 @@ void main() {
     env_r.xz *= width_scale;
     vec2 env_t = hit_envelope(ro, rd, env_c, 1.0 / env_r);
 
+    float far_cut = (u_veg_quality <= 1) ? 620.0 : (u_veg_quality == 2 ? 850.0 : 1050.0);
     float trunk_top = low_shrub ? 0.0 : (sp == 12 ? 0.87 : (sp == 8 ? 0.70 : (conifer ? 0.56 : 0.48)));
     float trunk_rb  = (sp == 0 || sp == 4 || sp == 9) ? 0.044 : ((sp == 1 || sp == 8) ? 0.036 : 0.032);
     float trunk_rt  = (sp == 0 || sp == 4 || sp == 9) ? 0.020 : 0.013;
     float t_tr = 1e9;
     vec3 n_tr = vec3(0.0, 1.0, 0.0);
     vec2 uv_tr = vec2(0.0);
-    bool has_trunk = (trunk_top > 0.05) && hit_trunk(ro, rd, trunk_top, trunk_rb, trunk_rt, t_tr, n_tr, uv_tr);
+    bool has_trunk = (v_dist < 450.0) && (trunk_top > 0.05) && hit_trunk(ro, rd, trunk_top, trunk_rb, trunk_rt, t_tr, n_tr, uv_tr);
 
     if (env_t.y < 0.0 && !has_trunk) discard;
 
-    // Ultra-lean 5-step volumetric raymarch (1 texture tap per step, zero extra gradient loops!).
     bool hit = false;
     bool hit_is_trunk = false;
     float t_hit = 1e9;
@@ -235,8 +239,25 @@ void main() {
     vec3 n_local = vec3(0.0, 1.0, 0.0);
     float interior_ao = 1.0;
 
-    if (env_t.y > env_t.x) {
-        int steps = (u_veg_quality >= 3) ? 14 : ((u_veg_quality == 2) ? 10 : 5);
+    if (v_dist > far_cut) {
+        if (env_t.y <= env_t.x) discard;
+        float t_mid = mix(env_t.x, env_t.y, 0.28);
+        vec3 p_env = ro + rd * t_mid;
+        float d_far = crown_field(p_env, sp, seed, width_scale);
+        if (d_far < -0.14) discard;
+        vec2 auv = leaf_atlas_uv(p_env, sp, seed);
+        vec4 lsample = texture(u_leaf_albedo, auv);
+        if (lsample.a * smoothstep(-0.14, 0.25, d_far) < 0.36) discard;
+        hit = true;
+        t_hit = mix(env_t.x, t_mid, 0.5);
+        leaf_tex = lsample.rgb;
+        n_local = normalize(vec3(p_env.x * 0.75, (p_env.y - 0.42) * 0.65 + 0.40, p_env.z * 0.75) + vec3(0.0, 0.001, 0.0));
+        interior_ao = mix(0.96, 0.74, smoothstep(0.0, 0.6, env_t.y - env_t.x));
+    } else if (env_t.y > env_t.x) {
+        float dt_norm = clamp(v_dist / far_cut, 0.0, 1.0);
+        int steps = (u_veg_quality >= 3) ? int(round(mix(8.0, 4.0, dt_norm)))
+                  : ((u_veg_quality == 2) ? int(round(mix(5.0, 3.0, dt_norm)))
+                  : int(round(mix(4.0, 3.0, dt_norm))));
         float t_span = env_t.y - env_t.x;
         float dt = t_span / float(steps);
         float t = env_t.x + dt * (0.12 + 0.76 * ign);
@@ -298,7 +319,7 @@ void main() {
         vec3 s_local = vec3(inv_rot * sdir.xz, sdir.y).xzy;
         vec3 p_sh = p_local - vec3(sway.x * p_local.y, 0.0, sway.y * p_local.y) + s_local * 0.16;
         self_sun = 1.0 - smoothstep(-0.02, 0.42, crown_field(p_sh, sp, seed, width_scale)) * 0.62;
-        if (u_veg_quality >= 2) {
+        if (u_veg_quality >= 3 && v_dist < 420.0) {
             vec3 p_sh2 = p_local - vec3(sway.x * p_local.y, 0.0, sway.y * p_local.y) + s_local * 0.30;
             self_sun *= 1.0 - smoothstep(0.0, 0.48, crown_field(p_sh2, sp, seed, width_scale)) * 0.26;
         }
@@ -310,7 +331,10 @@ void main() {
         float leaf_detail = clamp(leaf_luma / 0.105, 0.58, 1.38);
 
         // Clamp PNOA sample into realistic wooded linear-RGB range (protects against bright road-edge bleed).
-        vec3 pnoa = clamp(v_meta.rgb, vec3(0.018, 0.024, 0.014), conifer ? vec3(0.085, 0.105, 0.068) : vec3(0.15, 0.18, 0.11));
+        float far_t = smoothstep(450.0, 1600.0, v_dist);
+        vec3 pnoa_hi = mix(conifer ? vec3(0.085, 0.105, 0.068) : vec3(0.15, 0.18, 0.11),
+                           conifer ? vec3(0.14, 0.17, 0.11) : vec3(0.20, 0.24, 0.15), far_t);
+        vec3 pnoa = clamp(v_meta.rgb, vec3(0.018, 0.024, 0.014), pnoa_hi);
         vec3 sp_hue = (sp == 1) ? vec3(0.84, 0.96, 0.88)
                     : ((sp == 2) ? vec3(1.06, 1.08, 0.82)
                     : ((sp == 3) ? vec3(0.98, 0.96, 0.84)
@@ -324,8 +348,8 @@ void main() {
         else if (sp == 11) sp_hue = vec3(1.11, 1.06, 0.92);
         else if (sp == 12) sp_hue = vec3(0.96, 1.08, 0.88);
         else if (sp == 13) sp_hue = vec3(1.04, 1.10, 0.86);
-        vec3 base_pnoa = pnoa * sp_hue * leaf_detail;
-        col = mix(leaf_tex, base_pnoa, conifer ? 0.44 : 0.54);
+        vec3 base_pnoa = pnoa * sp_hue * mix(leaf_detail, 1.0, far_t * 0.45);
+        col = mix(leaf_tex, base_pnoa, mix(conifer ? 0.46 : 0.56, 0.84, far_t));
 
         // Exact same 4-season response as cdlod_terrain.frag!
         bool deciduous = sp == 2 || sp == 4 || sp == 5 || sp == 10 || sp == 11 || sp == 13;
@@ -344,10 +368,12 @@ void main() {
     }
 
     // Match cdlod_terrain.frag sun, ambient & atmospheric haze identically!
+    float far_sh_soft = smoothstep(450.0, 1600.0, v_dist);
+    n_world = normalize(mix(n_world, vec3(0.0, 1.0, 0.0), far_sh_soft * 0.52));
     float day = clamp((sdir.y + 0.035) / 0.14, 0.0, 1.0);
     float wrap = hit_is_trunk ? 0.10 : 0.25;
     float diff = clamp((dot(n_world, sdir) + wrap) / (1.0 + wrap), 0.0, 1.0);
-    float vert_ao = mix(0.46, 1.06, smoothstep(0.14, 0.88, p_local.y));
+    float vert_ao = mix(mix(0.46, 1.06, smoothstep(0.14, 0.88, p_local.y)), 0.90, far_sh_soft * 0.65);
     float vol_ao = interior_ao * (hit_is_trunk ? 1.0 : vert_ao);
 
     vec3 sun_col = (sdir.y >= -0.025)
@@ -359,12 +385,17 @@ void main() {
 
     vec2 mtn_uv = clamp((v_world_en - u_mtn_bounds.xy) * u_mtn_bounds.zw, vec2(0.002), vec2(0.998));
     vec2 mtn_gi = texture(u_mtn_gi, mtn_uv).rg;
-    float mtn_sun = mix(0.14, 1.0, mtn_gi.r);
+    float mtn_sun = mix(0.14, 1.0, mtn_gi.r) * v_dem_sun;
     float mtn_ao = mix(0.55, 1.0, mtn_gi.g);
 
     float back = pow(max(0.0, dot(rd_world, sdir)), 3.2) * day * (hit_is_trunk ? 0.0 : 1.0);
     vec3 sss = col * vec3(0.35, 0.50, 0.16) * (back * 0.40 * self_sun * vol_ao * mtn_sun);
-    vec3 lit = col * (ambient * vol_ao * mtn_ao + sun_col * (diff * self_sun * mtn_sun * mix(0.56, 1.04, vol_ao))) + sss;
+    vec3 leaf_spec = vec3(0.0);
+    if (u_dem_enabled == 1 && u_veg_quality >= 3 && !hit_is_trunk) {
+        vec3 H_l = normalize(-rd_world + sdir);
+        leaf_spec = sun_col * (pow(max(0.0, dot(n_world, H_l)), 28.0) * 0.14 * self_sun * mtn_sun * vol_ao);
+    }
+    vec3 lit = col * (ambient * vol_ao * mtn_ao + sun_col * (diff * self_sun * mtn_sun * mix(0.56, 1.04, vol_ao))) + sss + leaf_spec;
 
     float cos_th = max(0.0, dot(rd_world, sdir));
     vec3 haze_c = mix(u_haze_cool * 0.88, u_haze_warm * 1.15, clamp(pow(cos_th, 4.0) * 0.55 * day, 0.0, 0.72));

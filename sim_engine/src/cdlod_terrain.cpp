@@ -350,6 +350,11 @@ bool CdlodTerrain::init(const std::string &asset_root, const std::string &shader
     u_.grass_zone_bounds = glGetUniformLocation(prog_, "u_grass_zone_bounds");
     u_.wx_env          = glGetUniformLocation(prog_, "u_wx_env");
     u_.debug_lod       = glGetUniformLocation(prog_, "u_debug_lod");
+    u_.solver_cloud_shadow = glGetUniformLocation(prog_, "u_solver_cloud_shadow");
+    u_.veg_fade        = glGetUniformLocation(prog_, "u_veg_fade");
+    u_.sun_sh_enable   = glGetUniformLocation(prog_, "u_sun_shadow_enable");
+    u_.sun_sh_vp       = glGetUniformLocation(prog_, "u_sun_shadow_vp");
+    u_.sun_sh_bounds   = glGetUniformLocation(prog_, "u_sun_shadow_bounds");
 
     if (!load_sat_array_16(asset_root + "/pbr/sat_detail_atlas.jpg")) return false;
     if (!load_cloud_vol_3d(asset_root + "/pbr/cloud_vol_3d.png")) return false;
@@ -388,10 +393,12 @@ bool CdlodTerrain::init(const std::string &asset_root, const std::string &shader
     glCreateVertexArrays(1, &vao_);
     glCreateBuffers(1, &vbo_);
     glCreateBuffers(1, &ebo_);
-    glCreateBuffers(1, &inst_ssbo_);
+    glCreateBuffers(3, inst_ssbo_);
     glNamedBufferStorage(vbo_, static_cast<GLsizeiptr>(verts.size() * sizeof(Vec2)), verts.data(), 0);
     glNamedBufferStorage(ebo_, static_cast<GLsizeiptr>(idx.size() * sizeof(uint16_t)), idx.data(), 0);
-    glNamedBufferData(inst_ssbo_, static_cast<GLsizeiptr>(MAX_VISIBLE_NODES * sizeof(NodeInstanceGpu)), nullptr, GL_STREAM_DRAW);
+    for (int i = 0; i < 3; ++i) {
+        glNamedBufferData(inst_ssbo_[i], static_cast<GLsizeiptr>(MAX_VISIBLE_NODES * sizeof(NodeInstanceGpu)), nullptr, GL_STREAM_DRAW);
+    }
 
     glVertexArrayVertexBuffer(vao_, 0, vbo_, 0, sizeof(Vec2));
     glVertexArrayElementBuffer(vao_, ebo_);
@@ -414,7 +421,7 @@ void CdlodTerrain::shutdown() {
     if (vao_) { glDeleteVertexArrays(1, &vao_); vao_ = 0; }
     if (vbo_) { glDeleteBuffers(1, &vbo_); vbo_ = 0; }
     if (ebo_) { glDeleteBuffers(1, &ebo_); ebo_ = 0; }
-    if (inst_ssbo_) { glDeleteBuffers(1, &inst_ssbo_); inst_ssbo_ = 0; }
+    for (GLuint &b : inst_ssbo_) { if (b) { glDeleteBuffers(1, &b); b = 0; } }
     auto del_tex = [](GLuint &t) { if (t) { glDeleteTextures(1, &t); t = 0; } };
     del_tex(sat_array_tex_);
     del_tex(rock_albedo_tex_);
@@ -489,7 +496,7 @@ void CdlodTerrain::select_node(
     if (horiz_d < 2500.0) importance += static_cast<float>(5000.0 / (1.0 + horiz_d * 0.004));
 
     float fade = 1.0f;
-    int my_slice = streamer.find_resident(k.pack(), now_sec, &fade, visible_here, importance);
+    int my_slice = streamer.find_resident(k.pack(), now_sec, visible_here ? &fade : nullptr, visible_here, importance);
     if (my_slice < 0) {
         float prio = 0.0f;
         if (k.lod <= 2) {
@@ -498,6 +505,7 @@ void CdlodTerrain::select_node(
             prio = 1800.0f +
                    static_cast<float>(8000.0 / (1.0 + horiz_d * 0.002 + std::max(0.0, pred_d - horiz_d) * 0.0005)) +
                    static_cast<float>(10 - k.lod) * 35.0f;
+            prio += static_cast<float>(std::clamp(horiz_d - pred_d, 0.0, 500.0) * 2.0);
             if (cam_agl < 250.0 && k.lod >= 8) prio += 1200.0f;
         } else {
             prio = 140.0f + static_cast<float>(size / std::max(100.0, pred_d * 1.2 + horiz_d * 0.5));
@@ -546,6 +554,7 @@ void CdlodTerrain::select_node(
                     prio = 1800.0f + sibling_boost +
                            static_cast<float>(8000.0 / (1.0 + cd_cam * 0.002 + std::max(0.0, cd_pred - cd_cam) * 0.0005)) +
                            static_cast<float>(10 - ck.lod) * 35.0f;
+                    prio += static_cast<float>(std::clamp(cd_cam - cd_pred, 0.0, 500.0) * 2.0);
                     if (cam_agl < 250.0 && ck.lod >= 8) prio += 1200.0f;
                 } else {
                     prio = 140.0f + static_cast<float>((chs * 2.0) / std::max(80.0, cd_pred * 1.2 + cd_cam * 0.5));
@@ -637,7 +646,8 @@ void CdlodTerrain::update_and_render(
     int terrain_detail,
     int veg_detail,
     float lod_scale,
-    float debug_lod_alpha
+    float debug_lod_alpha,
+    GLuint sun_sh_tex, const Mat4 *sun_sh_vp, Vec4 sun_sh_bounds
 ) {
     visible_.clear();
     stats_ = {};
@@ -648,21 +658,22 @@ void CdlodTerrain::update_and_render(
     double pred_e = cam_east_m + vel_east_mps * lookahead_s;
     double pred_n = cam_north_m + vel_north_mps * lookahead_s;
 
-    // AGL & speed adaptive max LOD (keep L9 active up to 1150m AGL for sharp pattern & top-down clarity!)
-    int max_lod = (quality == 0 && cam_agl_m > 420.0) ? 8 : AsyncTerrainStreamer::MAX_LOD;
+    // Retain L9 through the pattern on every profile. F1 controls its cost
+    // through the refinement radius and the visible patch budget.
+    int max_lod = AsyncTerrainStreamer::MAX_LOD;
     if (cam_agl_m > 2200.0) max_lod = std::min(max_lod, 7);
     else if (cam_agl_m > 1150.0) max_lod = std::min(max_lod, 8);
 
-    // Balanced LOD distance scale keeps sharp L8/L9 near camera while hitting 60 FPS on Renoir iGPUs
-    float q_mult = (quality == 0) ? 2.25f : (quality == 1 ? 2.80f : 3.45f);
-    q_mult *= (std::clamp(lod_distance_percent, 75, MAX_LOD_DISTANCE_PERCENT) / 100.0f) *
-              std::clamp(lod_scale, 0.70f, 1.15f);
+    const float profile_scale = quality == 0 ? 2.25f : (quality == 1 ? 2.80f : 3.45f);
+    const float distance_scale = std::clamp(lod_distance_percent, 75, MAX_LOD_DISTANCE_PERCENT) / 100.0f;
+    const float fine_scale = std::clamp(lod_scale, 0.90f, 1.0f);
     for (int l = 1; l <= AsyncTerrainStreamer::MAX_LOD; l++) {
-        double quad_size = AsyncTerrainStreamer::WORLD_SPAN_M / static_cast<double>(1u << l);
-        lod_ranges_[l] = static_cast<float>(quad_size * q_mult);
+        const double quad_size = AsyncTerrainStreamer::WORLD_SPAN_M / static_cast<double>(1u << l);
+        const float refinement = l >= 7 ? fine_scale : 1.0f;
+        lod_ranges_[l] = static_cast<float>(quad_size * profile_scale * distance_scale * refinement);
     }
 
-    const int draw_limit = lod_distance_percent > 200 ? MAX_VISIBLE_NODES : 512;
+    const int draw_limit = quality > 0 && lod_distance_percent > 200 ? MAX_VISIBLE_NODES : 512;
     select_node(
         streamer, QuadKey{0, 0, 0}, -1, 0.0f, 0.0f,
         frustum, cam_east_m, cam_north_m, cam_alt_m, cam_agl_m, pred_e, pred_n,
@@ -680,7 +691,8 @@ void CdlodTerrain::update_and_render(
         return (ax * ax + az * az) < (bx * bx + bz * bz);
     });
 
-    glNamedBufferSubData(inst_ssbo_, 0, static_cast<GLsizeiptr>(visible_.size() * sizeof(NodeInstanceGpu)), visible_.data());
+    inst_ring_ = (inst_ring_ + 1) % 3;
+    glNamedBufferSubData(inst_ssbo_[inst_ring_], 0, static_cast<GLsizeiptr>(visible_.size() * sizeof(NodeInstanceGpu)), visible_.data());
 
     glUseProgram(prog_);
     glUniformMatrix4fv(u_.vp, 1, GL_FALSE, vp.m);
@@ -697,7 +709,24 @@ void CdlodTerrain::update_and_render(
     glUniform1f(u_.detail_strength, eff_t == 0 ? 0.94f : (terrain_detail >= 3 ? 1.10f : 1.0f));
     glUniform2f(u_.wind_en, wind_en_mps.x, wind_en_mps.y);
     glUniform1i(u_.quality, eff_t);
+    // F3 computes one authoritative cloud shadow in the post pass from the
+    // published solver field; the legacy per-terrain noise approximation is
+    // suppressed there so surfaces are never shaded twice.
+    if (u_.solver_cloud_shadow >= 0) glUniform1i(u_.solver_cloud_shadow, quality >= 2 ? 1 : 0);
     if (u_.veg_detail >= 0) glUniform1i(u_.veg_detail, eff_v);
+    if (u_.veg_fade >= 0) {
+        if (eff_v <= 0) glUniform4f(u_.veg_fade, 1000.0f, 1450.0f, 500.0f, 780.0f);
+        else if (eff_v == 1) glUniform4f(u_.veg_fade, 1450.0f, 2100.0f, 650.0f, 980.0f);
+        else if (eff_v == 2) glUniform4f(u_.veg_fade, 1800.0f, 2500.0f, 820.0f, 1220.0f);
+        else glUniform4f(u_.veg_fade, 2200.0f, 3000.0f, 1050.0f, 1550.0f);
+    }
+    const bool use_rt_sh = (quality >= 2 && sun_sh_tex != 0 && sun_sh_vp != nullptr && sun_sh_bounds.w > 0.5f);
+    if (u_.sun_sh_enable >= 0) glUniform1i(u_.sun_sh_enable, use_rt_sh ? 1 : 0);
+    if (use_rt_sh) {
+        if (u_.sun_sh_vp >= 0) glUniformMatrix4fv(u_.sun_sh_vp, 1, GL_FALSE, sun_sh_vp->m);
+        if (u_.sun_sh_bounds >= 0) glUniform4f(u_.sun_sh_bounds, sun_sh_bounds.x, sun_sh_bounds.y, sun_sh_bounds.z, sun_sh_bounds.w);
+        glBindTextureUnit(14, sun_sh_tex);
+    }
     glUniform1i(u_.season, std::clamp(season, 0, 3));
     glUniform1f(u_.snowline_m, std::clamp(snowline_m, 1000.0f, 5000.0f));
     glUniform4f(u_.grass_zone, grass_zone.center_en.x, grass_zone.center_en.y,
@@ -707,7 +736,7 @@ void CdlodTerrain::update_and_render(
     glUniform4f(u_.wx_env, wx_env.x, wx_env.y, wx_env.z, wx_env.w);
     if (u_.debug_lod >= 0) glUniform1f(u_.debug_lod, std::clamp(debug_lod_alpha, 0.0f, 1.0f));
 
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, inst_ssbo_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, inst_ssbo_[inst_ring_]);
     glBindTextureUnit(0, streamer.height_array_tex());
     glBindTextureUnit(1, streamer.ortho_array_tex());
     glBindTextureUnit(2, streamer.norm_array_tex());

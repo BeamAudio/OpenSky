@@ -81,7 +81,7 @@ public:
               int page_capacity = MAX_PAGES);
     void shutdown();
 
-    // Synchronously pre-warm coarse root pages (lod 0..2 = 21 pages) so frame 1 covers the full 163km horizon!
+    // Warm the pinned horizon page before first render and queue coarse children in the background.
     void prewarm_coarse(const Vec3 &sun_dir);
     // Synchronously flush high-priority pages around a teleport target (used by --autotest & Tab jump)
     void flush_pending_sync(int max_pages_to_drain = 160, double timeout_sec = 2.5);
@@ -134,7 +134,8 @@ private:
         uint64_t generation = 0;
         uint64_t last_used_frame = 0;
         float ready_time_sec = 0.0f;
-        float fade_dur_sec = 0.65f; // Per-page randomized arrival duration (0.18..0.30s) for non-grid organic dissolve!
+        float first_drawn_time_sec = -1.0f;
+        float fade_dur_sec = 0.65f; // Per-page randomized arrival duration (0.42..0.68s) for smooth dissolve!
         float last_importance = 0.0f;
         bool pinned = false;        // Coarse root pages (lod <= 2) never evicted
         PageImagery imagery;
@@ -149,6 +150,7 @@ private:
         GLsync fence = nullptr;
         uint64_t key = UINT64_MAX;
         uint64_t generation = 0;
+        float priority = 0.0f;
         float worker_ms = 0.0f;
         PageImagery imagery;
         std::atomic<StageState> state{StageState::FREE};
@@ -168,6 +170,7 @@ private:
 
     static constexpr int NUM_STAGING = 24;
     double next_imagery_refine_sec_ = 0.0;
+    double fade_epoch_sec_ = 0.0;
     static constexpr size_t SZ_HEIGHT = static_cast<size_t>(HEIGHT_N) * HEIGHT_N * sizeof(float);
     static constexpr size_t SZ_AUX = static_cast<size_t>(AUX_RES) * AUX_RES * 4;
 
@@ -180,7 +183,6 @@ private:
     static PageLayout make_page_layout(OrthoFormat format);
 
     void worker_loop(int index);
-    bool coarse_root_ready() const;
     static void queue_request(std::unordered_map<uint64_t, float> &requests, RequestHeap &heap,
                               uint64_t key, float priority);
     static void rebuild_request_heap(const std::unordered_map<uint64_t, float> &requests, RequestHeap &heap);

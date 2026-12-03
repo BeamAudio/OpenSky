@@ -15,10 +15,16 @@ from shapely.geometry import MultiPoint, box, shape
 from shapely.geometry.polygon import orient
 from shapely.ops import transform, unary_union
 
-from refine_catalan_city import (
-    CHUNK, HEADER, VERTEX, PackReader, metres_per_degree,
-    _roof_faces_poly, _chimney_faces, surface_vertices,
-)
+try:  # Works both as a CLI script and when imported as builder.build_poblenou_rtt
+    from builder.refine_catalan_city import (
+        CHUNK, HEADER, VERTEX, PackReader, metres_per_degree,
+        _roof_faces_poly, _chimney_faces, surface_vertices,
+    )
+except ImportError:  # pragma: no cover - direct script execution from builder/
+    from refine_catalan_city import (
+        CHUNK, HEADER, VERTEX, PackReader, metres_per_degree,
+        _roof_faces_poly, _chimney_faces, surface_vertices,
+    )
 from protocol.pack_format import LAYER_ELEVATION
 
 
@@ -58,6 +64,29 @@ def existing_footprints(city, bounds):
     return unary_union(footprints)
 
 
+def base_bake_samples(city):
+    """Sample baked 10-TOD/Sky-AO/night words from the base city mesh.
+
+    The supplement must not invent lighting: it inherits the night-light nibble
+    that the base bake ray-traced for the nearest real settlement chunk.
+    """
+    with city.open('rb') as file:
+        header = HEADER.unpack(file.read(HEADER.size))
+        chunks = list(CHUNK.iter_unpack(file.read(CHUNK.size * header[3])))
+    offset = HEADER.size + CHUNK.size * len(chunks)
+    verts = np.memmap(city, dtype=VERTEX, mode='r', offset=offset, shape=(header[4],))
+    samples = []
+    for j, chunk in enumerate(chunks):
+        end = chunks[j + 1][3] if j + 1 < len(chunks) else header[4]
+        local = verts[chunk[3]:end]
+        if not len(local):
+            continue
+        roof = local[(local['flags'] & 3) == 1]
+        source = roof if len(roof) else local
+        samples.append((float(chunk[4]), float(chunk[6]), int(np.median(source['bake']))))
+    return samples
+
+
 def sample_ground(zooms, tile, lat, lon):
     merc_y = (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) * 0.5
     for z in zooms:
@@ -76,7 +105,7 @@ def sample_ground(zooms, tile, lat, lon):
     raise ValueError(f'No elevation under surveyed building at {lat:.6f}, {lon:.6f}')
 
 
-def make_mesh(poly, ground, height, color, seed):
+def make_mesh(poly, ground, height, color, seed, bake_word):
     blocks, indices = [], []
     first = 0
     poly = orient(poly)
@@ -89,7 +118,7 @@ def make_mesh(poly, ground, height, color, seed):
         block['nrm'] = np.rint(np.asarray(normal) * 127).astype(np.int8)
         block['flags'] = 1 if roof else seed % 8 * 4
         block['uv'] = uv
-        block['bake'] = 0x0EAFFFFF
+        block['bake'] = bake_word
         block['meta'] = (*color, seed) if roof else (seed, round(height * 255 / 64), 1, 0)
         indices.extend((first, first + i, first + i + 1) for i in range(1, len(points) - 1))
         blocks.append(block)
@@ -148,6 +177,14 @@ def write_supplement(pack, city, source, output):
 
         limits = box(*SURVEY_BOUNDS)
         existing = existing_footprints(city, transform(local, limits).buffer(40))
+        bake_samples = base_bake_samples(city)
+
+        def inherited_bake(e, n):
+            if not bake_samples:
+                return 0x0EAFFFFF
+            nearest = min(bake_samples, key=lambda s: (float(e) - s[0]) ** 2 + (float(n) - s[1]) ** 2)
+            return nearest[2]
+
         zooms = sorted(reader.manifest['elevation_zooms'], reverse=True)
         cells = defaultdict(list)
         footprints = []
@@ -162,7 +199,7 @@ def write_supplement(pack, city, source, output):
             height = min(float(meta['altura']), 7.2)
             if poly.geom_type != 'Polygon' or poly.area < 12.0 or not 1.8 <= height <= 16.0:
                 continue
-            if poly.intersection(existing).area > 0.20 * poly.area:
+            if poly.intersection(existing).area > 0.02 * poly.area:
                 overlapping += 1
                 continue
             center = poly.centroid
@@ -173,7 +210,7 @@ def write_supplement(pack, city, source, output):
             seed = (int(meta['OBJECTID']) * 37) & 255
             color = ROOF_COLORS[seed % len(ROOF_COLORS)]
             cells[math.floor(center.x / 500), math.floor(center.y / 500)].append(
-                make_mesh(poly, ground, height, color, seed))
+                make_mesh(poly, ground, height, color, seed, inherited_bake(center.x, center.y)))
 
             bounds = np.asarray(poly.minimum_rotated_rectangle.exterior.coords)[:4]
             edge = np.roll(bounds, -1, axis=0) - bounds

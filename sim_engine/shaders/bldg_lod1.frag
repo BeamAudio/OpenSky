@@ -1,5 +1,7 @@
 #version 460 core
 
+layout(binding = 0) uniform sampler2D u_building_albedo;
+
 uniform vec3 u_sun_dir;
 uniform vec3 u_haze_cool;
 uniform vec3 u_haze_warm;
@@ -9,6 +11,7 @@ uniform float u_lod_in_start;
 uniform float u_lod_in_end;
 uniform float u_far_start;
 uniform float u_far_end;
+uniform float u_material_end;
 
 in vec3 v_world_pos;
 in vec3 v_world_n;
@@ -16,10 +19,16 @@ in vec4 v_roof_ao;
 in float v_is_roof;
 in float v_elev_m;
 in float v_dist;
+flat in int v_archetype;
+flat in float v_finish;
+flat in ivec2 v_material_tile;
+in vec2 v_material_uv;
 
 layout(location = 0) out vec4 frag_color;
 
 void main() {
+    vec2 material_dx = dFdx(v_material_uv) * 0.25;
+    vec2 material_dy = dFdy(v_material_uv) * 0.25;
     // Seamless dither cross-fade in from LOD0 (b_rad*0.80..b_rad) & smooth fade out into horizon haze (17..22km)!
     float fin  = smoothstep(u_lod_in_start, u_lod_in_end, v_dist);
     float fout = 1.0 - smoothstep(u_far_start, u_far_end, v_dist);
@@ -36,10 +45,33 @@ void main() {
     float day_t = clamp((sdir.y + 0.035) / 0.14, 0.0, 1.0);
     float night_t = clamp((0.06 - sdir.y) / 0.12, 0.0, 1.0);
 
-    // Real pre-baked IGN PNOA rooftop RGB on top + warm Aragonese stone/brick/stucco walls!
+    // Keep the aerial roof color and use the pack's building type for the
+    // dominant wall material at a distance.
     vec3 roof_lin = pow(max(v_roof_ao.rgb, vec3(0.05)), vec3(2.2));
-    vec3 wall_lin = mix(vec3(0.36, 0.30, 0.24), roof_lin * 1.15, 0.35);
+    vec3 wall = vec3(0.41, 0.35, 0.29);
+    if (v_archetype == 0 || v_archetype == 3) {
+        wall = mix(vec3(0.29, 0.28, 0.26), vec3(0.54, 0.48, 0.38), v_finish);
+    } else if (v_archetype == 1) {
+        wall = mix(vec3(0.59, 0.54, 0.46), vec3(0.42, 0.27, 0.18), v_finish);
+    } else if (v_archetype == 2) {
+        wall = (v_finish < 0.28) ? vec3(0.58, 0.54, 0.45) :
+               (v_finish < 0.54) ? vec3(0.44, 0.32, 0.23) :
+               (v_finish < 0.76) ? vec3(0.35, 0.23, 0.19) : vec3(0.43, 0.43, 0.41);
+    } else if (v_archetype == 4) {
+        wall = mix(vec3(0.31, 0.35, 0.37), vec3(0.57, 0.56, 0.53), v_finish);
+    }
+    vec3 wall_lin = mix(wall, roof_lin, 0.18);
     vec3 col = mix(wall_lin, roof_lin, v_is_roof);
+    if (v_dist < u_material_end) {
+        vec2 uv = (vec2(v_material_tile) + clamp(fract(v_material_uv), 0.008, 0.992)) * 0.25;
+        vec3 atlas = textureGrad(u_building_albedo, uv, material_dx, material_dy).rgb;
+        float material_weight = 1.0 - smoothstep(u_material_end * 0.63, u_material_end, v_dist);
+        // Keep the aerial roof color and preserve individual brick, masonry
+        // and window bays where they still cover pixels in the flight view.
+        float luma = dot(atlas, vec3(0.299, 0.587, 0.114));
+        vec3 roof_material = roof_lin * clamp(0.68 + luma, 0.72, 1.24);
+        col = mix(col, mix(atlas, roof_material, v_is_roof), material_weight * 0.90);
+    }
 
     vec3 ldir = (sdir.y >= -0.025) ? sdir : normalize(vec3(-sdir.x, 0.55, -sdir.z));
     vec3 sun_c = (sdir.y >= -0.025)

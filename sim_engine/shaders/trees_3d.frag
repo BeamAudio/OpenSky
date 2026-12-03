@@ -12,6 +12,8 @@ uniform float u_haze_density;
 uniform int u_season;
 uniform float u_snowline_m;
 uniform vec4 u_mtn_bounds = vec4(0.0, 0.0, 1.0, 1.0);
+uniform int u_f3_traced_light = 0; // 1 only for F3 near-field 3D trees
+uniform int u_dem_enabled = 0; // 1 only in F3 with a valid DEM texture bound
 
 in vec3 v_world_pos;
 in vec3 v_nrm;
@@ -23,6 +25,7 @@ in float v_dist;
 flat in vec4 v_meta;
 flat in float v_ground_msl;
 flat in vec2 v_world_en;
+flat in float v_dem_sun;
 
 layout(location = 0) out vec4 frag_color;
 
@@ -76,7 +79,7 @@ void main() {
 
     vec2 mtn_uv = clamp((v_world_en - u_mtn_bounds.xy) * u_mtn_bounds.zw, vec2(0.002), vec2(0.998));
     vec2 mtn_gi = texture(u_mtn_gi, mtn_uv).rg;
-    float mtn_sun = mix(0.14, 1.0, mtn_gi.r);
+    float mtn_sun = mix(0.14, 1.0, mtn_gi.r) * v_dem_sun;
     float mtn_ao = mix(0.55, 1.0, mtn_gi.g);
 
     float day = clamp((sdir.y + 0.035) / 0.14, 0.0, 1.0);
@@ -91,7 +94,12 @@ void main() {
 
     float back = pow(max(0.0, dot(view_dir, sdir)), 3.2) * day * (is_bark ? 0.0 : 1.0);
     vec3 sss = col * vec3(0.35, 0.50, 0.16) * (back * 0.42 * vol_ao * mtn_sun);
-    vec3 lit = col * (ambient * vol_ao * mtn_ao + sun_col * (diff * mtn_sun * mix(0.60, 1.04, vol_ao))) + sss;
+    vec3 leaf_spec = vec3(0.0);
+    if (u_dem_enabled == 1 && u_f3_traced_light == 1 && !is_bark) {
+        vec3 H_l = normalize(-view_dir + sdir);
+        leaf_spec = sun_col * (pow(max(0.0, dot(n_world, H_l)), 28.0) * 0.14 * mtn_sun * vol_ao);
+    }
+    vec3 lit = col * (ambient * vol_ao * mtn_ao + sun_col * (diff * mtn_sun * mix(0.60, 1.04, vol_ao))) + sss + leaf_spec;
 
     float cos_th = max(0.0, dot(view_dir, sdir));
     vec3 haze_c = mix(u_haze_cool * 0.88, u_haze_warm * 1.15, clamp(pow(cos_th, 4.0) * 0.55 * day, 0.0, 0.72));

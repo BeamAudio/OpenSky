@@ -138,6 +138,17 @@ bool SkyAndClouds::init(const std::string &shader_root, int win_w, int win_h, in
     u_post_camera_delta_ = glGetUniformLocation(post_prog_, "u_camera_delta");
     u_post_history_valid_ = glGetUniformLocation(post_prog_, "u_history_valid");
     u_post_aa_mode_ = glGetUniformLocation(post_prog_, "u_aa_mode");
+    u_post_cam_en_ = glGetUniformLocation(post_prog_, "u_cam_en");
+    u_post_cam_alt_ = glGetUniformLocation(post_prog_, "u_cam_alt_m");
+    u_post_sun_dir_ = glGetUniformLocation(post_prog_, "u_sun_dir");
+    u_post_cloud_base_ = glGetUniformLocation(post_prog_, "u_cloud_base_m");
+    u_post_cloud_cov_ = glGetUniformLocation(post_prog_, "u_cloud_cov");
+    u_post_cloud_advect_ = glGetUniformLocation(post_prog_, "u_cloud_advect");
+    u_post_frame_phase_ = glGetUniformLocation(post_prog_, "u_frame_phase");
+    u_post_cloud_shadow_enable_ = glGetUniformLocation(post_prog_, "u_cloud_shadow_enable");
+    u_post_atmo_dom_ = glGetUniformLocation(post_prog_, "u_atmo_domain");
+    u_post_local_dom_ = glGetUniformLocation(post_prog_, "u_atmo_local_domain");
+    u_post_field_blend_ = glGetUniformLocation(post_prog_, "u_field_blend");
     u_refl_sun_    = glGetUniformLocation(refl_prog_, "u_sun_dir");
     u_refl_cool_   = glGetUniformLocation(refl_prog_, "u_haze_cool");
     u_refl_warm_   = glGetUniformLocation(refl_prog_, "u_haze_warm");
@@ -145,19 +156,10 @@ bool SkyAndClouds::init(const std::string &shader_root, int win_w, int win_h, in
     u_refl_sh_     = glGetUniformLocation(refl_prog_, "u_cloud_shadow");
     u_refl_cov_    = glGetUniformLocation(refl_prog_, "u_cloud_cov");
     u_refl_precip_ = glGetUniformLocation(refl_prog_, "u_precip");
+    u_refl_gnd_    = glGetUniformLocation(refl_prog_, "u_ground_albedo");
+    u_refl_water_  = glGetUniformLocation(refl_prog_, "u_water_frac");
+    u_refl_agl_    = glGetUniformLocation(refl_prog_, "u_cam_agl");
     glCreateVertexArrays(1, &dummy_vao_);
-
-    // Allocate pre-baked 256x128 RGBA16F equirectangular IBL reflection map + 8-level roughness mipmap chain!
-    glCreateTextures(GL_TEXTURE_2D, 1, &refl_env_tex_);
-    glTextureStorage2D(refl_env_tex_, 8, GL_RGBA16F, 256, 128);
-    glTextureParameteri(refl_env_tex_, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTextureParameteri(refl_env_tex_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTextureParameteri(refl_env_tex_, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTextureParameteri(refl_env_tex_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glCreateFramebuffers(1, &refl_fbo_);
-    glNamedFramebufferTexture(refl_fbo_, GL_COLOR_ATTACHMENT0, refl_env_tex_, 0);
-    GLenum db = GL_COLOR_ATTACHMENT0;
-    glNamedFramebufferDrawBuffers(refl_fbo_, 1, &db);
 
     const std::vector<uint8_t> bn = build_void_and_cluster_64();
     glCreateTextures(GL_TEXTURE_2D, 1, &blue_noise_tex_);
@@ -209,6 +211,26 @@ void SkyAndClouds::alloc_fbos(int win_w, int win_h, int quality, int pixel_perce
     cur_win_h_ = std::max(240, win_h);
     static constexpr int kPresetToCloudQ[3] = {0, 4, 6};
     cur_quality_ = std::clamp(quality, 0, 2);
+    const int want_rw = (cur_quality_ >= 2) ? 512 : 256;
+    const int want_rh = (cur_quality_ >= 2) ? 256 : 128;
+    const int want_rmips = (cur_quality_ >= 2) ? 9 : 8;
+    if (refl_w_ != want_rw || refl_h_ != want_rh || !refl_env_tex_) {
+        if (refl_fbo_) { glDeleteFramebuffers(1, &refl_fbo_); refl_fbo_ = 0; }
+        if (refl_env_tex_) { glDeleteTextures(1, &refl_env_tex_); refl_env_tex_ = 0; }
+        glCreateTextures(GL_TEXTURE_2D, 1, &refl_env_tex_);
+        glTextureStorage2D(refl_env_tex_, want_rmips, GL_RGBA16F, want_rw, want_rh);
+        glTextureParameteri(refl_env_tex_, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTextureParameteri(refl_env_tex_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTextureParameteri(refl_env_tex_, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTextureParameteri(refl_env_tex_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glCreateFramebuffers(1, &refl_fbo_);
+        glNamedFramebufferTexture(refl_fbo_, GL_COLOR_ATTACHMENT0, refl_env_tex_, 0);
+        GLenum rdb = GL_COLOR_ATTACHMENT0;
+        glNamedFramebufferDrawBuffers(refl_fbo_, 1, &rdb);
+        refl_w_ = want_rw;
+        refl_h_ = want_rh;
+        refl_last_update_t_ = -1e9;
+    }
     cloud_quality_ = weather_detail == 0 ? kPresetToCloudQ[cur_quality_] : std::clamp(weather_detail - 1, 0, 6);
     cur_pixel_percent_ = std::clamp(pixel_percent, 35, 150);
     cur_aa_mode_ = std::clamp(aa_mode, 0, 2);
@@ -415,7 +437,10 @@ void SkyAndClouds::update_solar_and_weather(
     const WeatherSnapshot *baked,
     const Vec2 *cloud_steer_wind_en_mps,
     const LocalAirSample *local_air,
-    WeatherSource source
+    WeatherSource source,
+    const Vec3 &ground_albedo,
+    float water_frac,
+    float cam_agl
 ) {
     atmo_.fair_vfr = (tod_slot < 0 || (tod_slot >= 0 && tod_slot <= 9));
 
@@ -511,15 +536,15 @@ void SkyAndClouds::update_solar_and_weather(
         static_cast<int>(atmo_.cloud_cov * 100.0f), static_cast<int>(atmo_.cloud_base_m),
         weather_source_label(source));
     atmo_.hud_wx_line = buf;
-    update_reflection_map_if_needed(sim_time_sec);
+    update_reflection_map_if_needed(sim_time_sec, ground_albedo, water_frac, cam_agl);
 }
 
-void SkyAndClouds::update_reflection_map_if_needed(double sim_time_sec) {
+void SkyAndClouds::update_reflection_map_if_needed(double sim_time_sec,
+                                                 const Vec3 &ground_albedo,
+                                                 float water_frac,
+                                                 float cam_agl) {
     if (!refl_fbo_ || !refl_prog_) return;
-    // Reflection radiance is only 256x128, but keep its regeneration at or
-    // below 0.5 Hz. The shader samples this baked environment every frame.
-    // Also handle time-of-day scrubs and simulation resets that move the clock
-    // backwards; otherwise the negative delta would suppress refresh forever.
+    // Reflection radiance is only 256x128 (512x256 on F3), keep regeneration <= 0.5 Hz.
     if (std::abs(sim_time_sec - refl_last_update_t_) < 2.0) return;
     auto changed3 = [](const Vec3 &a, const Vec3 &b) {
         return std::abs(a.x-b.x) + std::abs(a.y-b.y) + std::abs(a.z-b.z) > 0.025f;
@@ -527,12 +552,16 @@ void SkyAndClouds::update_reflection_map_if_needed(double sim_time_sec) {
     const bool changed = dot(atmo_.sun_dir, refl_last_sun_) <= 0.9999f ||
         std::abs(atmo_.cloud_cov - refl_last_cov_) >= 0.02f ||
         std::abs(atmo_.precip - refl_last_precip_) >= 0.035f ||
+        std::abs(water_frac - refl_last_water_) >= 0.12f ||
+        changed3(ground_albedo, refl_last_gnd_) ||
         changed3(atmo_.haze_cool, refl_last_cool_) || changed3(atmo_.haze_warm, refl_last_warm_) ||
         changed3(atmo_.cloud_lit, refl_last_cloud_lit_) || changed3(atmo_.cloud_shadow, refl_last_cloud_shadow_);
     if (!changed) return;
     refl_last_sun_ = atmo_.sun_dir;
     refl_last_cov_ = atmo_.cloud_cov;
     refl_last_precip_ = atmo_.precip;
+    refl_last_water_ = water_frac;
+    refl_last_gnd_ = ground_albedo;
     refl_last_cool_ = atmo_.haze_cool;
     refl_last_warm_ = atmo_.haze_warm;
     refl_last_cloud_lit_ = atmo_.cloud_lit;
@@ -540,7 +569,7 @@ void SkyAndClouds::update_reflection_map_if_needed(double sim_time_sec) {
     refl_last_update_t_ = sim_time_sec;
 
     glBindFramebuffer(GL_FRAMEBUFFER, refl_fbo_);
-    glViewport(0, 0, 256, 128);
+    glViewport(0, 0, refl_w_, refl_h_);
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     glDisable(GL_CULL_FACE);
@@ -553,6 +582,9 @@ void SkyAndClouds::update_reflection_map_if_needed(double sim_time_sec) {
     glUniform3f(u_refl_sh_, atmo_.cloud_shadow.x, atmo_.cloud_shadow.y, atmo_.cloud_shadow.z);
     glUniform1f(u_refl_cov_, atmo_.cloud_cov);
     glUniform1f(u_refl_precip_, atmo_.precip);
+    if (u_refl_gnd_ >= 0) glUniform3f(u_refl_gnd_, ground_albedo.x, ground_albedo.y, ground_albedo.z);
+    if (u_refl_water_ >= 0) glUniform1f(u_refl_water_, std::clamp(water_frac, 0.0f, 1.0f));
+    if (u_refl_agl_ >= 0) glUniform1f(u_refl_agl_, std::max(0.0f, cam_agl));
     glBindVertexArray(dummy_vao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
@@ -728,6 +760,20 @@ void SkyAndClouds::render_clouds_and_post(
     glUniform3f(u_post_camera_delta_, camera_delta.x, camera_delta.y, camera_delta.z);
     glUniform1i(u_post_history_valid_, post_history_valid_ ? 1 : 0);
     glUniform1i(u_post_aa_mode_, cur_aa_mode_);
+    // F3 solver-driven cloud shadows. The post shader early-outs for F1/F2,
+    // so none of these samplers or uniforms cost anything on the iGPU tier.
+    glUniform2f(u_post_cam_en_, static_cast<float>(cam_east_m), static_cast<float>(cam_north_m));
+    glUniform1f(u_post_cam_alt_, static_cast<float>(cam_alt_m));
+    glUniform3f(u_post_sun_dir_, atmo_.sun_dir.x, atmo_.sun_dir.y, atmo_.sun_dir.z);
+    glUniform1f(u_post_cloud_base_, cloud_base_);
+    glUniform1f(u_post_cloud_cov_, cloud_coverage_);
+    glUniform2f(u_post_cloud_advect_, -cloud_advect_en_.x, -cloud_advect_en_.y);
+    glUniform1f(u_post_frame_phase_, frame_phase);
+    glUniform1f(u_post_field_blend_, field_blend);
+    glUniform4f(u_post_atmo_dom_, atmo_domain.x, atmo_domain.y, atmo_domain.z, atmo_domain.w);
+    glUniform4f(u_post_local_dom_, local_atmo_domain.x, local_atmo_domain.y,
+                local_atmo_domain.z, local_atmo_domain.w);
+    glUniform1i(u_post_cloud_shadow_enable_, cur_quality_ >= 2 ? 1 : 0);
     // Project directional sun (at 100 km) into screen UV for lightweight Reverse-Z crepuscular scattering shafts!
     Vec4 sc = vp.mul({atmo_.sun_dir.x * 100000.0f, atmo_.sun_dir.y * 100000.0f, atmo_.sun_dir.z * 100000.0f, 1.0f});
     float su = 0.5f, sv = 0.5f, svis = 0.0f;
@@ -745,6 +791,10 @@ void SkyAndClouds::render_clouds_and_post(
     glBindTextureUnit(3, scene_depth_);
     glBindTextureUnit(4, post_history_tex_[post_src]);
     glBindTextureUnit(5, cloud_occlusion_depth_);
+    glBindTextureUnit(6, atmo_field_tex);
+    glBindTextureUnit(7, previous_field);
+    glBindTextureUnit(8, local_atmo_field_tex);
+    glBindTextureUnit(9, previous_local_field);
     glBindVertexArray(dummy_vao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 

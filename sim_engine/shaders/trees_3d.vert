@@ -16,12 +16,20 @@ layout(std430, binding = 1) readonly buffer TreeIdxBuf {
     uint tree_indices[];
 };
 
+layout(binding = 5) uniform sampler2D u_dem; // F3-only: corridor DEM (R32F, metres MSL)
+
 uniform mat4 u_vp;
 uniform vec3 u_camera;
 uniform float u_time;
 uniform vec2 u_wind_en;
 uniform int u_base_offset = 0;
 uniform float u_near_cut_m = 240.0;
+uniform float u_cam_agl = 0.0;
+uniform vec4 u_veg_fade = vec4(1550.0, 2100.0, 650.0, 950.0);
+uniform vec3 u_sun = vec3(0.4, 0.8, 0.4);
+uniform int u_f3_traced_light = 0;
+uniform vec4 u_dem_bounds = vec4(0.0, 0.0, 1.0, 1.0);
+uniform int u_dem_enabled = 0;
 
 out vec3 v_world_pos;
 out vec3 v_nrm;
@@ -33,6 +41,26 @@ out float v_dist;
 flat out vec4 v_meta;
 flat out float v_ground_msl;
 flat out vec2 v_world_en;
+flat out float v_dem_sun;
+
+float dem_sun_occ_3d(vec2 en, float h_msl, vec3 dir) {
+    if (dir.y <= 0.01 || h_msl >= 4096.0) return 1.0;
+    float occ = 0.0;
+    float t = 65.0;
+    for (int i = 0; i < 5; ++i) {
+        float ray_h = h_msl + dir.y * t;
+        if (ray_h > 4096.0) break;
+        vec2 uv = (en + vec2(dir.x, -dir.z) * t - u_dem_bounds.xy) * u_dem_bounds.zw;
+        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;
+        float rise = textureLod(u_dem, uv, 0.0).r - ray_h;
+        if (rise > 0.0) {
+            occ = max(occ, clamp(rise * 0.022, 0.0, 1.0));
+            if (occ > 0.99) break;
+        }
+        t *= 1.85;
+    }
+    return 1.0 - occ;
+}
 
 void main() {
     uint tid = tree_indices[u_base_offset + gl_InstanceID];
@@ -44,6 +72,7 @@ void main() {
     float w_scl = 0.85 + fract(seed * 17.31) * 0.34;
 
     vec3 p_loc = vec3(a_pos.x * w_scl, a_pos.y, a_pos.z * w_scl);
+    if (a_uv.y >= 1.5 && a_pos.y < 0.05) p_loc.y -= 0.09;
     vec3 p_rot = vec3(p_loc.x * cy - p_loc.z * sy, p_loc.y, p_loc.x * sy + p_loc.z * cy);
     vec3 n_rot = normalize(vec3(a_nrm.x * cy - a_nrm.z * sy, a_nrm.y, a_nrm.x * sy + a_nrm.z * cy));
 
@@ -57,7 +86,8 @@ void main() {
     wpos.y -= d2_xz / 12756274.0;
 
     float dist = length(wpos);
-    v_fade = 1.0 - smoothstep(u_near_cut_m - 30.0, u_near_cut_m + 10.0, dist);
+    float agl_fade = 1.0 - smoothstep(u_veg_fade.z, u_veg_fade.w, u_cam_agl);
+    v_fade = (1.0 - smoothstep(u_near_cut_m - 35.0, u_near_cut_m + 15.0, dist)) * agl_fade;
     v_world_pos = wpos;
     v_nrm = n_rot;
     v_uv = a_uv;
@@ -67,5 +97,8 @@ void main() {
     v_meta = t.meta_col;
     v_ground_msl = t.pos_h.y;
     v_world_en = t.pos_h.xz;
+    v_dem_sun = (u_dem_enabled == 1 && u_f3_traced_light == 1)
+        ? dem_sun_occ_3d(t.pos_h.xz, t.pos_h.y + H * 0.55, normalize(u_sun))
+        : 1.0;
     gl_Position = u_vp * vec4(wpos, 1.0);
 }

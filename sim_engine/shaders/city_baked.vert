@@ -12,6 +12,7 @@ uniform vec3 u_cam_enu; // x=east, y=alt, z=north
 uniform float u_sun_phase10;
 uniform vec2 u_reg_offset = vec2(0.0, 0.0);
 uniform vec2 u_reg_scale  = vec2(1.0, 1.0);
+uniform int u_atlas_mode;
 uniform vec4 u_scenery_style; // Basque west/east/south in world metres, regional chunk style
 
 out vec3 v_world_pos;
@@ -24,6 +25,7 @@ out float v_night_light;
 out vec4 v_meta;
 flat out uint v_flags;
 flat out int v_house_style;
+flat out int v_facade_tile;
 out float v_elev_m;
 out float v_dist;
 
@@ -92,6 +94,21 @@ void main() {
         else if (zone == 6 && a_pos.y < 34.0) v_house_style = 7;
         else if (zone == 7) v_house_style = 8;
         else if (zone == 8 && a_pos.y < 34.0) v_house_style = 9;
+    }
+    int facade = int((v_flags >> 2u) & 7u);
+    v_facade_tile = 8 + facade;  // Standard atlas walls occupy rows 2 and 3.
+    if (u_atlas_mode == 1 && (v_flags & 3u) == 0u) {
+        const int arch = int(a_meta.z + 0.5);
+        // Preserve the baked façade family on the regional atlas. The
+        // district styles below are overrides for the matching building types.
+        if (arch == 4) v_facade_tile = 15;             // industrial cladding
+        else if (arch == 3 || arch == 0) v_facade_tile = (facade == 3) ? 10 : 9;
+        else if (arch == 2) v_facade_tile = (facade == 2) ? 12 : ((facade == 1 || facade == 4) ? 14 : 13);
+        else v_facade_tile = (facade == 1 || facade == 5) ? 9 : ((facade == 0) ? 8 : 14);
+        if (v_house_style == 3) v_facade_tile = 10;
+        else if (v_house_style == 4) v_facade_tile = 8;
+        else if (v_house_style == 5) v_facade_tile = 9;
+        else if (v_house_style == 7 || v_house_style == 9) v_facade_tile = 11;
     }
     v_elev_m = a_pos.y;
     v_dist = length(wpos);

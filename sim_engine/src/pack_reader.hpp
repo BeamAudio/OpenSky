@@ -207,6 +207,8 @@ public:
     const std::vector<RoadRec> &roads() const { return roads_; }
     const std::vector<RoadPt> &road_pts() const { return road_pts_; }
     // Query OSM road indices near (lat, lon) within radius_deg using the pre-built spatial hash grid
+    void query_buildings_in_box(double min_lat, double max_lat, double min_lon, double max_lon,
+                                std::vector<uint32_t> &out_indices) const;
     void query_roads_in_box(double min_lat, double max_lat, double min_lon, double max_lon, std::vector<uint32_t> &out_indices) const;
     const AirportInfo *find_airport(const std::string &id) const;
     const AirportInfo *find_nearest_airport(double lat_deg, double lon_deg, double *out_dist_m = nullptr) const;
@@ -226,7 +228,7 @@ public:
     void fill_elevation_grid(const WorldFrame &frame, double center_east_m, double center_north_m,
                             double half_span_m, int width, int height,
                             std::vector<float> &out_height) const;
-    std::optional<float> sample_canopy_height(double lat_deg, double lon_deg) const;
+    std::optional<float> sample_canopy_height(double lat_deg, double lon_deg, int *out_zoom = nullptr) const;
     Vec3 sample_surface(double lat_deg, double lon_deg) const;
     Vec3 sample_imagery_rgb(double lat_deg, double lon_deg) const;
 
@@ -372,7 +374,12 @@ private:
     static constexpr int SH_H = 384;
     std::vector<AirportInfo> airports_;
     std::vector<BuildingRec> buildings_;
-    std::unordered_map<int64_t, std::vector<uint32_t>> bldg_grid_;
+    struct BuildingCell {
+        std::vector<uint32_t> indices;
+        double max_roof_m = 0.0;
+    };
+    void index_building(uint32_t index);
+    std::unordered_map<int64_t, BuildingCell> bldg_grid_;
     std::vector<RoadRec> roads_;
     std::vector<RoadPt> road_pts_;
     std::unordered_map<int64_t, std::vector<uint32_t>> road_grid_;

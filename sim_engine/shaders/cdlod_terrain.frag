@@ -13,6 +13,7 @@ layout(binding = 10) uniform sampler2D u_grass_normal;    // 1024x1024 CC0 Poly 
 layout(binding = 11) uniform sampler2D u_gravel_normal;   // 1024x1024 CC0 Poly Haven close-up gravel/dirt normal
 layout(binding = 12) uniform sampler2D u_gravel_albedo;   // 1024x1024 CC0 Poly Haven pebbles/soil/asphalt grit (SRGB)
 layout(binding = 13) uniform sampler2D u_refl_env;        // Pre-baked 256x128 RGBA16F IBL reflection map + mip roughness chain!
+layout(binding = 14) uniform sampler2DShadow u_sun_shadow; // F3 real-time 2048x2048 building/landmark/aircraft sun shadow map
 
 uniform float u_cam_alt_m;
 uniform vec3 u_sun_dir;
@@ -24,6 +25,7 @@ uniform float u_time;
 uniform float u_detail_strength;
 uniform vec2 u_wind_en; // Live RegionalAtmosphere local wind (East, North m/s) -> wind-driven water waves & chop!
 uniform int u_quality; // F3 High uses baked light + compact material lookups at native resolution.
+uniform int u_solver_cloud_shadow; // 1 = post pass owns cloud shadows from the published solver field (F3)
 uniform int u_veg_detail; // 0=Minimal, 1=Standard, 2=High, 3=Dense forest detail
 uniform int u_season; // 0 winter, 1 spring, 2 summer, 3 autumn; sourced from the regional weather library.
 uniform float u_snowline_m; // Season- and weather-specific regional snowline above MSL.
@@ -31,6 +33,29 @@ uniform vec4 u_grass_zone;        // EN center, then runway direction (E,N).
 uniform vec4 u_grass_zone_bounds; // half length, outer half width, runway half width, grass-surface flag.
 uniform vec4 u_wx_env;            // x=ground_wetness01, y=snow_factor01, z=lightning_flash01, w=storm_int01
 uniform float u_debug_lod;        // >0 overlays quadtree LOD heatmap, morph zones & patch wireframe grid
+uniform int u_sun_shadow_enable = 0;
+uniform mat4 u_sun_shadow_vp;
+uniform vec4 u_sun_shadow_bounds = vec4(0.0, 0.0, 540.0, 0.0);
+
+float sample_rt_sun_shadow(vec3 rel_pos, vec3 N, vec3 L) {
+    if (u_sun_shadow_enable == 0) return 1.0;
+    float d = length(rel_pos.xz - u_sun_shadow_bounds.xy);
+    float fade = 1.0 - smoothstep(u_sun_shadow_bounds.z * 0.78, u_sun_shadow_bounds.z * 0.96, d);
+    if (fade <= 0.01) return 1.0;
+    vec3 pb = rel_pos + N * (0.28 + 0.55 * (1.0 - max(0.0, dot(N, L)))) + L * 0.18;
+    vec4 sc = u_sun_shadow_vp * vec4(pb, 1.0);
+    vec3 suv = sc.xyz / max(1e-5, sc.w);
+    suv.xy = suv.xy * 0.5 + 0.5;
+    if (any(lessThan(suv.xy, vec2(0.002))) || any(greaterThan(suv.xy, vec2(0.998))) || suv.z <= 0.0 || suv.z >= 1.0) return 1.0;
+    const float t = 1.15 / 2048.0;
+    float pcf = 0.25 * (
+        texture(u_sun_shadow, vec3(suv.xy + vec2(-0.7, -0.4) * t, suv.z)) +
+        texture(u_sun_shadow, vec3(suv.xy + vec2( 0.7,  0.4) * t, suv.z)) +
+        texture(u_sun_shadow, vec3(suv.xy + vec2(-0.4,  0.7) * t, suv.z)) +
+        texture(u_sun_shadow, vec3(suv.xy + vec2( 0.4, -0.7) * t, suv.z))
+    );
+    return mix(1.0, mix(0.18, 1.0, pcf), fade);
+}
 
 in vec3 v_world_pos;
 in vec2 v_world_en;
@@ -93,7 +118,7 @@ void apply_canopy_volume(inout vec3 albedo, inout vec3 normal, float strength, f
     vec2 dome_g;
     float dome_h;
     float leaf_mask;
-    float dist_fade = 1.0 - smoothstep(7000.0, 22000.0, v_dist);
+    float dist_fade = 1.0 - smoothstep(2400.0, 8500.0, v_dist);
     float crown_par_range = (u_veg_detail >= 3) ? 3200.0 : (u_veg_detail == 2 ? 1200.0 : (u_veg_detail == 1 ? 650.0 : 0.0));
     if (v_dist < crown_par_range) {
         vec2 uv_near = rot27(v_world_en) * 0.082;
@@ -160,7 +185,8 @@ void apply_canopy_volume(inout vec3 albedo, inout vec3 normal, float strength, f
         dome_h = 0.5;
         leaf_mask = 0.5;
     }
-    crown_n = normalize(crown_n + vec3(dome_g.x, 0.0, dome_g.y) * (strength * 0.65 * dist_fade));
+    float dome_soft = mix(1.0, 0.42, smoothstep(600.0, 2000.0, v_dist));
+    crown_n = normalize(crown_n + vec3(dome_g.x, 0.0, dome_g.y) * (strength * 0.65 * dist_fade * dome_soft));
     normal = crown_n;
 
     // Soft canopy-skirt terrain blending + directional sunlit crown tops + backlit foliage scatter
@@ -168,7 +194,8 @@ void apply_canopy_volume(inout vec3 albedo, inout vec3 normal, float strength, f
     float sun_crown = clamp(dot(crown_n, sun_dir) * 0.55 + 0.45, 0.20, 1.14);
     float under_ao = mix(0.76, 1.12, smoothstep(0.18, 0.86, dome_h) * (0.48 + 0.52 * crown_edge));
     float backlight = max(dot(view_dir, sun_dir), 0.0) * smoothstep(0.0, 0.42, sun_dir.y);
-    float detail = clamp((under_ao * (0.86 + 0.28 * sun_crown) - 1.0) + leaf_mask * backlight * 0.11, -0.22, 0.22);
+    float det_cap = mix(0.22, 0.14, smoothstep(600.0, 1600.0, v_dist));
+    float detail = clamp((under_ao * (0.86 + 0.28 * sun_crown) - 1.0) + leaf_mask * backlight * 0.11, -det_cap, det_cap);
     albedo *= (1.0 + detail * strength * dist_fade);
 }
 
@@ -451,6 +478,9 @@ void main() {
             cloud_shadow_fast = 1.0 - smoothstep(threshold_fast - 0.04, threshold_fast + 0.18, shadow_noise_fast) *
                                       sh_depth * sun_vis_fast;
         }
+        // F3 hands cloud shadowing to the single solver-driven post pass; keep the
+        // legacy noise approximation only for F1/F2 so it is never applied twice.
+        cloud_shadow_fast = mix(cloud_shadow_fast, 1.0, float(u_solver_cloud_shadow));
         // Rain-wet surface darkening (asphalt runways, aprons, roads & rock darken realistically when soaked!)
         float wet01 = clamp(u_wx_env.x, 0.0, 1.0) * (1.0 - water_mask_fast) * (1.0 - snow_fast);
         float puddle_mask = wet01 * smoothstep(0.86, 0.97, world_n.y) * (1.0 - forest_fast * 0.85);
@@ -550,7 +580,7 @@ void main() {
     // cast by a nearby crown. The lookup runs only on close, sunlit ground;
     // it uses the baked LiDAR canopy heights instead of a live shadow map.
     float canopy_parallax_vis = 1.0;
-    if (v_dist < 2200.0 && sdir.y > 0.10 && water_mask < 0.15 && surf.r < 0.12) {
+    if (u_quality >= 1 && v_dist < 2200.0 && sdir.y > 0.10 && water_mask < 0.15 && surf.r < 0.12) {
         float parallax_m = clamp(6.0 / max(sdir.y, 0.14), 3.0, 42.0);
         float parent_page = (tex_morph >= 0.5) ? 2.0 : 1.0;
         vec2 sun_en = vec2(sdir.x, -sdir.z);
@@ -672,7 +702,7 @@ void main() {
             vec3 det_alb = use_grass ? texture(u_grass_albedo, uv_a).rgb : texture(u_gravel_albedo, uv_a).rgb;
             vec3 micro_n = (use_grass ? texture(u_grass_normal, uv_a).rgb : texture(u_gravel_normal, uv_a).rgb) * 2.0 - 1.0;
 
-            if (near_w > 0.01) {
+            if (u_quality >= 1 && near_w > 0.01) {
                 vec3 alb_b = use_grass ? texture(u_grass_albedo, uv_b).rgb : texture(u_gravel_albedo, uv_b).rgb;
                 vec3 nrm_b = (use_grass ? texture(u_grass_normal, uv_b).rgb : texture(u_gravel_normal, uv_b).rgb) * 2.0 - 1.0;
                 det_alb = mix(det_alb, alb_b, 0.45 * near_w);
@@ -841,39 +871,47 @@ void main() {
         base_col = mix(base_col, sh_c, wet_bank * (1.0 - water_mask) * 0.86);
     }
     if (water_mask > 0.01) {
-        // Wind-driven water ripples & wave chop scaled directly by RegionalAtmosphere wind speed!
+        // 3-octave wind-advected ripples & wave chop scaled directly by RegionalAtmosphere wind speed!
         float wspd = length(u_wind_en);
         vec2 wdir = (wspd > 0.25) ? (u_wind_en / wspd) : vec2(0.82, 0.57);
         float wvel = 0.25 + clamp(wspd * 0.055, 0.0, 0.95);
-        float chop = mix(0.085, 0.26, clamp(wspd / 16.0, 0.0, 1.0));
-        vec3 wn1 = texture(u_rock_normal, v_world_en * 0.14 - wdir * (u_time * wvel)).rgb * 2.0 - 1.0;
-        vec3 wn2 = texture(u_rock_normal, rot27(v_world_en * 0.30) - rot27(wdir) * (u_time * wvel * 0.72)).rgb * 2.0 - 1.0;
-        vec3 wave_n = normalize(vec3((wn1.x + wn2.x) * chop, 1.0, (wn1.y + wn2.y) * chop));
+        float chop = mix(0.085, 0.28, clamp(wspd / 16.0, 0.0, 1.0));
+        float far_damp = 1.0 - smoothstep(1800.0, 11000.0, v_dist);
+        vec3 wn0 = texture(u_rock_normal, v_world_en * 0.028 - wdir * (u_time * wvel * 0.42)).rgb * 2.0 - 1.0;
+        vec3 wn1 = texture(u_rock_normal, rot27(v_world_en * 0.085) - rot27(wdir) * (u_time * wvel * 0.78)).rgb * 2.0 - 1.0;
+        vec2 w_grad = (wn0.xy * 0.46 + wn1.xy * 0.36) * chop;
+        if (u_quality >= 1 && far_damp > 0.02) {
+            vec3 wn2 = texture(u_rock_normal, v_world_en * 0.28 + vec2(-wdir.y, wdir.x) * (u_time * wvel * 1.15)).rgb * 2.0 - 1.0;
+            w_grad += wn2.xy * (0.22 * far_damp * chop);
+        }
+        vec3 wave_n = normalize(vec3(w_grad.x, 1.0, w_grad.y));
         final_n = normalize(mix(final_n, wave_n, water_mask));
 
         float ndv = clamp(dot(final_n, -view_dir), 0.0, 1.0);
-        float fresnel = 0.03 + 0.56 * pow(1.0 - ndv, 3.6);
-        float shallow_t = 1.0 - smoothstep(0.45, 0.88, water_raw);
+        float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+        float shallow_t = 1.0 - smoothstep(0.42, 0.88, water_raw);
         // True linear Iberian water reflectance: deep olive-emerald Ebro lowlands -> deep glacial alpine teal in Pyrenees!
-        vec3 deep_low  = vec3(0.020, 0.048, 0.028);
-        vec3 deep_pyre = vec3(0.014, 0.072, 0.076);
-        vec3 shal_col  = mix(vec3(0.038, 0.068, 0.042), vec3(0.032, 0.118, 0.105), clamp((v_elev_m - 360.0) / 480.0, 0.0, 1.0));
+        vec3 deep_low  = vec3(0.018, 0.045, 0.026);
+        vec3 deep_pyre = vec3(0.012, 0.068, 0.074);
+        vec3 shal_col  = mix(vec3(0.038, 0.072, 0.044), vec3(0.034, 0.125, 0.112), clamp((v_elev_m - 360.0) / 480.0, 0.0, 1.0));
         vec3 body = mix(
             mix(deep_low, deep_pyre, clamp((v_elev_m - 360.0) / 480.0, 0.0, 1.0)),
-            shal_col, shallow_t * 0.65
+            shal_col, shallow_t * 0.72
         );
         vec3 refl = reflect(view_dir, final_n);
         vec2 ruv = vec2(atan(refl.z, refl.x) * (0.5 / 3.14159265) + 0.5, asin(clamp(refl.y, -1.0, 1.0)) * (1.0 / 3.14159265) + 0.5);
-        vec3 sky_refl = textureLod(u_refl_env, ruv, 0.8 + clamp(wspd * 0.08, 0.0, 1.2)).rgb;
+        vec3 sky_refl = textureLod(u_refl_env, ruv, 0.25 + clamp(wspd * 0.06, 0.0, 0.85)).rgb;
         vec2 rcld_uv = (v_world_en + refl.xz * (1800.0 / max(0.18, abs(refl.y))) + vec2(u_time * 22.0, u_time * 8.0)) * 0.000118;
         float rcld = smoothstep(0.62 - u_cloud_cov * 0.36, 0.82 - u_cloud_cov * 0.36, texture(u_cloud_noise, rcld_uv).r);
-        sky_refl = mix(sky_refl, mix(u_haze_warm, vec3(0.95, 0.94, 0.92), 0.55), rcld * 0.32);
+        sky_refl = mix(sky_refl, mix(u_haze_warm, vec3(0.95, 0.94, 0.92), 0.55), rcld * 0.34);
         float mtn_occ = clamp((1.0 - surf.g) * 0.78 + (1.0 - smoothstep(0.45, 0.92, water_raw)) * 0.42, 0.0, 0.85);
         sky_refl = mix(sky_refl, mix(vec3(0.015, 0.042, 0.038), u_haze_cool * 0.28, 0.35), mtn_occ * 0.68);
 
-        vec3 wcol = mix(body, sky_refl, fresnel * 0.64);
-        float sun_spec = pow(max(0.0, dot(refl, sdir)), 78.0) * (1.0 - u_cloud_cov * 0.45) * (1.0 - mtn_occ * 0.75);
-        water_glint = u_haze_warm * sun_spec * 1.25 * water_mask;
+        vec3 wcol = mix(body, sky_refl, clamp(fresnel * 0.86, 0.04, 0.94));
+        float sun_spec_core = pow(max(0.0, dot(refl, sdir)), 180.0);
+        float sun_spec_sheen = pow(max(0.0, dot(refl, sdir)), 26.0);
+        float sun_spec = (sun_spec_core * 1.65 + sun_spec_sheen * 0.24) * (1.0 - u_cloud_cov * 0.45) * (1.0 - mtn_occ * 0.75);
+        water_glint = u_haze_warm * sun_spec * 1.15 * water_mask;
         base_col = mix(base_col, wcol, water_mask);
     }
 
@@ -893,9 +931,22 @@ void main() {
     float shadow_threshold = mix(0.71, 0.27, clamp(u_cloud_cov, 0.06, 0.96));
     float cloud_umbra = smoothstep(shadow_threshold - 0.02, shadow_threshold + 0.15, shadow_cloud_noise);
     float cld_sh = 1.0 - u_cloud_cov * 0.035 - cloud_umbra * 0.40 * sun_vis;
+    // F3: the post pass supplies the real cloud shadow; drop the noise umbra here.
+    cld_sh = mix(cld_sh, 1.0 - u_cloud_cov * 0.035, float(u_solver_cloud_shadow));
 
     // Physically-calibrated material roughness across snow, wet shingle, limestone rock, soil & vegetation!
+    float wet01 = clamp(u_wx_env.x, 0.0, 1.0) * (1.0 - water_mask) * (1.0 - snow_mask);
+    float puddle = 0.0;
+    if (wet01 > 0.02) {
+        float flat_mask = smoothstep(0.86, 0.985, world_n.y);
+        float p_noise = texture(u_cloud_noise, v_world_en * 0.011).r;
+        puddle = smoothstep(0.58 - wet01 * 0.22, 0.74 - wet01 * 0.18, p_noise) * flat_mask * wet01;
+        base_col *= mix(1.0, 0.68, wet01 * 0.65 + puddle * 0.35);
+        final_n = normalize(mix(final_n, vec3(0.0, 1.0, 0.0), puddle * 0.82));
+    }
     pbr_rough = mix(pbr_rough, 0.22, wet_bank * (1.0 - water_mask));
+    pbr_rough = mix(pbr_rough, 0.26, wet01 * 0.55);
+    pbr_rough = mix(pbr_rough, 0.05, puddle * 0.90);
     pbr_rough = mix(pbr_rough, 0.36, snow_mask);
     pbr_rough = mix(pbr_rough, 0.06, water_mask);
 
@@ -925,7 +976,8 @@ void main() {
     vec3 gnd_amb = mix(vec3(0.005, 0.006, 0.010), vec3(0.14, 0.12, 0.09), day_t);
     vec3 amb_col = mix(gnd_amb, sky_amb, final_n.y * 0.5 + 0.5);
 
-    float sh_tot = mtn_shadow * cld_sh * canopy_parallax_vis;
+    float rt_sh = sample_rt_sun_shadow(v_world_pos, final_n, light_dir);
+    float sh_tot = mtn_shadow * cld_sh * canopy_parallax_vis * rt_sh;
     float ao_eff = mix(cavity_ao, 1.0, water_mask);
 
     vec3 lit = base_col * (amb_col * ao_eff + sun_col * (ndl * sh_tot * ao_eff)) +
@@ -936,7 +988,11 @@ void main() {
         vec3 l_refl = reflect(view_dir, final_n);
         vec2 l_ruv = vec2(atan(l_refl.z, l_refl.x) * (0.5 / 3.14159265) + 0.5, asin(clamp(l_refl.y, -1.0, 1.0)) * (1.0 / 3.14159265) + 0.5);
         vec3 land_env = textureLod(u_refl_env, l_ruv, pbr_rough * 5.2).rgb;
-        lit += land_env * ((1.0 - pbr_rough) * pow(1.0 - ndv_l, 3.5) * (1.0 - water_mask) * 0.26 * mix(0.25, 1.0, day_t));
+        float refl_boost = mix(0.26, 0.72, puddle);
+        lit += land_env * ((1.0 - pbr_rough) * pow(1.0 - ndv_l, mix(3.5, 2.2, puddle)) * (1.0 - water_mask) * refl_boost * mix(0.25, 1.0, day_t));
+    }
+    if (u_wx_env.z > 0.02) {
+        lit += base_col * vec3(0.68, 0.80, 1.15) * (u_wx_env.z * (0.35 + 0.65 * max(0.0, final_n.y)));
     }
 
     // 3-Layer (0m Ground + 5m & 10m Elevated Volumetric Canyon Layers) Pre-Baked 2.5D DSM Ray-Traced Night Lights!

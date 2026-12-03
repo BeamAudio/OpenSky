@@ -15,6 +15,7 @@ sim_engine/nspain_sim.exe
 sim_engine/OpenSky
 sim_engine/OpenSky.exe
 sim_engine/.build/
+/.build/
 game/bin/*.so
 game/bin/*.so.*
 

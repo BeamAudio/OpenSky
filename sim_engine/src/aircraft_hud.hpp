@@ -182,7 +182,8 @@ public:
     void render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, const AtmosphereState &atmo,
                            GLuint refl_env_tex, float sim_time_sec,
                            bool output_resolution = false, GLuint output_lut_tex = 0,
-                           GLuint backdrop_hdr_tex = 0);
+                           GLuint backdrop_hdr_tex = 0,
+                           GLuint ext_hdr_tex = 0, const Mat4 *ext_refl_vp = nullptr);
     void render_precip_streaks(const Mat4 &vp, const Vec3 &cam_world_en_alt,
                                const Vec3 &cam_right, const Vec3 &cam_up,
                                const AtmosphereState &atmo, float sim_time_sec, bool walking = false);
@@ -218,7 +219,10 @@ public:
     void rescan_yokes() { yoke_.rescan(); saitek_panels_.rescan(); }
     const nspain::YokeState &yoke_state() const { return yoke_.state(); }
     void render_parked_aircraft(const Mat4 &vp, Vec3 offset, float heading,
-                               const AtmosphereState &atmo, GLuint reflection, GLuint lut = 0);
+                               const AtmosphereState &atmo, GLuint reflection, GLuint lut = 0,
+                               GLuint ext_hdr_tex = 0, const Mat4 *ext_refl_vp = nullptr);
+    void render_aircraft_shadow(GLuint prog, GLint u_model, GLint u_use_model,
+                                const Vec3 &ac_offset, float heading_deg, float pitch_deg, float roll_deg);
     void start_owned_flight(double lat, double lon, double alt, double heading,
                             const AircraftCareSnapshot &care, double ambient_temp_c, bool on_runway);
     void sync_care_snapshot(AircraftCareSnapshot &care) const;
@@ -293,7 +297,8 @@ private:
         const std::vector<float> &node_alpha,
         const std::vector<float> &node_emiss,
         const AtmosphereState &atmo, GLuint refl_env_tex, bool is_interior, float sim_time_sec,
-        bool output_resolution
+        bool output_resolution,
+        GLuint ext_hdr_tex = 0, const Mat4 *ext_refl_vp = nullptr
     );
 
     const PackReader *pack_ = nullptr;
@@ -386,6 +391,9 @@ private:
     GLint u_ac_dmg_zones_ = -1, u_ac_dmg_extra_ = -1;
     GLint u_ac_baked_reflection_ = -1, u_ac_detail_ = -1;
     GLint u_ac_native_output_ = -1, u_ac_output_exposure_ = -1, u_ac_output_lut_ = -1;
+    GLint u_ac_refl_vp_ = -1, u_ac_ssr_enabled_ = -1; // F3-Ultra cockpit SSR (projection + gate)
+    GLint u_ac_ultra_ = -1, u_ac_sun_ac_ = -1, u_ac_ext_ssr_ = -1; // F3-Ultra exterior clearcoat + SSR
+    bool ssr_backdrop_valid_ = false; // native pass really has the HDR backdrop bound at unit 7
     GLuint win_sim_prog_ = 0, win_sim_vao_ = 0;
     // 0 = windshield, 1 = side glass, 2 = rear glass: same PDE model, independent flows.
     GLuint windshield_sim_fbo_[3][2]{}, windshield_sim_tex_[3][2]{};

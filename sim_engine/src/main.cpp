@@ -1323,10 +1323,14 @@ int main(int argc, char **argv) {
                 have_steer_wind = true;
             }
         }
+        const double env_agl = std::max(0.0, (walking ? walker.alt : aircraft.alt_msl_m) - cam_ground);
+        const Vec3 env_gnd_alb = pack.sample_imagery_rgb(lat, lon);
+        const float env_water = pack.sample_surface(lat, lon).z;
         sky_clouds.update_solar_and_weather(cam_ground, tod_slot, sim_time, date_time, sun,
                                             regime_fog_mult(), wx_advance, bakedw,
                                             have_steer_wind ? &steer_wind_en : nullptr,
-                                            &ac_hud.last_air(), reg_atmo.model_source());
+                                            &ac_hud.last_air(), reg_atmo.model_source(),
+                                            env_gnd_alb, env_water, static_cast<float>(env_agl));
         streamer.set_sun_direction(sky_clouds.atmo().sun_dir);
         if (dot(sky_clouds.atmo().sun_dir, last_stream_sun) < 0.996f) {
             last_stream_sun = sky_clouds.atmo().sun_dir;
@@ -1398,13 +1402,14 @@ int main(int argc, char **argv) {
         const Vec2 local_wind_en{static_cast<float>(air_now.wind_east_mps), static_cast<float>(air_now.wind_north_mps)};
         streamer.begin_frame(frame_idx);
         streamer.refine_online_pages(PlatformWindow::now_sec());
-        // Frame-time-budgeted upload cap; drains PBO staging bursts quickly without long frame stalls.
-        const int steady_up = (streamer.resident_pages() >= 200) ? 1 : 3;
-        const int max_up = streamer.has_async_transition() ? (quality == 0 ? 2 : 6) :
-                           (adaptive ? budget_dec.max_uploads : (quality == 0 ? 1 : (quality == 1 ? steady_up : 6)));
-        const double up_budget_ms = adaptive ? (streamer.has_async_transition() ? 1.4 : budget_dec.upload_budget_ms) :
-                                    (quality == 0 ? 0.50 :
-                                    (streamer.has_async_transition() ? 2.4 : (quality == 1 ? 0.65 : 2.2)));
+        // Frame-time-budgeted upload cap; drains PBO staging smoothly without frame stalls.
+        const int res_n = streamer.resident_pages();
+        const int steady_up = (res_n < 96) ? 2 : 1;
+        const int max_up = streamer.has_async_transition() ? 2 :
+                           (adaptive ? (res_n < 32 ? 2 : budget_dec.max_uploads) : steady_up);
+        const double up_budget_ms = adaptive ? (streamer.has_async_transition() ? 0.90 : budget_dec.upload_budget_ms) :
+                                    (quality == 0 ? 0.38 :
+                                    (streamer.has_async_transition() ? 1.10 : (quality == 1 ? 0.55 : 0.85)));
         profiler.begin(FlightProfiler::Upload);
         streamer.pump_gpu_uploads(static_cast<float>(sim_time), max_up, up_budget_ms);
         profiler.end(FlightProfiler::Upload);
@@ -1477,6 +1482,27 @@ int main(int argc, char **argv) {
 
         profiler.cpu_end(FlightProfiler::Prepare, prepare_start);
 
+        // F3-only 2048x2048 real-time sun shadow map before opaque scene pass
+        if (!cockpit_qa && quality >= 2) {
+            const Vec4 cf_sh = cam_rot.mul({0.0f, 0.0f, -1.0f, 0.0f});
+            objects.render_sun_shadow_map(
+                cam_e, cam_n, cam_alt, {cf_sh.x, cf_sh.y, cf_sh.z}, sky_clouds.atmo(), quality,
+                [&](GLuint prog, GLint u_model, GLint u_use_model) {
+                    if (walking) {
+                        const auto &p = frontend.parking_spot();
+                        const Vec3 off{float((p.lon - lon) * pack.anchor_m_lon()), float(p.alt - cam_alt),
+                                       float((lat - p.lat) * pack.anchor_m_lat())};
+                        ac_hud.render_aircraft_shadow(prog, u_model, u_use_model, off, float(p.heading), 0.0f, 0.0f);
+                    } else if (!weather_model_video && !weather_overhead_capture) {
+                        ac_hud.render_aircraft_shadow(prog, u_model, u_use_model, cam_off,
+                                                      static_cast<float>(st.heading_deg),
+                                                      static_cast<float>(st.pitch_deg),
+                                                      static_cast<float>(st.roll_deg));
+                    }
+                }
+            );
+        }
+
         // Initialize reverse-Z depth before submitting opaque geometry.
         const double t_p0 = PlatformWindow::now_sec();
         sky_clouds.begin_scene_pass();
@@ -1543,7 +1569,8 @@ int main(int argc, char **argv) {
             static_cast<float>(sim_time), local_wind_en, sky_clouds.refl_env_tex(), quality,
             reg_atmo.weather().season, reg_atmo.weather().snowline_m,
             render_settings.terrain_lod_percent, grass_zone, terrain_wx_env,
-            eff_terrain_q, eff_veg_q, budget_dec.terrain_lod_scale, promo_cdlod_debug_alpha
+            eff_terrain_q, eff_veg_q, budget_dec.terrain_lod_scale, promo_cdlod_debug_alpha,
+            objects.sun_shadow_tex(), &objects.sun_shadow_vp(), objects.sun_shadow_bounds()
         );
         profiler.end(FlightProfiler::Terrain);
         const double t_p2 = PlatformWindow::now_sec();
@@ -1560,15 +1587,19 @@ int main(int argc, char **argv) {
             objects.update_and_render(
                 vp, frustum, cam_e, cam_n, cam_alt,
                 sky_clouds.atmo(), static_cast<float>(sim_time), local_wind_en, sky_clouds.refl_env_tex(), quality,
-                max_new_tree_cells, eff_world_q, budget_dec.city_dist_scale, base_world_q
+                max_new_tree_cells, eff_world_q, budget_dec.city_dist_scale, base_world_q, budget_dec.city_detail_headroom,
+                ac_hud.ground_wetness()
             );
             if (topdown_dir.empty()) {
-                vegetation.update_around(pack, lat, lon, static_cast<float>(cam_agl), eff_veg_q);
+                const Vec4 cam_fwd = cam_rot.mul({0.0f, 0.0f, -1.0f, 0.0f});
+                vegetation.update_around(pack, lat, lon, static_cast<float>(cam_agl), eff_veg_q, cam_fwd.x, -cam_fwd.z);
                 vegetation.draw(
                     vp, Vec3{static_cast<float>(cam_e), static_cast<float>(cam_alt), static_cast<float>(cam_n)},
                     sky_clouds.atmo(), static_cast<float>(cam_agl), static_cast<float>(sim_time),
                     local_wind_en, reg_atmo.weather().season, reg_atmo.weather().snowline_m, eff_veg_q,
-                    budget_dec.veg_density_scale, objects.mtn_gi_tex(), objects.mtn_gi_bounds()
+                    budget_dec.veg_density_scale, objects.mtn_gi_tex(), objects.mtn_gi_bounds(),
+                    quality == 2 ? objects.dem_tex() : 0, objects.dem_bounds(),
+                    &frustum
                 );
             }
         }
@@ -1586,14 +1617,22 @@ int main(int argc, char **argv) {
             living_traffic.update_and_render(vp, cam_e, cam_n, cam_alt, sky_clouds.atmo(), static_cast<float>(sim_time), eff_world_q);
         }
         const bool native_cockpit = !walking && st.view_mode == 0 && render_settings.cockpit_native;
+        const bool use_ext_ssr = (quality == 2 && sky_clouds.post_history_valid());
+        const Mat4 ext_refl_vp = use_ext_ssr
+            ? (sky_clouds.prev_vp() * Mat4::translate(sky_clouds.prev_cam_delta(cam_e, cam_n, cam_alt)))
+            : Mat4{};
+        const GLuint ext_hdr_tex = use_ext_ssr ? sky_clouds.world_hdr_tex() : 0;
+        const Mat4 *ext_refl_vp_ptr = use_ext_ssr ? &ext_refl_vp : nullptr;
         if (walking) {
             const auto &p = frontend.parking_spot();
             const Vec3 offset{float((p.lon - lon) * pack.anchor_m_lon()), float(p.alt - cam_alt),
                               float((lat - p.lat) * pack.anchor_m_lat())};
             ac_hud.sync_walkaround_damage(frontend.care());
-            ac_hud.render_parked_aircraft(vp, offset, float(p.heading), sky_clouds.atmo(), sky_clouds.refl_env_tex());
+            ac_hud.render_parked_aircraft(vp, offset, float(p.heading), sky_clouds.atmo(), sky_clouds.refl_env_tex(),
+                                          0, ext_hdr_tex, ext_refl_vp_ptr);
         } else if (!native_cockpit && !weather_model_video && !weather_overhead_capture)
-            ac_hud.render_aircraft_3d(vp, cam_off, sky_clouds.atmo(), sky_clouds.refl_env_tex(), static_cast<float>(sim_time));
+            ac_hud.render_aircraft_3d(vp, cam_off, sky_clouds.atmo(), sky_clouds.refl_env_tex(), static_cast<float>(sim_time),
+                                      false, 0, 0, ext_hdr_tex, ext_refl_vp_ptr);
         // 4b. Lightweight 3D exterior precipitation streaks (rain/snow past cockpit; 0 cost when dry!)
         if (topdown_dir.empty()) {
             ac_hud.render_precip_streaks(
@@ -2422,7 +2461,10 @@ int main(int argc, char **argv) {
             if (!ap) return;
             transition_world(ap->lat, ap->lon);
             frontend.open_airport(*ap);
-            vegetation.prepare(pack, *ap);
+            const int vg_q = ac_hud.graphics_settings().vegetation_detail == 0
+                ? ((quality == 0) ? 0 : (quality == 1 ? 2 : 3))
+                : std::clamp(ac_hud.graphics_settings().vegetation_detail - 1, 0, 3);
+            vegetation.prepare(pack, *ap, vg_q);
             sky_clouds.reset_temporal_history();
             for (int w = 0; w < 14; ++w) {
                 win.poll_events();
@@ -2933,7 +2975,8 @@ int main(int argc, char **argv) {
                                                      promo_clip == "catalan_scenery_qa";
                 reg_atmo.set_manual_weather_override(cloud_manual_capture ||
                     (promo_clip != "engine_weather_cloud_terrain" &&
-                     promo_clip != "regional_scenery_035" && !catalan_scenery_capture && !weather_release_capture));
+                     promo_clip != "regional_scenery_035" && promo_clip != "release_036" &&
+                     !catalan_scenery_capture && !weather_release_capture));
 
                 if (weather_overhead_capture) {
                     struct Site {
@@ -3239,6 +3282,86 @@ int main(int argc, char **argv) {
                         std::printf("[SCENERY-PROMO] %s | %s used=%d | total=%d frames\n",
                                     shot.name, pack.online_provider_name(), pack.online_tiles_used(), video_frame);
                     }
+                } else if (promo_clip == "release_036") {
+                    struct Shot036 {
+                        const char *name;
+                        double lat, lon, heading, agl;
+                        float chase_dist, yaw0, yaw1, pitch0, pitch1;
+                        int frames;
+                    };
+                    const bool has_costa = (pack.find_region_at(41.8872, 3.1878) != nullptr);
+                    const Shot036 shots[] = {
+                        {"Zaragoza", 41.6540, -0.8810, 65.0, 105.0, 10.5f, -28.0f, 34.0f, -16.0f, -24.0f, 300},
+                        {"Pyrenees", 42.5125, 0.4890, 24.0, 90.0, 11.5f, 20.0f, -18.0f, -18.0f, -18.0f, 300},
+                        {"Mediano", 42.3130, 0.2015, 18.0, 95.0, 10.0f, -35.0f, 25.0f, -14.0f, -16.0f, 300},
+                        {has_costa ? "Costa Brava" : "Huesca",
+                         has_costa ? 41.8872 : 42.1404, has_costa ? 3.1878 : -0.4086,
+                         has_costa ? 294.0 : -12.0, 100.0, 11.5f, 14.0f, -18.0f, -24.0f, -22.0f, 300},
+                    };
+                    season_override = 2; tod_slot = 2; wx_advance = 0.22f;
+                    reg_atmo.set_season(2);
+                    reg_atmo.set_regime(WindRegime::PYRENEAN_THERMAL);
+                    show_diagnostics = false;
+                    auto &st = ac_hud.state();
+                    for (const Shot036 &shot : shots) {
+                        profiler.set_scene(std::string(shot.name) + " warmup");
+                        warm_scene(shot.lat, shot.lon, shot.agl, shot.heading, 450.0, true);
+                        const double altitude = pack.sample_elevation(shot.lat, shot.lon) + shot.agl;
+                        auto stage_shot = [&] {
+                            ac_hud.systems().reset_to_running_default();
+                            ac_hud.reset_flight(shot.lat, shot.lon, altitude, shot.heading, 78.0, false);
+                            st.paused = false;
+                            st.view_mode = 1;
+                            st.chase_dist_m = shot.chase_dist;
+                            st.look_pitch_deg = shot.pitch0;
+                            st.look_yaw_deg = shot.yaw0;
+                            sky_clouds.reset_temporal_history();
+                        };
+                        auto advance_shot = [&](int f) {
+                            const float u = f / float(shot.frames - 1);
+                            const float sm = u * u * (3.0f - 2.0f * u);
+                            st.look_yaw_deg = std::lerp(shot.yaw0, shot.yaw1, sm);
+                            st.look_pitch_deg = std::lerp(shot.pitch0, shot.pitch1, sm);
+                            step_physics_frame(0.0, 0.02, 0.56, 0.0);
+                        };
+                        stage_shot();
+                        for (int f = 0; f < shot.frames && !win.should_close(); ++f) {
+                            win.poll_events();
+                            advance_shot(f);
+                            if (f % 3 == 0 || f == shot.frames - 1)
+                                capture_frame(3.0 * kFrameDt, false, 96);
+                        }
+                        stage_shot();
+                        streamer.flush_pending_sync(96, 0.25);
+                        int quiet_frames = 0;
+                        StreamStats stream = streamer.stats();
+                        constexpr int fade_frames = 48;
+                        constexpr int max_settle_frames = 240;
+                        for (int f = 0; f < max_settle_frames && quiet_frames < fade_frames && !win.should_close(); ++f) {
+                            win.poll_events();
+                            capture_frame(kFrameDt, false, 96);
+                            streamer.flush_pending_sync(24, 0.04);
+                            const StreamStats current = streamer.stats();
+                            if (current.queued_jobs == 0 && current.total_uploads == stream.total_uploads)
+                                ++quiet_frames;
+                            else
+                                quiet_frames = 0;
+                            stream = current;
+                        }
+                        std::printf("[PROMO-036] %s | resident=%d queued=%d quiet=%d/%d lod=%d\n",
+                                    shot.name, stream.resident_pages, stream.queued_jobs, quiet_frames,
+                                    fade_frames, terrain.last_stats().max_active_lod);
+                        std::fflush(stdout);
+                        profiler.set_scene(shot.name);
+                        for (int f = 0; f < shot.frames && !win.should_close(); ++f) {
+                            win.poll_events();
+                            advance_shot(f);
+                            save_sim_frame();
+                            push_audio(false);
+                        }
+                        std::printf("[PROMO-036] %s | %s used=%d | total=%d frames\n",
+                                    shot.name, pack.online_provider_name(), pack.online_tiles_used(), video_frame);
+                    }
                 } else if (promo_clip == "galicia_coast") {
                     season_override = 2; tod_slot = 2; wx_advance = 0.04f;
                     reg_atmo.set_season(2); reg_atmo.set_regime(WindRegime::PYRENEAN_THERMAL);
@@ -3423,13 +3546,16 @@ int main(int argc, char **argv) {
                     // Beat 1 (0..180, 3.0s): Live 3D Walkaround around parked EC-VFR at Castejon de Sos
                     transition_world(es->lat, es->lon);
                     frontend.open_airport(*es);
-                    vegetation.prepare(pack, *es);
+                    const int vg_q = ac_hud.graphics_settings().vegetation_detail == 0
+                        ? ((quality == 0) ? 0 : (quality == 1 ? 2 : 3))
+                        : std::clamp(ac_hud.graphics_settings().vegetation_detail - 1, 0, 3);
+                    vegetation.prepare(pack, *es, vg_q);
                     const auto spot = frontend.parking_spot();
                     double mlat = 111132.0, mlon = 82000.0;
                     nspain::meters_per_degree(spot.lat, mlat, mlon);
                     warm_scene(spot.lat, spot.lon, 25.0, spot.heading, 600.0);
                     frontend.open_airport(*es);
-                    vegetation.prepare(pack, *es);
+                    vegetation.prepare(pack, *es, vg_q);
                     for (int f = 0; f < 180 && !win.should_close(); ++f) {
                         win.poll_events();
                         const double u = f / 179.0;
@@ -4339,7 +4465,10 @@ int main(int argc, char **argv) {
             streamer.clear_pending_requests();
         }
         show_loading(title, "Preparing airfield ramp & vegetation...", 0.90f);
-        vegetation.prepare(pack, airport);
+        const int vg_q = ac_hud.graphics_settings().vegetation_detail == 0
+            ? ((quality == 0) ? 0 : (quality == 1 ? 2 : 3))
+            : std::clamp(ac_hud.graphics_settings().vegetation_detail - 1, 0, 3);
+        vegetation.prepare(pack, airport, vg_q);
         reg_atmo.sync_region(airport.lat, airport.lon);
         sky_clouds.reset_temporal_history();
     };

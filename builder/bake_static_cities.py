@@ -42,6 +42,7 @@ import osmium  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 from scipy.ndimage import binary_dilation, gaussian_filter  # noqa: E402
 from protocol.pack_format import LAYER_ELEVATION, LAYER_IMAGERY, PackReader  # noqa: E402
+from builder.bake_lighting import SUN_PHASES_10, pack_tod10_u32, sun_dir_enu  # noqa: E402
 
 BBOX = (-1.20, 41.55, 0.65, 42.65)  # Full Northern Spain pack bbox
 PBF_PATH = ROOT / "builder" / ".cache" / "osm" / "aragon.osm.pbf"
@@ -64,45 +65,11 @@ PAD_M = 110.0           # +110m neighbor padding on every DSM => ZERO shadow sea
 DSM_RES = 184           # (500 + 2*110) / 184 = 3.91 m/px matching SH_RES cleanly!
 SH_PAD_PX = int(round(PAD_M / (CHUNK_M / SH_RES)))  # 28 px border each side -> 128 + 56 = 184!
 
-# Fixed Iberian 10-Time-of-Day solar trajectory anchor vectors: (az_deg_from_north_cw, elev_deg)
-# Packed as 10 x 2-bit soft penumbra visibility (bits 0..19) + 8-bit Hemisphere Sky AO (bits 20..27) in ONE uint32!
-SUN_PHASES_10 = [
-    ( 78.0,  7.0),  # 0: Dawn
-    ( 96.0, 13.0),  # 1: Early Morning
-    (114.0, 19.0),  # 2: Morning Fair VFR (EXACT match to fair_vfr!)
-    (134.0, 30.0),  # 3: Late Morning
-    (156.0, 42.0),  # 4: Pre-Noon
-    (180.0, 48.0),  # 5: Solar Noon
-    (204.0, 42.0),  # 6: Early Afternoon
-    (226.0, 30.0),  # 7: Mid Afternoon
-    (248.0, 20.0),  # 8: Golden Afternoon
-    (274.0,  8.0),  # 9: Sunset
-]
-
-
-def pack_tod10_u32(vis_list: list[np.ndarray], sky_ao: np.ndarray, night_light: np.ndarray | None = None) -> np.ndarray:
-    """Pack 10 solar phases (2 bits each -> bits 0..19) + 8-bit Sky AO (20..27) + 4-bit RT night light (28..31)."""
-    out = np.clip(np.rint(sky_ao * 255.0), 0.0, 255.0).astype(np.uint32) << np.uint32(20)
-    for k, v in enumerate(vis_list):
-        q = np.clip(np.rint(v * 3.0), 0.0, 3.0).astype(np.uint32)
-        out |= q << np.uint32(k * 2)
-    if night_light is not None:
-        nl = np.clip(np.rint(night_light * 15.0), 0.0, 15.0).astype(np.uint32)
-        out |= nl << np.uint32(28)
-    return out
-
-
 def meters_per_degree(lat_deg: float) -> tuple[float, float]:
     p = math.radians(lat_deg)
     m_lat = 111132.92 - 559.82 * math.cos(2.0 * p) + 1.175 * math.cos(4.0 * p)
     m_lon = 111412.84 * math.cos(p) - 93.5 * math.cos(3.0 * p)
     return m_lat, m_lon
-
-
-def sun_dir_enu(az_deg: float, el_deg: float) -> tuple[float, float, float]:
-    az, el = math.radians(az_deg), math.radians(el_deg)
-    ce, se = math.cos(el), math.sin(el)
-    return math.sin(az) * ce, se, math.cos(az) * ce
 
 
 class PackSampler:

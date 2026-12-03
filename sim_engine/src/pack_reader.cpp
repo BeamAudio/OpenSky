@@ -6,6 +6,7 @@
 #include "../third_party/miniz_tinfl.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1063,9 +1064,7 @@ void PackReader::parse_airports_from_manifest(const std::string &json, const std
             if (!duplicate_feature) {
                 const uint32_t idx = static_cast<uint32_t>(buildings_.size());
                 buildings_.push_back(b);
-                const int32_t cx = static_cast<int32_t>(std::floor(b.lon / BLDG_CELL_DEG));
-                const int32_t cy = static_cast<int32_t>(std::floor(b.lat / BLDG_CELL_DEG));
-                bldg_grid_[pack_cell(cx, cy)].push_back(idx);
+                index_building(idx);
             }
         }
         // Merge essentially coincident airport records. Nearby distinct fields
@@ -1162,9 +1161,7 @@ bool PackReader::load_scenery(const std::string &nsscn_path, bool append) {
         b.roof_b = r.roof_b;
         b.canyon_ao = r.canyon_ao;
 
-        int32_t cx = static_cast<int32_t>(std::floor(b.lon / BLDG_CELL_DEG));
-        int32_t cy = static_cast<int32_t>(std::floor(b.lat / BLDG_CELL_DEG));
-        bldg_grid_[pack_cell(cx, cy)].push_back(dst_i);
+        index_building(dst_i);
     }
 
     if (hdr.road_count > 0 && hdr.road_pt_count > 0) {
@@ -1179,24 +1176,53 @@ bool PackReader::load_scenery(const std::string &nsscn_path, bool append) {
         road_pts_.resize(base_p + hdr.road_pt_count);
         ifs.read(reinterpret_cast<char *>(road_pts_.data() + base_p), static_cast<std::streamsize>(hdr.road_pt_count * sizeof(RoadPt)));
         road_grid_.reserve(road_grid_.size() + 4096);
+        std::vector<int64_t> cells;
         for (uint32_t i = 0; i < hdr.road_count; i++) {
             uint32_t ridx = base_r + i;
             const RoadRec &rd = roads_[ridx];
             if (rd.count < 2 || rd.offset + rd.count > road_pts_.size()) continue;
-            uint32_t samples[3] = {rd.offset, rd.offset + rd.count / 2, rd.offset + rd.count - 1};
-            int64_t prev_k = INT64_MAX;
-            for (uint32_t si : samples) {
-                int32_t cx = static_cast<int32_t>(std::floor((road_pts_[si].lon_e6 * 1e-6) / BLDG_CELL_DEG));
-                int32_t cy = static_cast<int32_t>(std::floor((road_pts_[si].lat_e6 * 1e-6) / BLDG_CELL_DEG));
-                int64_t k = pack_cell(cx, cy);
-                if (k != prev_k) {
-                    road_grid_[k].push_back(ridx);
-                    prev_k = k;
+            cells.clear();
+            for (uint16_t pi = 0; pi + 1 < rd.count; ++pi) {
+                const double lon0 = road_pts_[rd.offset + pi].lon_e6 * 1e-6;
+                const double lat0 = road_pts_[rd.offset + pi].lat_e6 * 1e-6;
+                const double lon1 = road_pts_[rd.offset + pi + 1].lon_e6 * 1e-6;
+                const double lat1 = road_pts_[rd.offset + pi + 1].lat_e6 * 1e-6;
+                const int steps = std::clamp(
+                    static_cast<int>(std::ceil(std::max(std::abs(lon1 - lon0), std::abs(lat1 - lat0)) / (BLDG_CELL_DEG * 0.5))),
+                    1, 256);
+                for (int s = 0; s <= steps; ++s) {
+                    const double t = static_cast<double>(s) / steps;
+                    const int32_t cx = static_cast<int32_t>(std::floor((lon0 + (lon1 - lon0) * t) / BLDG_CELL_DEG));
+                    const int32_t cy = static_cast<int32_t>(std::floor((lat0 + (lat1 - lat0) * t) / BLDG_CELL_DEG));
+                    cells.push_back(pack_cell(cx, cy));
                 }
             }
+            std::sort(cells.begin(), cells.end());
+            cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+            for (int64_t k : cells) road_grid_[k].push_back(ridx);
         }
     }
     return true;
+}
+
+void PackReader::query_buildings_in_box(double min_lat, double max_lat, double min_lon, double max_lon,
+                                        std::vector<uint32_t> &out_indices) const {
+    out_indices.clear();
+    const auto x0 = static_cast<int32_t>(std::floor(min_lon / BLDG_CELL_DEG));
+    const auto x1 = static_cast<int32_t>(std::floor(max_lon / BLDG_CELL_DEG));
+    const auto y0 = static_cast<int32_t>(std::floor(min_lat / BLDG_CELL_DEG));
+    const auto y1 = static_cast<int32_t>(std::floor(max_lat / BLDG_CELL_DEG));
+    for (int32_t y = y0; y <= y1; ++y) {
+        for (int32_t x = x0; x <= x1; ++x) {
+            const auto cell = bldg_grid_.find(pack_cell(x, y));
+            if (cell == bldg_grid_.end()) continue;
+            for (const uint32_t i : cell->second.indices) {
+                const auto &b = buildings_[i];
+                if (b.lat >= min_lat && b.lat <= max_lat && b.lon >= min_lon && b.lon <= max_lon)
+                    out_indices.push_back(i);
+            }
+        }
+    }
 }
 
 void PackReader::query_roads_in_box(double min_lat, double max_lat, double min_lon, double max_lon, std::vector<uint32_t> &out_indices) const {
@@ -1465,6 +1491,29 @@ bool PackReader::is_excluded_for_vegetation(const WorldFrame &frame, double lat_
             }
         }
     }
+    // Hero landmark footprints (keep 3D trees out of cathedrals, bridges, castles, and plazas).
+    struct LandmarkExcl { double lat, lon, rad_m; };
+    static constexpr LandmarkExcl kLandmarks[] = {
+        {41.6569, -0.8787, 78.0},   // Basílica del Pilar
+        {41.6578, -0.8755, 115.0},  // Puente de Piedra
+        {41.6693, -0.9073, 24.0},   // Torre del Agua
+        {42.1404, -0.4086, 36.0},   // Catedral de Huesca
+        {42.3257, -0.6119, 42.0},   // Castillo de Loarre
+        {42.3175,  0.2037, 14.0},   // Torre de Mediano
+        {41.4036,  2.1744, 72.0},   // Sagrada Família
+        {41.4035,  2.1895, 30.0},   // Torre Glòries
+        {42.5174,  0.8489, 22.0},   // Sant Climent de Taüll
+        {42.5200,  0.8481, 20.0},   // Santa Maria de Taüll
+        {41.9772,  3.0897, 32.0},   // Castell de Peratallada
+        {41.8884,  3.1846, 20.0},   // Sant Pere de Calella
+        {40.6489,  0.6922, 22.0},   // Església de Poblenou
+    };
+    for (const auto &lm : kLandmarks) {
+        if (std::abs(lat_deg - lm.lat) > 0.002 || std::abs(lon_deg - lm.lon) > 0.0025) continue;
+        const double de = (lon_deg - lm.lon) * frame.metres_lon;
+        const double dn = (lat_deg - lm.lat) * frame.metres_lat;
+        if (de * de + dn * dn < lm.rad_m * lm.rad_m) return true;
+    }
     return false;
 }
 
@@ -1481,7 +1530,7 @@ bool PackReader::is_near_building(const WorldFrame &frame, double lat_deg, doubl
         for (int32_t dx = -1; dx <= 1; dx++) {
             auto it = bldg_grid_.find(pack_cell(cx0 + dx, cy0 + dy));
             if (it == bldg_grid_.end()) continue;
-            for (uint32_t idx : it->second) {
+            for (uint32_t idx : it->second.indices) {
                 const BuildingRec &b = buildings_[idx];
                 double de = (lon_deg - b.lon) * frame.metres_lon;
                 double dn = (lat_deg - b.lat) * frame.metres_lat;
@@ -1515,7 +1564,7 @@ bool PackReader::is_near_road(const WorldFrame &frame, double lat_deg, double lo
             for (uint32_t ridx : it->second) {
                 const RoadRec &rr = roads_[ridx];
                 if (rr.count < 2 || rr.offset + rr.count > road_pts_.size()) continue;
-                double extra = (rr.kind == 0) ? 7.0 : ((rr.kind == 1) ? 4.5 : 2.0);
+                double extra = (rr.kind == 0) ? 8.5 : ((rr.kind == 1) ? 5.5 : 3.2);
                 double thr2 = (pad_m + extra) * (pad_m + extra);
                 for (uint16_t pi = 0; pi + 1 < rr.count; pi++) {
                     const RoadPt &p0 = road_pts_[rr.offset + pi];
@@ -1578,7 +1627,7 @@ void PackReader::fill_cell_occupancy(const WorldFrame &frame, double min_e, doub
             for (int32_t cx = cx0; cx <= cx1; cx++) {
                 auto it = bldg_grid_.find(pack_cell(cx, cy));
                 if (it == bldg_grid_.end()) continue;
-                for (uint32_t idx : it->second) {
+                for (uint32_t idx : it->second.indices) {
                     const BuildingRec &b = buildings_[idx];
                     double be = (b.lon - frame.anchor_lon) * frame.metres_lon;
                     double bn = (b.lat - frame.anchor_lat) * frame.metres_lat;
@@ -1852,15 +1901,35 @@ void PackReader::fill_elevation_grid(const WorldFrame &frame, double center_east
     }
 }
 
-std::optional<float> PackReader::sample_canopy_height(double lat, double lon) const {
+std::optional<float> PackReader::sample_canopy_height(double lat, double lon, int *out_zoom) const {
     for (int z : vegetation_zooms_desc_) {
         const auto p = nspain::latlon_to_tile(lat, lon, z);
         const auto tile = get_rgb_tile(nspain::LAYER_VEGETATION, z, p.tx, p.ty);
         if (!tile) continue;
-        const int x = std::clamp(int(p.fx * tile->width), 0, int(tile->width) - 1);
-        const int y = std::clamp(int(p.fy * tile->height), 0, int(tile->height) - 1);
-        const size_t offset = (size_t(y) * tile->width + x) * 3;
-        if (tile->rgb[offset + 1] > 127) return tile->rgb[offset] * (25.0f / 255.0f);
+        const int tw = static_cast<int>(tile->width);
+        const int th = static_cast<int>(tile->height);
+        const double px = std::clamp(p.fx, 0.0, 1.0) * (tw - 1);
+        const double py = std::clamp(p.fy, 0.0, 1.0) * (th - 1);
+        const int x0 = std::clamp(static_cast<int>(px), 0, tw - 1);
+        const int y0 = std::clamp(static_cast<int>(py), 0, th - 1);
+        const int x1 = std::min(tw - 1, x0 + 1);
+        const int y1 = std::min(th - 1, y0 + 1);
+        const float dx = static_cast<float>(px - x0);
+        const float dy = static_cast<float>(py - y0);
+        const float w00 = (1.0f - dx) * (1.0f - dy);
+        const float w10 = dx * (1.0f - dy);
+        const float w01 = (1.0f - dx) * dy;
+        const float w11 = dx * dy;
+        const uint8_t *p00 = tile->rgb.data() + (static_cast<size_t>(y0) * tw + x0) * 3;
+        const uint8_t *p10 = tile->rgb.data() + (static_cast<size_t>(y0) * tw + x1) * 3;
+        const uint8_t *p01 = tile->rgb.data() + (static_cast<size_t>(y1) * tw + x0) * 3;
+        const uint8_t *p11 = tile->rgb.data() + (static_cast<size_t>(y1) * tw + x1) * 3;
+        const float g_avg = p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11;
+        if (g_avg >= 127.0f) {
+            const float h_avg = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
+            if (out_zoom) *out_zoom = z;
+            return h_avg * (25.0f / 255.0f);
+        }
     }
     return std::nullopt;
 }
@@ -2148,7 +2217,7 @@ void PackReader::rasterize_building_mask(
         for (int32_t cx = cx0; cx <= cx1; cx++) {
             auto it = bldg_grid_.find(pack_cell(cx, cy));
             if (it == bldg_grid_.end()) continue;
-            for (uint32_t idx : it->second) {
+            for (uint32_t idx : it->second.indices) {
                 const BuildingRec &b = buildings_[idx];
                 if (b.lat < min_lat || b.lat > max_lat || b.lon < min_lon || b.lon > max_lon) continue;
                 double u01 = ((b.lon - center_lon) * m_lon + half_span_m) * inv_span;
@@ -2157,18 +2226,23 @@ void PackReader::rasterize_building_mask(
                 int py = std::clamp(static_cast<int>(v01 * (res - 1) + 0.5), 0, res - 1);
                 uint8_t val = static_cast<uint8_t>(std::clamp(b.height_m / 18.0f, 0.30f, 1.0f) * 255.0f);
                 size_t k = static_cast<size_t>(py) * res + px;
-                if (val > out_alpha[k]) out_alpha[k] = val;
-                if (pad) {
-                    uint8_t halo = static_cast<uint8_t>(val * 0.58f);
-                    for (int dy = -1; dy <= 1; dy++) {
-                        int ny = py + dy;
-                        if (ny < 0 || ny >= res) continue;
-                        for (int dx = -1; dx <= 1; dx++) {
-                            int nx = px + dx;
-                            if (nx < 0 || nx >= res) continue;
-                            size_t nk = static_cast<size_t>(ny) * res + nx;
-                            if (halo > out_alpha[nk]) out_alpha[nk] = halo;
-                        }
+                out_alpha[k] = std::max(out_alpha[k], val);
+            }
+        }
+    }
+
+    if (pad) {
+        // At coarse LOD thousands of buildings can share a few texels.
+        // Apply the same maximum-height halo once per occupied texel.
+        const auto centres = out_alpha;
+        for (int y = 0; y < res; ++y) {
+            for (int x = 0; x < res; ++x) {
+                const auto halo = static_cast<uint8_t>(centres[static_cast<size_t>(y) * res + x] * 0.58f);
+                if (halo == 0) continue;
+                for (int ny = std::max(0, y - 1); ny <= std::min(res - 1, y + 1); ++ny) {
+                    for (int nx = std::max(0, x - 1); nx <= std::min(res - 1, x + 1); ++nx) {
+                        auto &pixel = out_alpha[static_cast<size_t>(ny) * res + nx];
+                        pixel = std::max(pixel, halo);
                     }
                 }
             }
@@ -2249,7 +2323,7 @@ void PackReader::fill_page_data(
                 if (m_px <= texel_m * 1.45) cap_z = z;
             }
         }
-        int active_z[16];
+        std::array<int, 16> active_z{};
         int n_az = 0;
         OnlineOrthoProvider oprov = (layer == nspain::LAYER_IMAGERY)
             ? online_provider_.load(std::memory_order_relaxed)
@@ -2267,17 +2341,15 @@ void PackReader::fill_page_data(
             for (int i = 0; i < n_az; i++) if (active_z[i] == z) { dup = true; break; }
             if (!dup) active_z[n_az++] = z;
         }
-        std::sort(active_z, active_z + n_az, std::greater<int>{});
+        std::sort(active_z.begin(), active_z.end(), std::greater<int>{});
 
         const double step = span_m / static_cast<double>(std::max(1, res - 1));
-        thread_local std::vector<double> col_east, col_x01;
-        col_east.resize(res);
+        thread_local std::vector<double> col_x01;
         col_x01.resize(res);
         const double inv_m_lon = 1.0 / frame.metres_lon;
         const double inv_m_lat = 1.0 / frame.metres_lat;
         for (int i = 0; i < res; i++) {
             double em = center_east_m - half_span_m + i * step;
-            col_east[i] = em;
             double clon = std::clamp(frame.anchor_lon + em * inv_m_lon, header_.lon_min, header_.lon_max);
             col_x01[i] = (clon + 180.0) * (1.0 / 360.0);
         }
@@ -2335,26 +2407,47 @@ void PackReader::fill_page_data(
             if (any) n_grids++;
         }
 
+        if (n_grids == 0) return;
+
         (void)jitter_coarse;
+        struct ColumnSample {
+            int32_t tile_offset;
+            double fraction;
+        };
+        thread_local std::array<std::vector<ColumnSample>, 16> columns;
+        for (int gi = 0; gi < n_grids; ++gi) {
+            const ZoomTileGrid &g = grids[gi];
+            columns[gi].resize(res);
+            for (int i = 0; i < res; ++i) {
+                const double xt = col_x01[i] * g.nt;
+                const auto tx = std::clamp(static_cast<int32_t>(std::floor(xt)), g.tx0, g.tx0 + g.nx - 1);
+                columns[gi][i] = {tx - g.tx0, std::clamp(xt - tx, 0.0, 1.0)};
+            }
+        }
+
         for (int j = 0; j < res; j++) {
             const double north_m = center_north_m - half_span_m + j * step;
             const double clat = std::clamp(frame.anchor_lat + north_m * inv_m_lat, header_.lat_min, header_.lat_max);
             const double merc_y01 = (1.0 - std::asinh(std::tan(clat * DEG2RAD_D)) / PI_D) * 0.5;
             uint8_t *row_out = dst.data() + static_cast<size_t>(j) * res * 3;
+            const std::shared_ptr<DecodedRgbTile> *tile_rows[16];
+            double row_fractions[16];
+            for (int gi = 0; gi < n_grids; ++gi) {
+                const ZoomTileGrid &g = grids[gi];
+                const double yt = merc_y01 * g.nt;
+                const auto ty = std::clamp(static_cast<int32_t>(std::floor(yt)), g.ty0, g.ty0 + g.ny - 1);
+                tile_rows[gi] = g.tiles.data() + static_cast<size_t>(ty - g.ty0) * g.nx;
+                row_fractions[gi] = std::clamp(yt - ty, 0.0, 1.0);
+            }
 
             for (int i = 0; i < res; i++) {
-                const double merc_x01 = col_x01[i];
                 for (int gi = 0; gi < n_grids; gi++) {
-                    const ZoomTileGrid &g = grids[gi];
-                    const double xt = merc_x01 * g.nt;
-                    const double yt = merc_y01 * g.nt;
-                    const int32_t tx = std::clamp(static_cast<int32_t>(std::floor(xt)), g.tx0, g.tx0 + g.nx - 1);
-                    const int32_t ty = std::clamp(static_cast<int32_t>(std::floor(yt)), g.ty0, g.ty0 + g.ny - 1);
-                    const DecodedRgbTile *t = g.tiles[static_cast<size_t>(ty - g.ty0) * g.nx + (tx - g.tx0)].get();
+                    const auto &column = columns[gi][i];
+                    const DecodedRgbTile *t = tile_rows[gi][column.tile_offset].get();
                     if (!t) continue;
                     const int tw = t->width, th = t->height;
-                    const double px = std::clamp(xt - tx, 0.0, 1.0) * (tw - 1);
-                    const double py = std::clamp(yt - ty, 0.0, 1.0) * (th - 1);
+                    const double px = column.fraction * (tw - 1);
+                    const double py = row_fractions[gi] * (th - 1);
                     const int x0 = std::min(tw - 1, static_cast<int>(px));
                     const int y0 = std::min(th - 1, static_cast<int>(py));
                     const int x1 = std::min(tw - 1, x0 + 1);
@@ -2550,6 +2643,15 @@ void PackReader::fill_page_data(
     }
 }
 
+void PackReader::index_building(uint32_t index) {
+    const BuildingRec &building = buildings_[index];
+    const auto cx = static_cast<int32_t>(std::floor(building.lon / BLDG_CELL_DEG));
+    const auto cy = static_cast<int32_t>(std::floor(building.lat / BLDG_CELL_DEG));
+    auto &cell = bldg_grid_[pack_cell(cx, cy)];
+    cell.indices.push_back(index);
+    cell.max_roof_m = std::max(cell.max_roof_m, static_cast<double>(building.ground_m) + building.height_m);
+}
+
 PackReader::ObjectCollisionHit PackReader::query_object_collision(
     double lat_deg, double lon_deg, double alt_msl_m, double probe_r_m
 ) const {
@@ -2611,8 +2713,8 @@ PackReader::ObjectCollisionHit PackReader::query_object_collision(
         for (int32_t dy = -1; dy <= 1; ++dy) {
             for (int32_t dx = -1; dx <= 1; ++dx) {
                 auto it = bldg_grid_.find(pack_cell(cx0 + dx, cy0 + dy));
-                if (it == bldg_grid_.end()) continue;
-                for (uint32_t idx : it->second) {
+                if (it == bldg_grid_.end() || alt_msl_m >= it->second.max_roof_m + r) continue;
+                for (uint32_t idx : it->second.indices) {
                     const BuildingRec &b = buildings_[idx];
                     consider_obb(b.lat, b.lon, b.ground_m, b.height_m, b.width_m, b.depth_m, b.yaw_rad, 0);
                 }
@@ -2697,6 +2799,10 @@ PackReader::ObjectCollisionHit PackReader::query_object_collision(
 
                 const double tlat = wf->anchor_lat + north / wf->metres_lat;
                 const double tlon = wf->anchor_lon + east / wf->metres_lon;
+                const double ground = sample_elevation(tlat, tlon);
+                constexpr double max_tree_height_m = 13.5;
+                if (alt_msl_m <= ground - 0.5 || alt_msl_m >= ground + max_tree_height_m + r) continue;
+
                 double re = 0, mu = 0, rg = 0;
                 std::string rid;
                 if (query_runway(tlat, tlon, re, mu, rg, rid) ||
@@ -2710,12 +2816,11 @@ PackReader::ObjectCollisionHit PackReader::query_object_collision(
                 if (eff_h < 2.4f || surf.z > 0.22f) continue;
 
                 const uint32_t s2 = mix_bits(seed ^ 0x517cc1b7u);
-                const double h = std::clamp(eff_h * (0.86 + frac01(s2) * 0.28), 4.5, 13.5);
-                const double g = sample_elevation(tlat, tlon);
-                if (alt_msl_m <= g - 0.5 || alt_msl_m >= g + h + r) continue;
+                const double h = std::clamp(eff_h * (0.86 + frac01(s2) * 0.28), 4.5, max_tree_height_m);
+                if (alt_msl_m >= ground + h + r) continue;
 
                 const double inv_d = (dist > 1e-4) ? (1.0 / dist) : 1.0;
-                const double crown_base = g + h * 0.42;
+                const double crown_base = ground + h * 0.42;
                 if (alt_msl_m < crown_base) {
                     const double trunk_r = 0.45 + r;
                     if (dist < trunk_r) {
@@ -2733,7 +2838,7 @@ PackReader::ObjectCollisionHit PackReader::query_object_collision(
                     const double hfrac = std::clamp((alt_msl_m - crown_base) / std::max(1.0, h * 0.58), 0.0, 1.0);
                     const double crown_r = h * 0.28 * (1.12 - 0.65 * hfrac) + r;
                     if (dist < crown_r) {
-                        const double pen = std::min(crown_r - dist, g + h + r - alt_msl_m);
+                        const double pen = std::min(crown_r - dist, ground + h + r - alt_msl_m);
                         if (!best.hit || (best.kind == 3 && pen > best.penetration_m)) {
                             best.hit = true;
                             best.kind = 3;

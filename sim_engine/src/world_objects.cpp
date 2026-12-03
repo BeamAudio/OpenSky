@@ -261,18 +261,47 @@ bool WorldObjects::load_city_region_meta(CityRegionGpu &cr) {
 
 namespace {
 constexpr size_t kCityVertexBytes = 32;
+constexpr float kBalancedCityCoverageM = 1500.0f;
+constexpr float kDistantCityStart2 = 2500.0f * 2500.0f;
+constexpr float kCityCellM = 500.0f;
+constexpr float kDistantCityRadiusM = 10500.0f;
+constexpr size_t kDistantBuildingsPerCell = 72;
+
+bool overlaps_landmark(const BuildingRec &building, double metres_lon, double metres_lat) {
+    struct ExclZone { double lat, lon, rad_m; };
+    static constexpr ExclZone kHeroExcl[] = {
+        {41.6569, -0.8787,  68.0},
+        {41.6693, -0.9073,  36.0},
+        {42.1404, -0.4086,  44.0},
+        {42.3257, -0.6119,  55.0},
+        {42.3175,  0.2037, 130.0},
+        {42.51748, 0.84896, 22.0},
+        {42.52002, 0.84847, 18.0},
+        {41.97735, 3.09025, 22.0},
+        {41.40363, 2.17436, 68.0},
+        {41.40347, 2.18944, 32.0},
+        {41.88868, 3.18414, 18.0},
+        {40.64498, 0.68695, 16.0},
+    };
+    return std::any_of(std::begin(kHeroExcl), std::end(kHeroExcl), [&](const ExclZone &zone) {
+        const double de = (building.lon - zone.lon) * metres_lon;
+        const double dn = (building.lat - zone.lat) * metres_lat;
+        return de * de + dn * dn < zone.rad_m * zone.rad_m;
+    });
+}
 }
 
 std::optional<WorldObjects::CityRegionData> WorldObjects::read_city_region(
-    const CityRegionGpu &cr, double cam_le, double cam_ln) {
+    const PackReader &pack, const CityRegionGpu &cr, double cam_le, double cam_ln) {
 
-    // Stream chunks within 22 km of camera, prioritizing nearest chunks under an iGPU-safe
-    // vertex cap (~3.6M verts / ~130 MB GPU) so Barcelona keeps full forward skyline within VRAM.
+    // Dense city blocks can fill the resident buffer within a few kilometres.
+    // Reserve room for outlying settlements within the same GPU vertex cap.
     static constexpr double kStreamRadiusM = 22000.0;
     static constexpr size_t kMaxStreamVerts = 3600000;
+    static constexpr size_t kDistantStreamVerts = kMaxStreamVerts / 8;
     const double r2_max = kStreamRadiusM * kStreamRadiusM;
 
-    struct Cand { uint32_t idx; double d2; };
+    struct Cand { uint32_t idx; double d2; double edge_m; bool selected = false; };
     struct Run { uint32_t first_ch, last_ch; };
     std::vector<Cand> cands;
     cands.reserve(1500);
@@ -282,25 +311,48 @@ std::optional<WorldObjects::CityRegionData> WorldObjects::read_city_region(
         const double dn = dc.cn - cam_ln;
         const double d2 = de * de + dn * dn;
         if (d2 <= r2_max && dc.vert_count > 0 && dc.index_count > 0) {
-            cands.push_back({i, d2});
+            cands.push_back({i, d2, std::max(0.0, std::sqrt(d2) - dc.rad)});
         }
     }
-    std::sort(cands.begin(), cands.end(), [](const Cand &a, const Cand &b) { return a.d2 < b.d2; });
+    std::sort(cands.begin(), cands.end(), [](const Cand &a, const Cand &b) { return a.edge_m < b.edge_m; });
 
     std::vector<uint32_t> selected;
     selected.reserve(cands.size());
     size_t tot_verts = 0, tot_idx = 0;
-    for (const Cand &c : cands) {
+    const auto select = [&](Cand &c) {
         const auto &dc = cr.disk_chunks[c.idx];
-        if (tot_verts > 0 && tot_verts + dc.vert_count > kMaxStreamVerts) continue;
+        c.selected = true;
         selected.push_back(c.idx);
         tot_verts += dc.vert_count;
         tot_idx += dc.index_count;
+    };
+    // Load complete chunks in the flight's near field first. Measure
+    // distance to the chunk bounds so a large block can straddle the radius.
+    for (Cand &c : cands) {
+        if (c.edge_m > kBalancedCityCoverageM + 500.0) break;
+        if (tot_verts + cr.disk_chunks[c.idx].vert_count <= kMaxStreamVerts) select(c);
+    }
+    for (Cand &c : cands) {
+        const auto &dc = cr.disk_chunks[c.idx];
+        if (c.selected || tot_verts + dc.vert_count > kMaxStreamVerts - kDistantStreamVerts) continue;
+        select(c);
+    }
+    for (Cand &c : cands) {
+        const auto &dc = cr.disk_chunks[c.idx];
+        if (c.selected || dc.is_urban || c.d2 < kDistantCityStart2 ||
+            tot_verts + dc.vert_count > kMaxStreamVerts) continue;
+        select(c);
+    }
+    for (Cand &c : cands) {
+        if (!c.selected && tot_verts + cr.disk_chunks[c.idx].vert_count <= kMaxStreamVerts) select(c);
     }
     // Re-sort in file order so contiguous NVMe read coalescing stays fast.
     std::sort(selected.begin(), selected.end());
 
     CityRegionData data;
+    data.complete_radius_m = kStreamRadiusM;
+    const auto first_missing = std::find_if(cands.begin(), cands.end(), [](const Cand &c) { return !c.selected; });
+    if (first_missing != cands.end()) data.complete_radius_m = first_missing->edge_m;
     if (selected.empty()) return data;
 
     std::ifstream ifs(cr.city_path, std::ios::binary);
@@ -351,7 +403,63 @@ std::optional<WorldObjects::CityRegionData> WorldObjects::read_city_region(
         i_cur += run_i_cnt;
     }
 
+    if (cr.primary_city && data.complete_radius_m < kDistantCityRadiusM)
+        gather_distant_city(pack, cr, cam_le, cam_ln, data);
     return data;
+}
+
+void WorldObjects::gather_distant_city(const PackReader &pack, const CityRegionGpu &cr,
+                                       double cam_le, double cam_ln, CityRegionData &data) {
+    struct Candidate {
+        uint32_t index;
+        float rank;
+    };
+    std::unordered_map<int64_t, std::vector<Candidate>> cells;
+    constexpr double load_radius = kDistantCityRadiusM + 3000.0;
+    const auto &buildings = pack.buildings();
+    std::vector<uint32_t> indices;
+    pack.query_buildings_in_box(
+        std::max(cr.lat_min, cr.anchor_lat + (cam_ln - load_radius) / cr.m_lat),
+        std::min(cr.lat_max, cr.anchor_lat + (cam_ln + load_radius) / cr.m_lat),
+        std::max(cr.lon_min, cr.anchor_lon + (cam_le - load_radius) / cr.m_lon),
+        std::min(cr.lon_max, cr.anchor_lon + (cam_le + load_radius) / cr.m_lon), indices);
+
+    for (const auto i : indices) {
+        const auto &b = buildings[i];
+        if (b.airport_feature || b.width_m < 4.0f || b.depth_m < 4.0f || b.height_m < 4.0f) continue;
+        const double e = (b.lon - cr.anchor_lon) * cr.m_lon;
+        const double n = (b.lat - cr.anchor_lat) * cr.m_lat;
+        const auto cx = static_cast<int32_t>(std::floor(e / kCityCellM));
+        const auto cy = static_cast<int32_t>(std::floor(n / kCityCellM));
+        const int64_t key = pack_tc(cx, cy);
+        if (!cr.dense_cells.contains(key) || overlaps_landmark(b, cr.m_lon, cr.m_lat)) continue;
+        const float rank = std::min(b.width_m, 85.0f) * std::min(b.depth_m, 85.0f) * std::sqrt(b.height_m);
+        cells[key].push_back({i, rank});
+    }
+    for (auto &[key, candidates] : cells) {
+        const size_t count = std::min(kDistantBuildingsPerCell, candidates.size());
+        std::partial_sort(candidates.begin(), candidates.begin() + count, candidates.end(),
+                          [](const Candidate &a, const Candidate &b) {
+                              return a.rank != b.rank ? a.rank > b.rank : a.index < b.index;
+                          });
+        const uint32_t first = static_cast<uint32_t>(data.distant_buildings.size());
+        float min_alt = 100000.0f, max_alt = -100000.0f;
+        for (size_t j = 0; j < count; ++j) {
+            const auto &b = buildings[candidates[j].index];
+            const float e = static_cast<float>((b.lon - cr.anchor_lon) * cr.m_lon);
+            const float n = static_cast<float>((b.lat - cr.anchor_lat) * cr.m_lat);
+            min_alt = std::min(min_alt, b.ground_m);
+            max_alt = std::max(max_alt, b.ground_m + b.height_m);
+            data.distant_buildings.push_back({
+                {e, b.ground_m, n, b.yaw_rad},
+                {std::min(b.width_m, 150.0f), b.height_m, std::min(b.depth_m, 150.0f), b.archetype + b.color_var * (1.0f / 512.0f)},
+                {b.roof_r / 255.0f, b.roof_g / 255.0f, b.roof_b / 255.0f, b.canyon_ao / 255.0f},
+            });
+        }
+        data.distant_cells.push_back({static_cast<int32_t>(key >> 32), static_cast<int32_t>(key),
+                                      first, static_cast<uint32_t>(count), (min_alt + max_alt) * 0.5f,
+                                      490.0f + (max_alt - min_alt) * 0.5f});
+    }
 }
 
 void WorldObjects::publish_city_region(CityRegionGpu &cr, CityRegionData &&data,
@@ -359,8 +467,17 @@ void WorldObjects::publish_city_region(CityRegionGpu &cr, CityRegionData &&data,
     unload_city_region_gpu(cr);
     cr.stream_le = le;
     cr.stream_ln = ln;
+    cr.complete_radius_m = data.complete_radius_m;
     cr.gpu_streamed = true;
     if (data.vertices.empty()) return;
+    if (!data.distant_buildings.empty()) {
+        glCreateBuffers(1, &cr.distant_buffer);
+        glNamedBufferStorage(cr.distant_buffer, data.distant_buildings.size() * sizeof(BldgGpu),
+                             data.distant_buildings.data(), 0);
+        cr.distant_cells = std::move(data.distant_cells);
+        std::printf("[DISTANT-CITY] %s: %zu OSM buildings across %zu blocks\n",
+                    cr.region_id.c_str(), data.distant_buildings.size(), cr.distant_cells.size());
+    }
     cr.chunks = std::move(data.chunks);
     cr.macro_grid = std::move(data.macro_grid);
     cr.vbo = vbo;
@@ -374,15 +491,17 @@ void WorldObjects::publish_city_region(CityRegionGpu &cr, CityRegionData &&data,
     glEnableVertexArrayAttrib(cr.vao, 3); glVertexArrayAttribFormat(cr.vao, 3, 2, GL_FLOAT, GL_FALSE, 16); glVertexArrayAttribBinding(cr.vao, 3, 0);
     glEnableVertexArrayAttrib(cr.vao, 4); glVertexArrayAttribIFormat(cr.vao, 4, 1, GL_UNSIGNED_INT, 24); glVertexArrayAttribBinding(cr.vao, 4, 0);
     glEnableVertexArrayAttrib(cr.vao, 5); glVertexArrayAttribFormat(cr.vao, 5, 4, GL_UNSIGNED_BYTE, GL_FALSE, 28); glVertexArrayAttribBinding(cr.vao, 5, 0);
-    std::printf("[CITY-STREAM] %s local 22km: %zu/%zu chunks | %zu verts | %.1f MB GPU\n",
+    std::printf("[CITY-STREAM] %s local 22km: %zu/%zu chunks | %zu verts | %.1f MB GPU | complete within %.0f m\n",
                 cr.region_id.c_str(), cr.chunks.size(), cr.disk_chunks.size(), data.vertices.size() / kCityVertexBytes,
-                (data.vertices.size() + data.indices.size() * sizeof(uint32_t)) / (1024.0 * 1024.0));
+                (data.vertices.size() + data.indices.size() * sizeof(uint32_t)) / (1024.0 * 1024.0), cr.complete_radius_m);
 }
 
 void WorldObjects::unload_city_region_gpu(CityRegionGpu &cr) {
     if (cr.vao) { glDeleteVertexArrays(1, &cr.vao); cr.vao = 0; }
     if (cr.vbo) { glDeleteBuffers(1, &cr.vbo); cr.vbo = 0; }
     if (cr.ebo) { glDeleteBuffers(1, &cr.ebo); cr.ebo = 0; }
+    if (cr.distant_buffer) { glDeleteBuffers(1, &cr.distant_buffer); cr.distant_buffer = 0; }
+    cr.distant_cells.clear();
     cr.chunks.clear();
     cr.macro_grid.clear();
     cr.gpu_streamed = false;
@@ -410,9 +529,8 @@ void WorldObjects::reset_city_stream() {
     city_stream_ = {};
 }
 
-void WorldObjects::ensure_city_regions_for_camera(double cam_east_m, double cam_north_m, bool preload) {
+void WorldObjects::ensure_city_regions_for_camera(double cam_east_m, double cam_north_m, bool preload, size_t upload_budget) {
     constexpr double recenter_m = 4200.0;
-    constexpr size_t upload_budget = 2 * 1024 * 1024;
     const double now = PlatformWindow::now_sec();
     double clat = pack_->anchor_lat() + cam_north_m / pack_->anchor_m_lat();
     double clon = pack_->anchor_lon() + cam_east_m / pack_->anchor_m_lon();
@@ -442,6 +560,7 @@ void WorldObjects::ensure_city_regions_for_camera(double cam_east_m, double cam_
                         glCreateBuffers(1, &pending.ebo);
                         glNamedBufferStorage(pending.vbo, pending.data.vertices.size(), nullptr, GL_DYNAMIC_STORAGE_BIT);
                         glNamedBufferStorage(pending.ebo, pending.data.indices.size() * sizeof(uint32_t), nullptr, GL_DYNAMIC_STORAGE_BIT);
+                        continue; // Defer first glNamedBufferSubData slice to next frame to avoid allocation+upload spike.
                     }
                 }
                 const size_t vertex_bytes = pending.data.vertices.size();
@@ -467,14 +586,19 @@ void WorldObjects::ensure_city_regions_for_camera(double cam_east_m, double cam_
             if (cr.gpu_streamed) unload_city_region_gpu(cr);
             continue;
         }
+        // Refresh dense regions before the camera reaches the edge of their
+        // complete coverage. Allow travel while the replacement uploads.
+        constexpr double upload_margin_m = 350.0;
+        const double refresh_m = std::clamp(cr.complete_radius_m - kBalancedCityCoverageM - upload_margin_m,
+                                            400.0, recenter_m);
         if (pending.region || now < cr.stream_retry_time ||
-            (cr.gpu_streamed && std::hypot(le - cr.stream_le, ln - cr.stream_ln) <= recenter_m)) continue;
+            (cr.gpu_streamed && std::hypot(le - cr.stream_le, ln - cr.stream_ln) <= refresh_m)) continue;
         if (!load_city_region_meta(cr)) {
             cr.stream_retry_time = now + 5.0;
             continue;
         }
         if (preload) {
-            auto data = read_city_region(cr, le, ln);
+            auto data = read_city_region(*pack_, cr, le, ln);
             if (!data) continue;
             GLuint vbo = 0, ebo = 0;
             if (!data->vertices.empty()) {
@@ -491,7 +615,7 @@ void WorldObjects::ensure_city_regions_for_camera(double cam_east_m, double cam_
         pending.region = &cr;
         pending.le = le;
         pending.ln = ln;
-        pending.job = std::async(std::launch::async, read_city_region, std::cref(cr), le, ln);
+        pending.job = std::async(std::launch::async, read_city_region, std::cref(*pack_), std::cref(cr), le, ln);
     }
 }
 
@@ -507,6 +631,7 @@ bool WorldObjects::load_baked_cities(const std::string &pack_dir) {
             CityRegionGpu cr;
             cr.region_id = reg.region_id;
             cr.city_path = *path;
+            cr.primary_city = path == &reg.city_path;
             cr.lat_min = reg.hdr.lat_min; cr.lon_min = reg.hdr.lon_min;
             cr.lat_max = reg.hdr.lat_max; cr.lon_max = reg.hdr.lon_max;
             cr.anchor_lat = reg.anchor_lat; cr.anchor_lon = reg.anchor_lon;
@@ -759,6 +884,9 @@ bool WorldObjects::init(const PackReader *pack, const std::string &asset_root, c
     road_prog_     = compile_program_files(shader_root + "/road.vert",     shader_root + "/road.frag");
     traffic_prog_  = compile_program_files(shader_root + "/traffic.vert",  shader_root + "/traffic.frag");
     landmark_prog_ = compile_program_files(shader_root + "/landmark.vert", shader_root + "/landmark.frag");
+    sh_city_prog_  = compile_program_files(shader_root + "/shadow_city.vert", shader_root + "/shadow_depth.frag");
+    sh_bldg_prog_  = compile_program_files(shader_root + "/shadow_bldg.vert", shader_root + "/shadow_depth.frag");
+    sh_simple_prog_= compile_program_files(shader_root + "/shadow_simple.vert", shader_root + "/shadow_depth.frag");
     if (!cull_comp_ || !city_prog_ || !city_far_prog_ || !bldg_prog_ || !bldg_sh_prog_ || !bldg_lod1_prog_ || !rwy_prog_ || !road_prog_ || !traffic_prog_ || !landmark_prog_) return false;
 
     u_city_vp_   = glGetUniformLocation(city_prog_, "u_vp");
@@ -775,6 +903,10 @@ bool WorldObjects::init(const PackReader *pack, const std::string &asset_root, c
     u_city_style_ = glGetUniformLocation(city_prog_, "u_scenery_style");
     u_city_atlas_mode_ = glGetUniformLocation(city_prog_, "u_atlas_mode");
     u_city_detail_tier_ = glGetUniformLocation(city_prog_, "u_detail_tier");
+    u_city_wet_  = glGetUniformLocation(city_prog_, "u_wx_wetness");
+    u_city_sh_en_ = glGetUniformLocation(city_prog_, "u_sun_shadow_enable");
+    u_city_sh_vp_ = glGetUniformLocation(city_prog_, "u_sun_shadow_vp");
+    u_city_sh_b_  = glGetUniformLocation(city_prog_, "u_sun_shadow_bounds");
 
     u_cfar_vp_   = glGetUniformLocation(city_far_prog_, "u_vp");
     u_cfar_cam_  = glGetUniformLocation(city_far_prog_, "u_cam_enu");
@@ -790,6 +922,8 @@ bool WorldObjects::init(const PackReader *pack, const std::string &asset_root, c
     u_cfar_roff_ = glGetUniformLocation(city_far_prog_, "u_reg_offset");
     u_cfar_rscl_ = glGetUniformLocation(city_far_prog_, "u_reg_scale");
     u_cfar_style_ = glGetUniformLocation(city_far_prog_, "u_scenery_style");
+    u_cfar_material_end_ = glGetUniformLocation(city_far_prog_, "u_material_end");
+    u_cfar_atlas_mode_ = glGetUniformLocation(city_far_prog_, "u_atlas_mode");
 
     u_rwy_vp_    = glGetUniformLocation(rwy_prog_, "u_vp");
     u_rwy_cam_   = glGetUniformLocation(rwy_prog_, "u_cam_enu");
@@ -797,6 +931,10 @@ bool WorldObjects::init(const PackReader *pack, const std::string &asset_root, c
     u_rwy_cool_  = glGetUniformLocation(rwy_prog_, "u_haze_cool");
     u_rwy_warm_  = glGetUniformLocation(rwy_prog_, "u_haze_warm");
     u_rwy_hd_    = glGetUniformLocation(rwy_prog_, "u_haze_density");
+    u_rwy_wet_   = glGetUniformLocation(rwy_prog_, "u_wx_wetness");
+    u_rwy_sh_en_ = glGetUniformLocation(rwy_prog_, "u_sun_shadow_enable");
+    u_rwy_sh_vp_ = glGetUniformLocation(rwy_prog_, "u_sun_shadow_vp");
+    u_rwy_sh_b_  = glGetUniformLocation(rwy_prog_, "u_sun_shadow_bounds");
 
     u_road_vp_   = glGetUniformLocation(road_prog_, "u_vp");
     u_road_cam_  = glGetUniformLocation(road_prog_, "u_cam_enu");
@@ -807,6 +945,10 @@ bool WorldObjects::init(const PackReader *pack, const std::string &asset_root, c
     u_road_alt_  = glGetUniformLocation(road_prog_, "u_cam_alt_m");
     u_road_ph_   = glGetUniformLocation(road_prog_, "u_sun_phase10");
     u_road_detail_tier_ = glGetUniformLocation(road_prog_, "u_detail_tier");
+    u_road_wet_  = glGetUniformLocation(road_prog_, "u_wx_wetness");
+    u_road_sh_en_ = glGetUniformLocation(road_prog_, "u_sun_shadow_enable");
+    u_road_sh_vp_ = glGetUniformLocation(road_prog_, "u_sun_shadow_vp");
+    u_road_sh_b_  = glGetUniformLocation(road_prog_, "u_sun_shadow_bounds");
 
     u_car_vp_    = glGetUniformLocation(traffic_prog_, "u_vp");
     u_car_cam_   = glGetUniformLocation(traffic_prog_, "u_cam_enu");
@@ -824,6 +966,26 @@ bool WorldObjects::init(const PackReader *pack, const std::string &asset_root, c
     u_lm_hd_     = glGetUniformLocation(landmark_prog_, "u_haze_density");
     u_lm_alt_    = glGetUniformLocation(landmark_prog_, "u_cam_alt_m");
     u_lm_mb_     = glGetUniformLocation(landmark_prog_, "u_mtn_bounds");
+    u_lm_sh_en_  = glGetUniformLocation(landmark_prog_, "u_sun_shadow_enable");
+    u_lm_sh_vp_  = glGetUniformLocation(landmark_prog_, "u_sun_shadow_vp");
+    u_lm_sh_b_   = glGetUniformLocation(landmark_prog_, "u_sun_shadow_bounds");
+
+    if (sh_city_prog_) {
+        u_shc_vp_   = glGetUniformLocation(sh_city_prog_, "u_shadow_vp");
+        u_shc_cam_  = glGetUniformLocation(sh_city_prog_, "u_cam_enu");
+        u_shc_roff_ = glGetUniformLocation(sh_city_prog_, "u_reg_offset");
+        u_shc_rscl_ = glGetUniformLocation(sh_city_prog_, "u_reg_scale");
+    }
+    if (sh_bldg_prog_) {
+        u_shb_vp_  = glGetUniformLocation(sh_bldg_prog_, "u_shadow_vp");
+        u_shb_cam_ = glGetUniformLocation(sh_bldg_prog_, "u_cam_enu");
+    }
+    if (sh_simple_prog_) {
+        u_shs_vp_        = glGetUniformLocation(sh_simple_prog_, "u_shadow_vp");
+        u_shs_cam_       = glGetUniformLocation(sh_simple_prog_, "u_cam_enu");
+        u_shs_model_     = glGetUniformLocation(sh_simple_prog_, "u_model");
+        u_shs_use_model_ = glGetUniformLocation(sh_simple_prog_, "u_use_model");
+    }
 
     u_cull_tot_  = glGetUniformLocation(cull_comp_, "u_total_bldgs");
     u_cull_max_  = glGetUniformLocation(cull_comp_, "u_max_per_arch");
@@ -849,6 +1011,11 @@ bool WorldObjects::init(const PackReader *pack, const std::string &asset_root, c
     u_bsh_fs_    = glGetUniformLocation(bldg_sh_prog_, "u_fade_start");
     u_bsh_fe_    = glGetUniformLocation(bldg_sh_prog_, "u_fade_end");
 
+    u_bl1_city_ = glGetUniformLocation(bldg_lod1_prog_, "u_city_instances");
+    u_bl1_city_offset_ = glGetUniformLocation(bldg_lod1_prog_, "u_city_offset");
+    u_bl1_city_scale_ = glGetUniformLocation(bldg_lod1_prog_, "u_city_scale");
+    u_bl1_atlas_mode_ = glGetUniformLocation(bldg_lod1_prog_, "u_atlas_mode");
+    u_bl1_material_end_ = glGetUniformLocation(bldg_lod1_prog_, "u_material_end");
     u_bl1_vp_    = glGetUniformLocation(bldg_lod1_prog_, "u_vp");
     u_bl1_cam_   = glGetUniformLocation(bldg_lod1_prog_, "u_cam_enu");
     u_bl1_sun_   = glGetUniformLocation(bldg_lod1_prog_, "u_sun_dir");
@@ -918,19 +1085,24 @@ bool WorldObjects::init(const PackReader *pack, const std::string &asset_root, c
     glCreateBuffers(1, &bldg_sh_cmd_ssbo_);
     glNamedBufferData(bldg_sh_cmd_ssbo_, sizeof(bldg_sh_base_cmds_), bldg_sh_base_cmds_, GL_DYNAMIC_DRAW);
 
-    // 10-triangle Low-LOD Far Building Block mesh (5 faces: 4 walls + roof, 0..22km continuous city skyline!)
+    // A compact silhouette mesh. The vertex shader positions the eaves and
+    // ridge from the footprint and type, with the ridge collapsing for flat roofs.
     static const float kL1V[] = {
         -0.5f,-0.35f, 0.5f,  0,0, 1,   0.5f,-0.35f, 0.5f,  0,0, 1,   0.5f, 0.92f, 0.5f,  0,0, 1,  -0.5f, 0.92f, 0.5f,  0,0, 1,
          0.5f,-0.35f,-0.5f,  0,0,-1,  -0.5f,-0.35f,-0.5f,  0,0,-1,  -0.5f, 0.92f,-0.5f,  0,0,-1,   0.5f, 0.92f,-0.5f,  0,0,-1,
          0.5f,-0.35f, 0.5f,  1,0, 0,   0.5f,-0.35f,-0.5f,  1,0, 0,   0.5f, 0.92f,-0.5f,  1,0, 0,   0.5f, 0.92f, 0.5f,  1,0, 0,
         -0.5f,-0.35f,-0.5f, -1,0, 0,  -0.5f,-0.35f, 0.5f, -1,0, 0,  -0.5f, 0.92f, 0.5f, -1,0, 0,  -0.5f, 0.92f,-0.5f, -1,0, 0,
-        -0.5f, 0.92f, 0.5f,  0,1, 0,   0.5f, 0.92f, 0.5f,  0,1, 0,   0.5f, 0.92f,-0.5f,  0,1, 0,  -0.5f, 0.92f,-0.5f,  0,1, 0,
+        -0.5f, 0.92f, 0.5f,  0,1, 1,   0.5f, 0.92f, 0.5f,  0,1, 1,   0.5f, 1.0f, 0,     0,1, 1,  -0.5f, 1.0f, 0,     0,1, 1,
+         0.5f, 0.92f,-0.5f,  0,1,-1,  -0.5f, 0.92f,-0.5f,  0,1,-1,  -0.5f, 1.0f, 0,     0,1,-1,   0.5f, 1.0f, 0,     0,1,-1,
+         0.5f, 0.92f, 0.5f,  1,1, 0,   0.5f, 0.92f,-0.5f,  1,1, 0,   0.5f, 1.0f, 0,     1,1, 0,
+        -0.5f, 0.92f,-0.5f, -1,1, 0,  -0.5f, 0.92f, 0.5f, -1,1, 0,  -0.5f, 1.0f, 0,    -1,1, 0,
     };
     static const uint32_t kL1I[] = {
          0, 1, 2,  0, 2, 3,   4, 5, 6,  4, 6, 7,   8, 9,10,  8,10,11,
-        12,13,14, 12,14,15,  16,17,18, 16,18,19
+        12,13,14, 12,14,15,  16,17,18, 16,18,19,
+        20,21,22, 20,22,23,  24,25,26, 27,28,29
     };
-    bldg_lod1_base_cmd_ = {30u, 0u, 0u, 0, 0u};
+    bldg_lod1_base_cmd_ = {static_cast<uint32_t>(std::size(kL1I)), 0u, 0u, 0, 0u};
     glCreateVertexArrays(1, &bldg_lod1_vao_);
     glCreateBuffers(1, &bldg_lod1_vbo_);
     glCreateBuffers(1, &bldg_lod1_ebo_);
@@ -940,6 +1112,11 @@ bool WorldObjects::init(const PackReader *pack, const std::string &asset_root, c
     glVertexArrayElementBuffer(bldg_lod1_vao_, bldg_lod1_ebo_);
     glEnableVertexArrayAttrib(bldg_lod1_vao_, 0); glVertexArrayAttribFormat(bldg_lod1_vao_, 0, 3, GL_FLOAT, GL_FALSE, 0); glVertexArrayAttribBinding(bldg_lod1_vao_, 0, 0);
     glEnableVertexArrayAttrib(bldg_lod1_vao_, 1); glVertexArrayAttribFormat(bldg_lod1_vao_, 1, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float)); glVertexArrayAttribBinding(bldg_lod1_vao_, 1, 0);
+    glCreateBuffers(3, distant_city_cmd_);
+    for (int i = 0; i < 3; ++i) {
+        glNamedBufferStorage(distant_city_cmd_[i], static_cast<GLsizeiptr>(MAX_DISTANT_CITY_CMDS * sizeof(DrawCmd)),
+                             nullptr, GL_DYNAMIC_STORAGE_BIT);
+    }
     glCreateBuffers(1, &bldg_lod1_cmd_ssbo_);
     glNamedBufferData(bldg_lod1_cmd_ssbo_, sizeof(bldg_lod1_base_cmd_), &bldg_lod1_base_cmd_, GL_DYNAMIC_DRAW);
     glCreateBuffers(1, &bldg_lod1_vis_ssbo_);
@@ -970,20 +1147,38 @@ bool WorldObjects::init(const PackReader *pack, const std::string &asset_root, c
     glTextureParameteri(mtn_gi_tex_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTextureParameteri(mtn_gi_tex_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
+    // F3-only near-ground foliage raymarch source: corridor elevation (512x384 R32F, metres MSL).
+    glCreateTextures(GL_TEXTURE_2D, 1, &dem_tex_);
+    glTextureStorage2D(dem_tex_, 1, GL_R32F, pack_->corridor_dem_w(), pack_->corridor_dem_h());
+    glTextureParameteri(dem_tex_, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTextureParameteri(dem_tex_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTextureParameteri(dem_tex_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTextureParameteri(dem_tex_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    upload_corridor_dem();
+
     static_assert(sizeof(RoadVert) == 28, "RoadVert layout mismatch");
     glCreateVertexArrays(1, &road_vao_);
-    glCreateBuffers(1, &road_vbo_);
-    glNamedBufferData(road_vbo_, static_cast<GLsizeiptr>(MAX_ROAD_VERTS * sizeof(RoadVert)), nullptr, GL_DYNAMIC_DRAW);
-    glVertexArrayVertexBuffer(road_vao_, 0, road_vbo_, 0, sizeof(RoadVert));
+    glCreateBuffers(2, road_vbo_);
+    for (int i = 0; i < 2; ++i) {
+        glNamedBufferStorage(road_vbo_[i], static_cast<GLsizeiptr>(MAX_ROAD_VERTS * sizeof(RoadVert)),
+                             nullptr, GL_DYNAMIC_STORAGE_BIT);
+    }
+    glVertexArrayVertexBuffer(road_vao_, 0, road_vbo_[0], 0, sizeof(RoadVert));
     glEnableVertexArrayAttrib(road_vao_, 0); glVertexArrayAttribFormat(road_vao_, 0, 3, GL_FLOAT, GL_FALSE, 0); glVertexArrayAttribBinding(road_vao_, 0, 0);
     glEnableVertexArrayAttrib(road_vao_, 1); glVertexArrayAttribFormat(road_vao_, 1, 2, GL_FLOAT, GL_FALSE, 12); glVertexArrayAttribBinding(road_vao_, 1, 0);
     glEnableVertexArrayAttrib(road_vao_, 2); glVertexArrayAttribFormat(road_vao_, 2, 1, GL_FLOAT, GL_FALSE, 20); glVertexArrayAttribBinding(road_vao_, 2, 0);
     glEnableVertexArrayAttrib(road_vao_, 3); glVertexArrayAttribIFormat(road_vao_, 3, 1, GL_UNSIGNED_INT, 24); glVertexArrayAttribBinding(road_vao_, 3, 0);
 
-    glCreateBuffers(1, &car_ssbo_);
-    glNamedBufferData(car_ssbo_, static_cast<GLsizeiptr>(MAX_CARS * sizeof(CarGpu)), nullptr, GL_STREAM_DRAW);
-    glCreateBuffers(1, &lamp_ssbo_);
-    glNamedBufferData(lamp_ssbo_, static_cast<GLsizeiptr>(MAX_LAMPS * sizeof(CarGpu)), nullptr, GL_STREAM_DRAW);
+    glCreateBuffers(3, car_ssbo_);
+    for (int i = 0; i < 3; ++i) {
+        glNamedBufferStorage(car_ssbo_[i], static_cast<GLsizeiptr>(MAX_CARS * sizeof(CarGpu)),
+                             nullptr, GL_DYNAMIC_STORAGE_BIT);
+    }
+    glCreateBuffers(2, lamp_ssbo_);
+    for (int i = 0; i < 2; ++i) {
+        glNamedBufferStorage(lamp_ssbo_[i], static_cast<GLsizeiptr>(MAX_LAMPS * sizeof(CarGpu)),
+                             nullptr, GL_DYNAMIC_STORAGE_BIT);
+    }
 
     upload_runways_gpu(build_runways_cpu(*init_frame));
     upload_landmarks_gpu(build_landmarks_cpu(*init_frame));
@@ -1001,41 +1196,32 @@ void WorldObjects::shutdown() {
     auto del_t = [](GLuint &t) { if (t) { glDeleteTextures(1, &t); t = 0; } };
     del_p(cull_comp_); del_p(city_prog_); del_p(city_far_prog_); del_p(bldg_prog_); del_p(bldg_sh_prog_); del_p(bldg_lod1_prog_); del_p(rwy_prog_);
     del_p(road_prog_); del_p(traffic_prog_); del_p(landmark_prog_);
+    del_p(sh_city_prog_); del_p(sh_bldg_prog_); del_p(sh_simple_prog_);
+    if (sun_sh_fbo_) { glDeleteFramebuffers(1, &sun_sh_fbo_); sun_sh_fbo_ = 0; }
+    del_t(sun_sh_tex_);
     for (auto &cr : city_regions_) unload_city_region_gpu(cr);
     city_regions_.clear();
     del_v(bldg_vao_); del_b(bldg_vbo_); del_b(bldg_ebo_);
     del_b(bldg_all_ssbo_); del_b(bldg_cmd_ssbo_); del_b(bldg_vis_ssbo_);
     del_v(bldg_sh_vao_); del_b(bldg_sh_vbo_); del_b(bldg_sh_ebo_); del_b(bldg_sh_cmd_ssbo_);
+    for (GLuint &b : distant_city_cmd_) del_b(b);
     del_v(bldg_lod1_vao_); del_b(bldg_lod1_vbo_); del_b(bldg_lod1_ebo_); del_b(bldg_lod1_cmd_ssbo_); del_b(bldg_lod1_vis_ssbo_);
     del_v(rwy_vao_); del_b(rwy_vbo_);
-    del_v(road_vao_); del_b(road_vbo_);
-    del_v(car_vao_); del_b(car_vbo_); del_b(car_ebo_); del_b(car_ssbo_);
-    del_v(lamp_vao_); del_b(lamp_vbo_); del_b(lamp_ebo_); del_b(lamp_ssbo_);
+    del_v(road_vao_); for (GLuint &b : road_vbo_) del_b(b);
+    del_v(car_vao_); del_b(car_vbo_); del_b(car_ebo_); for (GLuint &b : car_ssbo_) del_b(b);
+    del_v(lamp_vao_); del_b(lamp_vbo_); del_b(lamp_ebo_); for (GLuint &b : lamp_ssbo_) del_b(b);
+    active_road_ = 0; active_lamp_ = 0; car_ring_ = 0; distant_city_ring_ = 0;
     del_v(lm_vao_); del_b(lm_vbo_);
     if (cat_bldg_alb_ && cat_bldg_alb_ != bldg_alb_) del_t(cat_bldg_alb_);
     if (cat_bldg_nrm_ && cat_bldg_nrm_ != bldg_nrm_) del_t(cat_bldg_nrm_);
     if (cat_bldg_orm_ && cat_bldg_orm_ != bldg_orm_) del_t(cat_bldg_orm_);
     cat_bldg_alb_ = cat_bldg_nrm_ = cat_bldg_orm_ = 0;
     del_t(bldg_alb_); del_t(bldg_nrm_); del_t(bldg_orm_); del_t(interior_tex_); del_t(mtn_gi_tex_);
+    del_t(dem_tex_); dem_cpu_ptr_ = nullptr; dem_ready_ = false;
     del_t(asph_tex_); del_t(grav_tex_); del_t(asph_nrm_); del_t(grav_nrm_);
 }
 
 std::vector<WorldObjects::BldgGpu> WorldObjects::build_buildings_cpu(const PackReader::WorldFrame &frame) const {
-    struct ExclZone { double lat, lon, rad_m; };
-    static const ExclZone kHeroExcl[] = {
-        {41.6569, -0.8787,  68.0},
-        {41.6693, -0.9073,  36.0},
-        {42.1404, -0.4086,  44.0},
-        {42.3257, -0.6119,  55.0},
-        {42.3175,  0.2037, 130.0},
-        {42.51748, 0.84896, 22.0},
-        {42.52002, 0.84847, 18.0},
-        {41.97735, 3.09025, 22.0},
-        {41.40363, 2.17436, 68.0},
-        {41.40347, 2.18944, 32.0},
-        {41.88868, 3.18414, 18.0},
-        {40.64498, 0.68695, 16.0},
-    };
     const auto &bldgs = pack_->buildings();
     std::vector<BldgGpu> gpu_b;
     if (!bldgs.empty()) {
@@ -1049,13 +1235,7 @@ std::vector<WorldObjects::BldgGpu> WorldObjects::build_buildings_cpu(const PackR
                 }
             }
             if (covered_by_city && !b.airport_feature) continue;
-            bool overlap_hero = false;
-            for (const auto &ez : kHeroExcl) {
-                double de = (b.lon - ez.lon) * frame.metres_lon;
-                double dn = (b.lat - ez.lat) * frame.metres_lat;
-                if (de * de + dn * dn < ez.rad_m * ez.rad_m) { overlap_hero = true; break; }
-            }
-            if (overlap_hero) continue;
+            if (overlaps_landmark(b, frame.metres_lon, frame.metres_lat)) continue;
             float east_m  = static_cast<float>((b.lon - frame.anchor_lon) * frame.metres_lon);
             float north_m = static_cast<float>((b.lat - frame.anchor_lat) * frame.metres_lat);
             float bw = std::min(b.width_m, b.archetype == 4 ? 72.0f : 56.0f);
@@ -1063,7 +1243,7 @@ std::vector<WorldObjects::BldgGpu> WorldObjects::build_buildings_cpu(const PackR
             float bh = (b.archetype == 4) ? std::min(b.height_m, 9.5f) : b.height_m;
             BldgGpu bg{};
             bg.pos_yaw[0] = east_m; bg.pos_yaw[1] = b.ground_m; bg.pos_yaw[2] = north_m; bg.pos_yaw[3] = b.yaw_rad;
-            bg.scale_arch[0] = bw; bg.scale_arch[1] = bh; bg.scale_arch[2] = bd; bg.scale_arch[3] = static_cast<float>(b.archetype);
+            bg.scale_arch[0] = bw; bg.scale_arch[1] = bh; bg.scale_arch[2] = bd; bg.scale_arch[3] = b.archetype + b.color_var * (1.0f / 512.0f);
             bg.roof_ao[0] = b.roof_r / 255.0f; bg.roof_ao[1] = b.roof_g / 255.0f; bg.roof_ao[2] = b.roof_b / 255.0f; bg.roof_ao[3] = b.canyon_ao / 255.0f;
             gpu_b.push_back(bg);
         }
@@ -1820,6 +2000,19 @@ void WorldObjects::upload_landmarks_gpu(const std::vector<float> &lv) {
     lm_vao_ = create_landmark_vao(lm_vbo_);
 }
 
+void WorldObjects::upload_corridor_dem() {
+    dem_ready_ = false;
+    if (!pack_ || !dem_tex_) return;
+    const auto &dem = pack_->corridor_dem();
+    dem_cpu_ptr_ = dem.data();
+    const int w = pack_->corridor_dem_w(), h = pack_->corridor_dem_h();
+    if (dem.size() < static_cast<size_t>(w) * static_cast<size_t>(h)) return;
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4); // R32F rows are 4-byte aligned
+    glTextureSubImage2D(dem_tex_, 0, 0, 0, w, h, GL_RED, GL_FLOAT, dem.data());
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    dem_ready_ = true;
+}
+
 GLuint WorldObjects::create_landmark_vao(GLuint vbo) {
     GLuint vao = 0;
     glCreateVertexArrays(1, &vao);
@@ -1922,7 +2115,10 @@ void WorldObjects::rebuild_local_roads_and_traffic(double cam_e, double cam_n, i
         road_last_q_ = res.q;
         road_vert_count_ = static_cast<int>(res.rv.size());
         if (road_vert_count_ > 0) {
-            glNamedBufferSubData(road_vbo_, 0, static_cast<GLsizeiptr>(res.rv.size() * sizeof(RoadVert)), res.rv.data());
+            const int dst = 1 - active_road_;
+            glNamedBufferSubData(road_vbo_[dst], 0, static_cast<GLsizeiptr>(res.rv.size() * sizeof(RoadVert)), res.rv.data());
+            glVertexArrayVertexBuffer(road_vao_, 0, road_vbo_[dst], 0, sizeof(RoadVert));
+            active_road_ = dst;
         }
         active_segs_ = std::move(res.segs);
         road_adj_ = std::move(res.adj);
@@ -1931,7 +2127,9 @@ void WorldObjects::rebuild_local_roads_and_traffic(double cam_e, double cam_n, i
         active_cars_ = static_cast<int>(agents_.size());
         lamps_ = std::move(res.lamps);
         if (!lamps_.empty()) {
-            glNamedBufferSubData(lamp_ssbo_, 0, static_cast<GLsizeiptr>(lamps_.size() * sizeof(CarGpu)), lamps_.data());
+            const int dst = 1 - active_lamp_;
+            glNamedBufferSubData(lamp_ssbo_[dst], 0, static_cast<GLsizeiptr>(lamps_.size() * sizeof(CarGpu)), lamps_.data());
+            active_lamp_ = dst;
         }
         prev_traffic_t_ = -1.0f;
     };
@@ -2362,16 +2560,185 @@ void WorldObjects::set_anisotropy(int max_aniso) {
     }
 }
 
+void WorldObjects::render_sun_shadow_map(
+    double cam_east_m, double cam_north_m, double cam_alt_m,
+    const Vec3 &cam_fwd_render, const AtmosphereState &atmo, int quality,
+    const std::function<void(GLuint prog, GLint u_model, GLint u_use_model)> &draw_extra_casters
+) {
+    if (quality < 2 || atmo.sun_dir.y < 0.04f || !sh_city_prog_ || !sh_bldg_prog_ || !sh_simple_prog_) {
+        sun_sh_enabled_ = false;
+        return;
+    }
+    if (!sun_sh_fbo_) {
+        glCreateTextures(GL_TEXTURE_2D, 1, &sun_sh_tex_);
+        glTextureStorage2D(sun_sh_tex_, 1, GL_DEPTH_COMPONENT24, 2048, 2048);
+        glTextureParameteri(sun_sh_tex_, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTextureParameteri(sun_sh_tex_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTextureParameteri(sun_sh_tex_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTextureParameteri(sun_sh_tex_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTextureParameteri(sun_sh_tex_, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+        glTextureParameteri(sun_sh_tex_, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+        glCreateFramebuffers(1, &sun_sh_fbo_);
+        glNamedFramebufferTexture(sun_sh_fbo_, GL_DEPTH_ATTACHMENT, sun_sh_tex_, 0);
+        const GLenum none = GL_NONE;
+        glNamedFramebufferDrawBuffers(sun_sh_fbo_, 1, &none);
+        glNamedFramebufferReadBuffer(sun_sh_fbo_, GL_NONE);
+    }
+
+    float fl = std::hypot(cam_fwd_render.x, cam_fwd_render.z);
+    float fx = (fl > 1e-4f) ? (cam_fwd_render.x / fl) : 0.0f;
+    float fz = (fl > 1e-4f) ? (cam_fwd_render.z / fl) : -1.0f;
+    float ctr_x = fx * 240.0f;
+    float ctr_z = fz * 240.0f;
+
+    Vec3 sdir = normalize(atmo.sun_dir);
+    Vec3 up_hint = (std::abs(sdir.y) > 0.95f) ? Vec3{0.0f, 0.0f, 1.0f} : Vec3{0.0f, 1.0f, 0.0f};
+    Mat4 lv_base = Mat4::look_at(sdir * 1300.0f, Vec3{0.0f, 0.0f, 0.0f}, up_hint);
+
+    constexpr float kShadowR = 540.0f;
+    constexpr float kTexelW = (2.0f * kShadowR) / 2048.0f;
+    Vec4 lc = lv_base.mul({static_cast<float>(cam_east_m) + ctr_x, static_cast<float>(cam_alt_m),
+                           static_cast<float>(-cam_north_m) + ctr_z, 1.0f});
+    float snap_x = std::floor(lc.x / kTexelW + 0.5f) * kTexelW - lc.x;
+    float snap_y = std::floor(lc.y / kTexelW + 0.5f) * kTexelW - lc.y;
+    Vec3 ctr_rel{
+        ctr_x + lv_base.m[0] * snap_x + lv_base.m[1] * snap_y,
+        lv_base.m[4] * snap_x + lv_base.m[5] * snap_y,
+        ctr_z + lv_base.m[8] * snap_x + lv_base.m[9] * snap_y
+    };
+
+    Mat4 light_view = Mat4::look_at(ctr_rel + sdir * 1300.0f, ctr_rel, up_hint);
+    sun_sh_vp_ = Mat4::ortho(-kShadowR, kShadowR, -kShadowR, kShadowR, 0.0f, 2000.0f) * light_view;
+    sun_sh_bounds_ = {ctr_rel.x, ctr_rel.z, kShadowR, 1.0f};
+    sun_sh_enabled_ = true;
+
+    glBindFramebuffer(GL_FRAMEBUFFER, sun_sh_fbo_);
+    glViewport(0, 0, 2048, 2048);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LESS);
+    glClearDepth(1.0);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(2.2f, 4.0f);
+
+    const double sh_e = cam_east_m + ctr_rel.x;
+    const double sh_n = cam_north_m - ctr_rel.z;
+    const float city_rad = kShadowR + 180.0f;
+    const float city_rad2 = city_rad * city_rad;
+    if (!city_regions_.empty()) {
+        thread_local std::vector<GLsizei> sh_counts;
+        thread_local std::vector<const void *> sh_indices;
+        thread_local std::vector<GLint> sh_bases;
+        glUseProgram(sh_city_prog_);
+        glUniformMatrix4fv(u_shc_vp_, 1, GL_FALSE, sun_sh_vp_.m);
+        glUniform3f(u_shc_cam_, static_cast<float>(cam_east_m), static_cast<float>(cam_alt_m), static_cast<float>(cam_north_m));
+        for (const CityRegionGpu &cr : city_regions_) {
+            if (!cr.vao || cr.chunks.empty()) continue;
+            sh_counts.clear();
+            sh_indices.clear();
+            sh_bases.clear();
+            double le = (sh_e - cr.off_e) / cr.scl_e;
+            double ln = (sh_n - cr.off_n) / cr.scl_n;
+            int32_t mx0 = static_cast<int32_t>(std::floor((le - city_rad) / 4000.0));
+            int32_t mx1 = static_cast<int32_t>(std::floor((le + city_rad) / 4000.0));
+            int32_t my0 = static_cast<int32_t>(std::floor((ln - city_rad) / 4000.0));
+            int32_t my1 = static_cast<int32_t>(std::floor((ln + city_rad) / 4000.0));
+            for (int32_t my = my0; my <= my1; ++my) {
+                for (int32_t mx = mx0; mx <= mx1; ++mx) {
+                    auto it = cr.macro_grid.find(pack_tc(mx, my));
+                    if (it == cr.macro_grid.end()) continue;
+                    for (uint32_t ci : it->second) {
+                        const CityChunkInfo &ch = cr.chunks[ci];
+                        float dx = (ch.ce * cr.scl_e + cr.off_e) - static_cast<float>(sh_e);
+                        float dn = (ch.cn * cr.scl_n + cr.off_n) - static_cast<float>(sh_n);
+                        if (dx * dx + dn * dn > city_rad2) continue;
+                        sh_counts.push_back(static_cast<GLsizei>(ch.index_count));
+                        sh_indices.push_back(reinterpret_cast<const void *>(static_cast<uintptr_t>(ch.first_index) * sizeof(uint32_t)));
+                        sh_bases.push_back(ch.base_vertex);
+                    }
+                }
+            }
+            if (!sh_counts.empty()) {
+                glBindVertexArray(cr.vao);
+                glUniform2f(u_shc_roff_, cr.off_e, cr.off_n);
+                glUniform2f(u_shc_rscl_, cr.scl_e, cr.scl_n);
+                glMultiDrawElementsBaseVertex(GL_TRIANGLES, sh_counts.data(), GL_UNSIGNED_INT,
+                                              sh_indices.data(), static_cast<GLsizei>(sh_counts.size()),
+                                              sh_bases.data());
+            }
+        }
+    }
+
+    if (total_bldgs_ > 0) {
+        glNamedBufferSubData(bldg_cmd_ssbo_, 0, sizeof(bldg_base_cmds_), bldg_base_cmds_);
+        glNamedBufferSubData(bldg_sh_cmd_ssbo_, 0, sizeof(bldg_sh_base_cmds_), bldg_sh_base_cmds_);
+        glNamedBufferSubData(bldg_lod1_cmd_ssbo_, 0, sizeof(bldg_lod1_base_cmd_), &bldg_lod1_base_cmd_);
+        glUseProgram(cull_comp_);
+        glUniform1ui(u_cull_tot_, static_cast<GLuint>(total_bldgs_));
+        glUniform1ui(u_cull_max_, static_cast<GLuint>(MAX_PER_ARCH));
+        glUniform1ui(u_cull_max_l1_, static_cast<GLuint>(MAX_LOD1));
+        glUniform3f(u_cull_cam_, static_cast<float>(sh_e), static_cast<float>(cam_alt_m), static_cast<float>(sh_n));
+        glUniform1f(u_cull_dist_, kShadowR + 120.0f);
+        glUniform1f(u_cull_far_, kShadowR + 120.0f);
+        const float wide_planes[20]{
+            0,0,0,1e6f, 0,0,0,1e6f, 0,0,0,1e6f, 0,0,0,1e6f, 0,0,0,1e6f
+        };
+        glUniform4fv(u_cull_frust_, 5, wide_planes);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, bldg_all_ssbo_);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, bldg_cmd_ssbo_);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, bldg_vis_ssbo_);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, bldg_sh_cmd_ssbo_);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, bldg_lod1_cmd_ssbo_);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, bldg_lod1_vis_ssbo_);
+        glDispatchCompute(static_cast<GLuint>((total_bldgs_ + 63) / 64), 1, 1);
+        glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+
+        glUseProgram(sh_bldg_prog_);
+        glUniformMatrix4fv(u_shb_vp_, 1, GL_FALSE, sun_sh_vp_.m);
+        glUniform3f(u_shb_cam_, static_cast<float>(cam_east_m), static_cast<float>(cam_alt_m), static_cast<float>(cam_north_m));
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, bldg_all_ssbo_);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, bldg_vis_ssbo_);
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, bldg_cmd_ssbo_);
+        glBindVertexArray(bldg_vao_);
+        glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr, 6, 0);
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+    }
+
+    glUseProgram(sh_simple_prog_);
+    glUniformMatrix4fv(u_shs_vp_, 1, GL_FALSE, sun_sh_vp_.m);
+    glUniform3f(u_shs_cam_, static_cast<float>(cam_east_m), static_cast<float>(cam_alt_m), static_cast<float>(cam_north_m));
+    if (lm_vert_count_ > 0) {
+        glUniform1i(u_shs_use_model_, 0);
+        glBindVertexArray(lm_vao_);
+        glDrawArrays(GL_TRIANGLES, 0, lm_vert_count_);
+    }
+    if (draw_extra_casters) {
+        draw_extra_casters(sh_simple_prog_, u_shs_model_, u_shs_use_model_);
+    }
+
+    glBindVertexArray(0);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glEnable(GL_CULL_FACE);
+    glDepthFunc(GL_GREATER);
+    glClearDepth(0.0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
 void WorldObjects::update_and_render(
     const Mat4 &vp, const Frustum &frustum,
     double cam_east_m, double cam_north_m, double cam_alt_m,
     const AtmosphereState &atmo, float time_sec, const Vec2 &wind_en_mps, GLuint refl_env_tex, int quality,
     int max_new_tree_cells, int world_detail,
-    float dist_scale, int road_quality
+    float dist_scale, int road_quality, float city_detail_headroom,
+    float ground_wetness
 ) {
     const int wq = (world_detail < 0) ? std::clamp(quality, 0, 3) : std::clamp(world_detail, 0, 4);
     const int base_rq = (road_quality < 0) ? wq : std::clamp(road_quality, 0, 4);
     const float ds = std::clamp(dist_scale, 0.65f, 1.15f);
+    // F3 foliage DEM follows the current immutable WorldFrame (lazy identity check, no per-frame upload).
+    if (dem_tex_ && pack_ && (!dem_ready_ || pack_->corridor_dem().data() != dem_cpu_ptr_)) upload_corridor_dem();
     const float phase10 = sun_dir_to_phase10(atmo.sun_dir);
     if (mtn_gi_tex_ && std::abs(phase10 - mtn_gi_phase_) > 0.04f) {
         mtn_gi_phase_ = phase10;
@@ -2393,10 +2760,19 @@ void WorldObjects::update_and_render(
         glUniform3f(u_rwy_cool_, atmo.haze_cool.x, atmo.haze_cool.y, atmo.haze_cool.z);
         glUniform3f(u_rwy_warm_, atmo.haze_warm.x, atmo.haze_warm.y, atmo.haze_warm.z);
         glUniform1f(u_rwy_hd_, atmo.haze_density);
+        if (u_rwy_wet_ >= 0) glUniform1f(u_rwy_wet_, ground_wetness);
+        const bool rwy_rt_sh = (quality >= 2 && sun_sh_enabled_ && sun_sh_tex_ != 0);
+        if (u_rwy_sh_en_ >= 0) glUniform1i(u_rwy_sh_en_, rwy_rt_sh ? 1 : 0);
+        if (rwy_rt_sh) {
+            if (u_rwy_sh_vp_ >= 0) glUniformMatrix4fv(u_rwy_sh_vp_, 1, GL_FALSE, sun_sh_vp_.m);
+            if (u_rwy_sh_b_ >= 0) glUniform4f(u_rwy_sh_b_, sun_sh_bounds_.x, sun_sh_bounds_.y, sun_sh_bounds_.z, sun_sh_bounds_.w);
+            glBindTextureUnit(5, sun_sh_tex_);
+        }
         glBindTextureUnit(0, asph_tex_);
         glBindTextureUnit(1, grav_tex_);
         glBindTextureUnit(2, asph_nrm_);
         glBindTextureUnit(3, grav_nrm_);
+        glBindTextureUnit(4, env_t);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glEnable(GL_POLYGON_OFFSET_FILL);
@@ -2422,6 +2798,14 @@ void WorldObjects::update_and_render(
         glUniform1f(u_road_alt_, static_cast<float>(cam_alt_m));
         glUniform1f(u_road_ph_, phase10);
         glUniform1i(u_road_detail_tier_, base_rq);
+        if (u_road_wet_ >= 0) glUniform1f(u_road_wet_, ground_wetness);
+        const bool road_rt_sh = (quality >= 2 && sun_sh_enabled_ && sun_sh_tex_ != 0);
+        if (u_road_sh_en_ >= 0) glUniform1i(u_road_sh_en_, road_rt_sh ? 1 : 0);
+        if (road_rt_sh) {
+            if (u_road_sh_vp_ >= 0) glUniformMatrix4fv(u_road_sh_vp_, 1, GL_FALSE, sun_sh_vp_.m);
+            if (u_road_sh_b_ >= 0) glUniform4f(u_road_sh_b_, sun_sh_bounds_.x, sun_sh_bounds_.y, sun_sh_bounds_.z, sun_sh_bounds_.w);
+            glBindTextureUnit(5, sun_sh_tex_);
+        }
         glBindTextureUnit(0, asph_tex_);
         glBindTextureUnit(1, asph_nrm_);
         glBindTextureUnit(2, grav_tex_);
@@ -2453,6 +2837,14 @@ void WorldObjects::update_and_render(
         glBindTextureUnit(0, cat_bldg_alb_ ? cat_bldg_alb_ : bldg_alb_);
         glBindTextureUnit(1, cat_bldg_nrm_ ? cat_bldg_nrm_ : bldg_nrm_);
         if (mtn_gi_tex_) glBindTextureUnit(4, mtn_gi_tex_);
+        glBindTextureUnit(5, env_t);
+        const bool lm_rt_sh = (quality >= 2 && sun_sh_enabled_ && sun_sh_tex_ != 0);
+        if (u_lm_sh_en_ >= 0) glUniform1i(u_lm_sh_en_, lm_rt_sh ? 1 : 0);
+        if (lm_rt_sh) {
+            if (u_lm_sh_vp_ >= 0) glUniformMatrix4fv(u_lm_sh_vp_, 1, GL_FALSE, sun_sh_vp_.m);
+            if (u_lm_sh_b_ >= 0) glUniform4f(u_lm_sh_b_, sun_sh_bounds_.x, sun_sh_bounds_.y, sun_sh_bounds_.z, sun_sh_bounds_.w);
+            glBindTextureUnit(6, sun_sh_tex_);
+        }
         glBindVertexArray(lm_vao_);
         glDrawArrays(GL_TRIANGLES, 0, lm_vert_count_);
     }
@@ -2540,7 +2932,8 @@ void WorldObjects::update_and_render(
             cg.pos_yaw[0] = ce; cg.pos_yaw[1] = cy; cg.pos_yaw[2] = cn; cg.pos_yaw[3] = ag.cur_yaw;
             cg.scale_col[0] = ag.w; cg.scale_col[1] = ag.h; cg.scale_col[2] = ag.l; cg.scale_col[3] = ag.col_id;
         }
-        glNamedBufferSubData(car_ssbo_, 0, static_cast<GLsizeiptr>(car_gpu_buf_.size() * sizeof(CarGpu)), car_gpu_buf_.data());
+        car_ring_ = (car_ring_ + 1) % 3;
+        glNamedBufferSubData(car_ssbo_[car_ring_], 0, static_cast<GLsizeiptr>(car_gpu_buf_.size() * sizeof(CarGpu)), car_gpu_buf_.data());
 
         glUseProgram(traffic_prog_);
         glUniformMatrix4fv(u_car_vp_, 1, GL_FALSE, vp.m);
@@ -2550,7 +2943,7 @@ void WorldObjects::update_and_render(
         glUniform3f(u_car_warm_, atmo.haze_warm.x, atmo.haze_warm.y, atmo.haze_warm.z);
         glUniform1f(u_car_hd_, atmo.haze_density);
         glUniform1f(u_car_alt_, static_cast<float>(cam_alt_m));
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, car_ssbo_);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, car_ssbo_[car_ring_]);
         glBindVertexArray(car_vao_);
         glDrawElementsInstanced(GL_TRIANGLES, car_idx_count_, GL_UNSIGNED_INT, nullptr, static_cast<GLsizei>(car_gpu_buf_.size()));
     }
@@ -2563,22 +2956,45 @@ void WorldObjects::update_and_render(
         glUniform3f(u_car_warm_, atmo.haze_warm.x, atmo.haze_warm.y, atmo.haze_warm.z);
         glUniform1f(u_car_hd_, atmo.haze_density);
         glUniform1f(u_car_alt_, static_cast<float>(cam_alt_m));
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, lamp_ssbo_);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, lamp_ssbo_[active_lamp_]);
         glBindVertexArray(lamp_vao_);
         glDrawElementsInstanced(GL_TRIANGLES, lamp_idx_count_, GL_UNSIGNED_INT, nullptr, static_cast<GLsizei>(lamps_.size()));
     }
 
+    const auto set_building_lod_shader = [&](float start, float full, float fade_start, float end) {
+        glUseProgram(bldg_lod1_prog_);
+        glUniformMatrix4fv(u_bl1_vp_, 1, GL_FALSE, vp.m);
+        glUniform3f(u_bl1_cam_, static_cast<float>(cam_east_m), static_cast<float>(cam_alt_m), static_cast<float>(cam_north_m));
+        glUniform3f(u_bl1_sun_, atmo.sun_dir.x, atmo.sun_dir.y, atmo.sun_dir.z);
+        glUniform3f(u_bl1_cool_, atmo.haze_cool.x, atmo.haze_cool.y, atmo.haze_cool.z);
+        glUniform3f(u_bl1_warm_, atmo.haze_warm.x, atmo.haze_warm.y, atmo.haze_warm.z);
+        glUniform1f(u_bl1_hd_, atmo.haze_density);
+        glUniform1f(u_bl1_alt_, static_cast<float>(cam_alt_m));
+        glUniform1f(u_bl1_is_, start);
+        glUniform1f(u_bl1_ie_, full);
+        glUniform1f(u_bl1_fs_, fade_start);
+        glUniform1f(u_bl1_fe_, end);
+        glBindVertexArray(bldg_lod1_vao_);
+    };
+
     // 4b. Map-Wide Pre-Baked Exact-Polygon Populated Zones (streamed per region + 4km macro grid cull + Early-Z!)
     if (!city_regions_.empty()) {
-        ensure_city_regions_for_camera(cam_east_m, cam_north_m);
+        ensure_city_regions_for_camera(cam_east_m, cam_north_m, false, quality == 0 ? 256 * 1024 : 512 * 1024);
         static constexpr float kCityMaxD[5] = {10500.0f, 15000.0f, 17500.0f, 22500.0f, 28000.0f};
         static constexpr float kCityNear[5] = {  820.0f,   900.0f,  1350.0f,  2200.0f,  3500.0f};
-        float max_city_d = kCityMaxD[wq] * ds;
-        float near_cut   = kCityNear[wq] * std::clamp(ds, 0.80f, 1.05f);
+        const bool balanced_city = quality == 0 && wq == 0;
+        const float detail = balanced_city ? std::clamp(city_detail_headroom, 0.0f, 1.0f) : 0.0f;
+        const auto *camera_region = balanced_city
+            ? pack_->find_region_at(pack_->anchor_lat() + cam_north_m / pack_->anchor_m_lat(),
+                                    pack_->anchor_lon() + cam_east_m / pack_->anchor_m_lon())
+            : nullptr;
+        const float extra_city_m = 2350.0f + 650.0f * detail;
+        const float max_city_d = kCityMaxD[wq] * (balanced_city ? 1.0f : ds);
+        const float near_cut = balanced_city ? 580.0f : kCityNear[wq] * std::clamp(ds, 0.80f, 1.05f);
         float max_d2 = max_city_d * max_city_d;
         float near_cut2 = near_cut * near_cut;
 
-        struct VisChunk { uint32_t idx; float d2; };
+        struct VisChunk { uint32_t idx; float d2; bool must_draw = false; };
         struct CityBatch {
             std::vector<GLsizei> counts;
             std::vector<const void *> indices;
@@ -2619,29 +3035,58 @@ void WorldObjects::update_and_render(
                             }
                         }
                         if (!vis) continue;
-                        if (d2 <= near_cut2) near_ch.push_back({i, d2});
-                        else far_ch.push_back({i, d2});
+                        const float dy = ctr.y;
+                        const float material_d2 = balanced_city ? d2 + dy * dy : d2;
+                        if (material_d2 <= near_cut2) {
+                            near_ch.push_back({i, d2});
+                        } else {
+                            const float required = kBalancedCityCoverageM + ch.rad;
+                            far_ch.push_back({i, d2, balanced_city && d2 <= required * required});
+                        }
                     }
                 }
             }
-            if (near_ch.empty() && far_ch.empty()) continue;
+            const bool draw_distant = camera_region && camera_region->region_id == cr.region_id && cr.distant_buffer;
+            if (near_ch.empty() && far_ch.empty() && !draw_distant) continue;
             std::sort(near_ch.begin(), near_ch.end(), [](const VisChunk &a, const VisChunk &b) { return a.d2 < b.d2; });
-            std::sort(far_ch.begin(), far_ch.end(), [](const VisChunk &a, const VisChunk &b) { return a.d2 < b.d2; });
+            std::sort(far_ch.begin(), far_ch.end(), [](const VisChunk &a, const VisChunk &b) {
+                if (a.must_draw != b.must_draw) return a.must_draw;
+                return a.d2 < b.d2;
+            });
             // Per-frame index budget keeps dense megacities (Barcelona) within iGPU frame time
             // while pulling far-fade smoothly to the farthest included chunk distance.
             static constexpr size_t kCityMaxIdx[5] = {950000u, 1150000u, 2200000u, 6000000u, 9000000u};
-            const size_t max_city_idx = static_cast<size_t>(kCityMaxIdx[wq] * std::clamp(ds * ds, 0.50f, 1.15f));
-            const float close_coverage2 = wq == 0 && is_catalan_scenery_pack(cr.region_id) ? 1050.0f * 1050.0f : 0.0f;
+            const size_t max_city_idx = balanced_city ? 760000u :
+                static_cast<size_t>(kCityMaxIdx[wq] * std::clamp(ds * ds, 0.50f, 1.15f));
+            const size_t nearby_budget = max_city_idx - (balanced_city ? 110000u : 0u);
             size_t used_idx = 0;
             for (const VisChunk &vc : near_ch) used_idx += cr.chunks[vc.idx].index_count;
             float eff_far_d = max_city_d;
+            size_t extra_exact_indices = 0;
             if (!far_ch.empty()) {
                 size_t keep_far = 0;
                 for (; keep_far < far_ch.size(); ++keep_far) {
                     const uint32_t cnt = cr.chunks[far_ch[keep_far].idx].index_count;
-                    if (keep_far > 0 && used_idx + cnt > max_city_idx &&
-                        (far_ch[keep_far].d2 > close_coverage2 || used_idx + cnt > max_city_idx + 300000u)) break;
+                    if (!far_ch[keep_far].must_draw && keep_far > 0 && used_idx + cnt > nearby_budget) break;
                     used_idx += cnt;
+                }
+                // Fill the reserved draw budget with the existing baked silhouettes
+                // of outlying settlements. Keep the dense near-field chunk order.
+                if (balanced_city) {
+                    size_t distant_budget = max_city_idx - nearby_budget;
+                    size_t extra_city_budget = 120000u + static_cast<size_t>(300000.0f * detail);
+                    for (size_t i = keep_far; i < far_ch.size(); ++i) {
+                        const auto &chunk = cr.chunks[far_ch[i].idx];
+                        if (far_ch[i].d2 <= extra_city_m * extra_city_m && chunk.index_count <= extra_city_budget) {
+                            extra_city_budget -= chunk.index_count;
+                            extra_exact_indices += chunk.index_count;
+                        } else {
+                            if (far_ch[i].d2 < kDistantCityStart2 || chunk.is_urban ||
+                                chunk.index_count > distant_budget) continue;
+                            distant_budget -= chunk.index_count;
+                        }
+                        far_ch[keep_far++] = far_ch[i];
+                    }
                 }
                 if (keep_far < far_ch.size()) {
                     far_ch.resize(keep_far);
@@ -2699,6 +3144,14 @@ void WorldObjects::update_and_render(
                 glUniform2f(u_city_rscl_, cr.scl_e, cr.scl_n);
                 glUniform1i(u_city_atlas_mode_, use_cat_atlas ? 1 : 0);
                 glUniform1i(u_city_detail_tier_, wq);
+                if (u_city_wet_ >= 0) glUniform1f(u_city_wet_, ground_wetness);
+                const bool city_rt_sh = (quality >= 2 && sun_sh_enabled_ && sun_sh_tex_ != 0);
+                if (u_city_sh_en_ >= 0) glUniform1i(u_city_sh_en_, city_rt_sh ? 1 : 0);
+                if (city_rt_sh) {
+                    if (u_city_sh_vp_ >= 0) glUniformMatrix4fv(u_city_sh_vp_, 1, GL_FALSE, sun_sh_vp_.m);
+                    if (u_city_sh_b_ >= 0) glUniform4f(u_city_sh_b_, sun_sh_bounds_.x, sun_sh_bounds_.y, sun_sh_bounds_.z, sun_sh_bounds_.w);
+                    glBindTextureUnit(6, sun_sh_tex_);
+                }
                 glBindTextureUnit(0, use_cat_atlas ? cat_bldg_alb_ : bldg_alb_);
                 glBindTextureUnit(1, use_cat_atlas ? cat_bldg_nrm_ : bldg_nrm_);
                 glBindTextureUnit(2, use_cat_atlas ? cat_bldg_orm_ : bldg_orm_);
@@ -2723,8 +3176,92 @@ void WorldObjects::update_and_render(
                 glUniform4f(u_cfar_mb_, mtn_min_e, mtn_min_n, mtn_inv_e, mtn_inv_n);
                 glUniform2f(u_cfar_roff_, cr.off_e, cr.off_n);
                 glUniform2f(u_cfar_rscl_, cr.scl_e, cr.scl_n);
+                const bool use_cat_atlas = is_catalan_scenery_pack(cr.region_id);
+                glUniform1i(u_cfar_atlas_mode_, use_cat_atlas ? 1 : 0);
+                glUniform1f(u_cfar_material_end_, balanced_city ? 2050.0f + 650.0f * detail : 0.0f);
+                if (balanced_city) glBindTextureUnit(0, use_cat_atlas ? cat_bldg_alb_ : bldg_alb_);
                 glBindTextureUnit(4, mtn_gi_tex_);
                 draw_chunk_batch(far_ch, u_cfar_style_);
+            }
+
+            // Cover outlying dense blocks with the lightweight OSM footprint
+            // instances wherever the exact bake did not draw the block.
+            if (draw_distant) {
+                thread_local std::vector<int64_t> detailed_cells;
+                detailed_cells.clear();
+                const auto mark_detailed = [&](const std::vector<VisChunk> &chunks) {
+                    for (const auto &entry : chunks) {
+                        const auto &chunk = cr.chunks[entry.idx];
+                        const auto cx = static_cast<int32_t>(std::floor(chunk.ce / kCityCellM));
+                        const auto cy = static_cast<int32_t>(std::floor(chunk.cn / kCityCellM));
+                        detailed_cells.push_back(pack_tc(cx, cy));
+                    }
+                };
+                mark_detailed(near_ch);
+                mark_detailed(far_ch);
+                std::sort(detailed_cells.begin(), detailed_cells.end());
+
+                struct DistantDraw {
+                    const DistantCityCell *cell;
+                    float distance2;
+                };
+                thread_local std::vector<DistantDraw> visible_distant;
+                visible_distant.clear();
+                for (const auto &cell : cr.distant_cells) {
+                    const float dx = ((cell.x + 0.5f) * kCityCellM - static_cast<float>(cam_le)) * cr.scl_e;
+                    const float dn = ((cell.y + 0.5f) * kCityCellM - static_cast<float>(cam_ln)) * cr.scl_n;
+                    const float d2 = dx * dx + dn * dn;
+                    constexpr float outer_m = kDistantCityRadiusM + kCityCellM;
+                    if (d2 < 1250.0f * 1250.0f || d2 > outer_m * outer_m ||
+                        std::binary_search(detailed_cells.begin(), detailed_cells.end(), pack_tc(cell.x, cell.y))) continue;
+                    const Vec3 center{dx, cell.altitude_m - static_cast<float>(cam_alt_m) - d2 / (2.0f * 6378137.0f), -dn};
+                    const auto outside = [&](const Vec4 &plane) {
+                        return dot({plane.x, plane.y, plane.z}, center) + plane.w < -cell.radius_m;
+                    };
+                    if (std::any_of(frustum.planes, frustum.planes + 5, outside)) continue;
+                    visible_distant.push_back({&cell, d2});
+                }
+                std::sort(visible_distant.begin(), visible_distant.end(), [](const auto &a, const auto &b) {
+                    return a.distance2 < b.distance2;
+                });
+                thread_local std::vector<DrawCmd> distant_draws;
+                distant_draws.clear();
+                const uint32_t proxy_budget = 12000u + static_cast<uint32_t>(4500.0f * detail) -
+                    static_cast<uint32_t>(extra_exact_indices / bldg_lod1_base_cmd_.count);
+                // Keep part of the same instance budget for distant blocks
+                // instead of spending it all on the closest neighborhoods.
+                std::array<uint32_t, 3> band_budget{proxy_budget / 2, proxy_budget / 3,
+                                                   proxy_budget - proxy_budget / 2 - proxy_budget / 3};
+                constexpr std::array<uint32_t, 3> buildings_per_cell{72, 48, 30};
+                for (const auto &item : visible_distant) {
+                    const auto &cell = *item.cell;
+                    const size_t band = item.distance2 < 3800.0f * 3800.0f ? 0 :
+                                       (item.distance2 < 7000.0f * 7000.0f ? 1 : 2);
+                    const uint32_t count = std::min({cell.count, buildings_per_cell[band], band_budget[band]});
+                    if (count == 0) continue;
+                    distant_draws.push_back({bldg_lod1_base_cmd_.count, count, 0u, 0, cell.first});
+                    band_budget[band] -= count;
+                }
+                if (!distant_draws.empty()) {
+                    set_building_lod_shader(1275.0f, 1750.0f, kDistantCityRadiusM * 0.74f, kDistantCityRadiusM);
+                    glUniform1i(u_bl1_city_, 1);
+                    glUniform2f(u_bl1_city_offset_, cr.off_e, cr.off_n);
+                    glUniform2f(u_bl1_city_scale_, cr.scl_e, cr.scl_n);
+                    const bool use_cat_atlas = is_catalan_scenery_pack(cr.region_id);
+                    glUniform1i(u_bl1_atlas_mode_, use_cat_atlas ? 1 : 0);
+                    glUniform1f(u_bl1_material_end_, 5200.0f + 800.0f * detail);
+                    glBindTextureUnit(0, use_cat_atlas ? cat_bldg_alb_ : bldg_alb_);
+                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, cr.distant_buffer);
+                    if (distant_draws.size() > MAX_DISTANT_CITY_CMDS) distant_draws.resize(MAX_DISTANT_CITY_CMDS);
+                    distant_city_ring_ = (distant_city_ring_ + 1) % 3;
+                    glNamedBufferSubData(distant_city_cmd_[distant_city_ring_], 0,
+                                         static_cast<GLsizeiptr>(distant_draws.size() * sizeof(DrawCmd)),
+                                         distant_draws.data());
+                    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, distant_city_cmd_[distant_city_ring_]);
+                    glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr,
+                                                static_cast<GLsizei>(distant_draws.size()), 0);
+                    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+                }
             }
         }
     }
@@ -2806,23 +3343,15 @@ void WorldObjects::update_and_render(
         glBindVertexArray(bldg_vao_);
         glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr, 6, 0);
 
-        // 5c. Tier-1 Ultra-Fast 10-Tri Low-LOD Far City Blocks (b_rad*0.80 .. 22km -> ZERO disappearing cities!)
-        glUseProgram(bldg_lod1_prog_);
-        glUniformMatrix4fv(u_bl1_vp_, 1, GL_FALSE, vp.m);
-        glUniform3f(u_bl1_cam_, static_cast<float>(cam_east_m), static_cast<float>(cam_alt_m), static_cast<float>(cam_north_m));
-        glUniform3f(u_bl1_sun_, atmo.sun_dir.x, atmo.sun_dir.y, atmo.sun_dir.z);
-        glUniform3f(u_bl1_cool_, atmo.haze_cool.x, atmo.haze_cool.y, atmo.haze_cool.z);
-        glUniform3f(u_bl1_warm_, atmo.haze_warm.x, atmo.haze_warm.y, atmo.haze_warm.z);
-        glUniform1f(u_bl1_hd_, atmo.haze_density);
-        glUniform1f(u_bl1_alt_, static_cast<float>(cam_alt_m));
-        glUniform1f(u_bl1_is_, b_rad * 0.80f);
-        glUniform1f(u_bl1_ie_, b_rad);
-        glUniform1f(u_bl1_fs_, far_rad * 0.78f);
-        glUniform1f(u_bl1_fe_, far_rad);
+        // 5c. Reuse the far mesh for buildings outside the exact-polygon packs.
+        set_building_lod_shader(b_rad * 0.80f, b_rad, far_rad * 0.78f, far_rad);
+        glUniform1i(u_bl1_city_, 0);
+        glUniform1i(u_bl1_atlas_mode_, 0);
+        glUniform1f(u_bl1_material_end_, 5900.0f);
+        glBindTextureUnit(0, bldg_alb_);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, bldg_all_ssbo_);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, bldg_lod1_vis_ssbo_);
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, bldg_lod1_cmd_ssbo_);
-        glBindVertexArray(bldg_lod1_vao_);
         glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr, 1, 0);
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
     }

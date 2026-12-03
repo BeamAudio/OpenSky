@@ -26,6 +26,10 @@ from shapely.geometry.polygon import orient
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from protocol.pack_format import PackReader  # noqa: E402
+try:
+    from builder.bake_lighting import SUN_PHASES_10, sun_dir_enu  # noqa: E402
+except ImportError:  # pragma: no cover - direct script execution from builder/
+    from bake_lighting import SUN_PHASES_10, sun_dir_enu  # noqa: E402
 
 HEADER = struct.Struct('<4sIIIII')
 CHUNK = struct.Struct('<IIIiffff')
@@ -35,8 +39,6 @@ VERTEX = np.dtype([('pos', '<f4', 3), ('nrm', 'i1', 3), ('flags', 'u1'),
 COAST = [(42.288, 3.279), (42.126, 3.133), (41.955, 3.225), (41.919, 3.211),
          (41.894, 3.194), (41.888, 3.183), (41.865, 3.151)]
 EMPORDA = [(41.945, 3.145), (41.978, 3.090), (41.992, 3.110), (41.999, 3.073), (41.977, 3.004)]
-ZONE_LIMIT = {'coast': 50000, 'emporda': 50000, 'eixample': 50000, 'delta': 50000, 'pyrenees': 50000}
-
 MAX_EAVE_M = {
     'delta': 7.2,
     'emporda': 10.2,
@@ -261,6 +263,18 @@ def surface_vertices(faces, center, axis, eave, wall_template, roof_template, fi
         block = np.repeat(np.array([template], dtype=VERTEX), len(xyz))
         block['pos'] = xyz
         block['nrm'] = np.rint(normal * 127).clip(-127, 127).astype(np.int8)
+        # Re-derive the 10 solar-visibility bits for the new geometry instead of
+        # copying stale ones from the old flat roof. Sky AO and the 4-bit
+        # ray-traced night light are inherited from the source vertex because
+        # rebuilding the DSM/lamp bake here would be prohibitively expensive.
+        if int(template['bake']):
+            sun_bits = np.uint32(0)
+            for k, (az_deg, el_deg) in enumerate(SUN_PHASES_10):
+                se, su, sn = sun_dir_enu(az_deg, el_deg)
+                ndotl = normal[0] * se + normal[1] * su + (-normal[2]) * sn
+                if ndotl > 0.05:
+                    sun_bits |= np.uint32(3) << np.uint32(2 * k)
+            block['bake'] = (int(template['bake']) & np.uint32(0xFFF00000)) | sun_bits
         en = xyz[:, [0, 2]] - center
         if roof:
             block['uv'] = np.stack((en @ axis, en @ across), axis=1)
@@ -459,13 +473,13 @@ def refine(pack, city, output):
             end_v = old_chunks[j + 1][3] if j + 1 < chunk_count else vertex_count
             chunk_v, chunk_i = verts[first_v:end_v], inds[first_i:first_i + count]
             place = zone(lat0 + n / ml, lon0 + e / mn, y)
-            # Check per-building zone whenever chunk center is inside or near any historic zone
-            near_delta = (40.635 <= lat0 + n / ml <= 40.656 and 0.675 <= lon0 + e / mn <= 0.700)
-            if place or near_delta:
-                previous = sum(counts.values())
-                chunk_v, chunk_i = refine_chunk(chunk_v, chunk_i, place, counts, hero_en, lat0, lon0, ml, mn)
-                if place:
-                    place_totals[place] += sum(counts.values()) - previous
+            # Mixed chunks are common along village edges, so always evaluate
+            # each building's own zone (refine_chunk uses zone(...) with a None
+            # default) instead of trusting the chunk-center classification.
+            previous = sum(counts.values())
+            chunk_v, chunk_i = refine_chunk(chunk_v, chunk_i, None, counts, hero_en, lat0, lon0, ml, mn)
+            if place:
+                place_totals[place] += sum(counts.values()) - previous
             if len(chunk_v) != end_v - first_v or len(chunk_i) != count:
                 radius += 3.5
             new_chunks.append((urban, i_total, len(chunk_i), v_total, e, y, n, radius))

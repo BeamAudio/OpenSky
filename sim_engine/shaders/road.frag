@@ -5,6 +5,7 @@ layout(binding = 1) uniform sampler2D u_asphalt_nrm;
 layout(binding = 2) uniform sampler2D u_gravel_alb;
 layout(binding = 3) uniform sampler2D u_gravel_nrm;
 layout(binding = 4) uniform sampler2D u_refl_env;
+layout(binding = 5) uniform sampler2DShadow u_sun_shadow;
 
 uniform vec3 u_sun_dir;
 uniform vec3 u_haze_cool;
@@ -12,6 +13,30 @@ uniform vec3 u_haze_warm;
 uniform float u_haze_density;
 uniform float u_cam_alt_m;
 uniform int u_detail_tier = 1;
+uniform float u_wx_wetness = 0.0;
+uniform int u_sun_shadow_enable = 0;
+uniform mat4 u_sun_shadow_vp;
+uniform vec4 u_sun_shadow_bounds = vec4(0.0, 0.0, 540.0, 0.0);
+
+float sample_rt_sun_shadow(vec3 rel_pos, vec3 N, vec3 L) {
+    if (u_sun_shadow_enable == 0) return 1.0;
+    float d = length(rel_pos.xz - u_sun_shadow_bounds.xy);
+    float fade = 1.0 - smoothstep(u_sun_shadow_bounds.z * 0.78, u_sun_shadow_bounds.z * 0.96, d);
+    if (fade <= 0.01) return 1.0;
+    vec3 pb = rel_pos + N * (0.28 + 0.55 * (1.0 - max(0.0, dot(N, L)))) + L * 0.18;
+    vec4 sc = u_sun_shadow_vp * vec4(pb, 1.0);
+    vec3 suv = sc.xyz / max(1e-5, sc.w);
+    suv.xy = suv.xy * 0.5 + 0.5;
+    if (any(lessThan(suv.xy, vec2(0.002))) || any(greaterThan(suv.xy, vec2(0.998))) || suv.z <= 0.0 || suv.z >= 1.0) return 1.0;
+    const float t = 1.15 / 2048.0;
+    float pcf = 0.25 * (
+        texture(u_sun_shadow, vec3(suv.xy + vec2(-0.7, -0.4) * t, suv.z)) +
+        texture(u_sun_shadow, vec3(suv.xy + vec2( 0.7,  0.4) * t, suv.z)) +
+        texture(u_sun_shadow, vec3(suv.xy + vec2(-0.4,  0.7) * t, suv.z)) +
+        texture(u_sun_shadow, vec3(suv.xy + vec2( 0.4, -0.7) * t, suv.z))
+    );
+    return mix(1.0, mix(0.18, 1.0, pcf), fade);
+}
 
 in vec3 v_world_pos;
 in vec2 v_world_en;
@@ -142,7 +167,7 @@ void main() {
 
     // PRE-BAKED FIXED-SUN 10-TIME-OF-DAY SHADOWS + HEMISPHERE SKY AO + WARM STREET-CANYON BOUNCE GI!
     // Matches cdlod_terrain.frag & city_baked.frag identically so roads NEVER pop bright inside shadows!
-    float baked_sun = mix(0.14, 1.0, clamp(v_sun_vis, 0.0, 1.0));
+    float baked_sun = mix(0.14, 1.0, clamp(v_sun_vis, 0.0, 1.0)) * sample_rt_sun_shadow(v_world_pos, nrm, sdir);
     float baked_ao  = mix(0.38, 1.0, clamp(v_sky_ao, 0.0, 1.0));
 
     vec3 ldir = (sdir.y >= -0.025) ? sdir : normalize(vec3(-sdir.x, 0.55, -sdir.z));
@@ -155,16 +180,24 @@ void main() {
     // Warm sunlit wall-to-pavement multi-bounce GI in shaded town/village alleys
     vec3 bounce_gi = vec3(0.26, 0.20, 0.14) * ((1.0 - v_sky_ao) * day_t * 0.48);
 
+    float wet_f = clamp(u_wx_wetness, 0.0, 1.0);
+    float wet_puddle = 0.0;
+    if (wet_f > 0.02) {
+        wet_puddle = wet_f * (1.0 - is_verge) * clamp(0.35 + 0.65 * tire_track, 0.0, 1.0);
+        base *= mix(1.0, 0.62, wet_f * (1.0 - is_verge * 0.5));
+        rough = mix(rough, 0.07, wet_puddle);
+    }
+
     float ndl = max(0.0, dot(nrm, ldir));
     float ndv = max(0.001, dot(nrm, -view_dir));
     float spec = ggx_spec(nrm, -view_dir, ldir, rough, 0.045);
-    float fres = 0.04 + (1.0 - rough) * 0.34 * pow(1.0 - ndv, 4.0);
+    float fres = 0.04 + (1.0 - rough) * mix(0.34, 0.72, wet_puddle) * pow(1.0 - ndv, 4.0);
     vec3 refl = reflect(view_dir, nrm);
     vec2 ruv = vec2(atan(refl.z, refl.x) * (0.5 / 3.14159265) + 0.5, asin(clamp(refl.y, -1.0, 1.0)) * (1.0 / 3.14159265) + 0.5);
     vec3 env_r = textureLod(u_refl_env, ruv, rough * 5.2).rgb;
     vec3 lit = base * (amb_c * baked_ao + bounce_gi + sun_c * (ndl * baked_sun * mix(0.75, 1.0, baked_ao))) +
                sun_c * (spec * ndl * baked_sun * 0.72) +
-               env_r * (fres * baked_ao * 0.45 * mix(0.25, 1.0, day_t));
+               env_r * (fres * baked_ao * mix(0.45, 0.92, wet_puddle) * mix(0.25, 1.0, day_t));
 
     // RAZOR-SHARP PRE-BAKED RAY-TRACED NIGHT LOCAL LIGHTS (towns/villages) + Focused Periodic Streetlamp Cones & Cat's-Eyes on ALL Roads!
     vec3 emiss = vec3(0.0);
@@ -181,7 +214,7 @@ void main() {
         float pool     = max(rt_nl * (0.22 + 0.98 * lp_cone * edge_w), rural_w * lp_cone * edge_w);
         vec3 lamp_col  = mix(vec3(1.00, 0.56, 0.16), vec3(1.00, 0.86, 0.54), clamp(pool * 0.85 + lp_core * 0.5, 0.0, 1.0));
         // Drive illumination through textured asphalt/paint albedo + crisp specular tire-track glints (zero flat cream wash!)
-        float track_glint = (1.0 - rough) * (0.30 + 0.70 * tire_track) * lp_cone * (1.0 - is_verge);
+        float track_glint = (1.0 - rough) * (0.30 + 0.70 * tire_track + 0.45 * wet_puddle) * lp_cone * (1.0 - is_verge);
         emiss += (base * (3.10 * pool) + lamp_col * (0.09 * pool + 0.48 * track_glint + 0.65 * lp_core)) * lamp_col * night_t;
         // Crisp retro-reflective white/amber roadside cat's-eye studs on interurban highways & rural roads!
         float stud_d = (1.0 - smoothstep(0.006, 0.024, abs(across - (verge_edge - 0.05)))) *

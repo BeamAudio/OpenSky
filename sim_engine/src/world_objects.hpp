@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <optional>
 #include <string>
@@ -96,10 +97,21 @@ public:
         double cam_east_m, double cam_north_m, double cam_alt_m,
         const AtmosphereState &atmo, float time_sec, const Vec2 &wind_en_mps, GLuint refl_env_tex, int quality,
         int max_new_tree_cells = 1, int world_detail = -1,
-        float dist_scale = 1.0f, int road_quality = -1
+        float dist_scale = 1.0f, int road_quality = -1, float city_detail_headroom = 0.0f,
+        float ground_wetness = 0.0f
     );
     void cancel_road_stream();
     void set_anisotropy(int max_aniso);
+
+    // F3-only real-time 2048x2048 directional sun shadow map (zero cost on F1/F2).
+    void render_sun_shadow_map(
+        double cam_east_m, double cam_north_m, double cam_alt_m,
+        const Vec3 &cam_fwd_render, const AtmosphereState &atmo, int quality,
+        const std::function<void(GLuint prog, GLint u_model, GLint u_use_model)> &draw_extra_casters = nullptr
+    );
+    GLuint sun_shadow_tex() const { return sun_sh_enabled_ ? sun_sh_tex_ : 0; }
+    const Mat4 &sun_shadow_vp() const { return sun_sh_vp_; }
+    Vec4 sun_shadow_bounds() const { return sun_sh_enabled_ ? sun_sh_bounds_ : Vec4{0.0f, 0.0f, 540.0f, 0.0f}; }
 
     // Load a colored .glb (used by AircraftHud for C172S exterior & cockpit!)
     static bool load_colored_glb(const std::string &path, GlbMeshData &out, bool keep_cpu_geom = false);
@@ -118,6 +130,17 @@ public:
     }
     GLuint mtn_gi_tex() const { return mtn_gi_tex_; }
     Vec4 mtn_gi_bounds() const {
+        if (!pack_) return {0.0f, 0.0f, 1.0f, 1.0f};
+        return {
+            static_cast<float>(pack_->corridor_min_e()),
+            static_cast<float>(pack_->corridor_min_n()),
+            1.0f / static_cast<float>(std::max(1.0, pack_->corridor_span_e())),
+            1.0f / static_cast<float>(std::max(1.0, pack_->corridor_span_n()))
+        };
+    }
+    // F3-only near-ground foliage raymarching: 512x384 R32F corridor DEM (metres MSL).
+    GLuint dem_tex() const { return dem_ready_ ? dem_tex_ : 0; }
+    Vec4 dem_bounds() const {
         if (!pack_) return {0.0f, 0.0f, 1.0f, 1.0f};
         return {
             static_cast<float>(pack_->corridor_min_e()),
@@ -179,6 +202,11 @@ private:
         uint32_t vert_count = 0;
         float ce = 0.0f, cy = 0.0f, cn = 0.0f, rad = 0.0f;
     };
+    struct DistantCityCell {
+        int32_t x, y;
+        uint32_t first, count;
+        float altitude_m, radius_m;
+    };
     struct CityRegionGpu {
         std::string region_id, city_path;
         double lat_min = 0.0, lon_min = 0.0, lat_max = 0.0, lon_max = 0.0;
@@ -186,17 +214,23 @@ private:
         float off_e = 0.0f, off_n = 0.0f, scl_e = 1.0f, scl_n = 1.0f;
         int bldgs = 0;
         bool meta_loaded = false;
+        bool primary_city = true;
         uint64_t vert_file_off = 0, idx_file_off = 0;
         std::vector<CityChunkDiskMeta> disk_chunks;
         bool gpu_streamed = false;
         double stream_le = 1e18, stream_ln = 1e18;
         double stream_retry_time = 0.0;
-        GLuint vao = 0, vbo = 0, ebo = 0;
+        double complete_radius_m = 0.0;
+        GLuint vao = 0, vbo = 0, ebo = 0, distant_buffer = 0;
+        std::vector<DistantCityCell> distant_cells;
         std::vector<CityChunkInfo> chunks;
         std::unordered_map<int64_t, std::vector<uint32_t>> macro_grid;
         std::unordered_map<int64_t, uint8_t> dense_cells;
     };
     struct CityRegionData {
+        std::vector<BldgGpu> distant_buildings;
+        std::vector<DistantCityCell> distant_cells;
+        double complete_radius_m = 0.0;
         std::vector<uint8_t> vertices;
         std::vector<uint32_t> indices;
         std::vector<CityChunkInfo> chunks;
@@ -240,12 +274,15 @@ private:
     GLuint load_tex2d(const std::string &path, bool srgb, bool repeat = true);
     bool load_baked_cities(const std::string &pack_dir);
     bool load_city_region_meta(CityRegionGpu &cr);
-    static std::optional<CityRegionData> read_city_region(const CityRegionGpu &cr, double cam_le, double cam_ln);
+    static std::optional<CityRegionData> read_city_region(const PackReader &pack, const CityRegionGpu &cr,
+                                                       double cam_le, double cam_ln);
+    static void gather_distant_city(const PackReader &pack, const CityRegionGpu &cr,
+                                    double cam_le, double cam_ln, CityRegionData &data);
     void publish_city_region(CityRegionGpu &cr, CityRegionData &&data, double le, double ln, GLuint vbo, GLuint ebo);
     void reset_city_stream();
     void unload_city_region_gpu(CityRegionGpu &cr);
     void update_city_region_transforms();
-    void ensure_city_regions_for_camera(double cam_east_m, double cam_north_m, bool preload = false);
+    void ensure_city_regions_for_camera(double cam_east_m, double cam_north_m, bool preload = false, size_t upload_budget = 512 * 1024);
     bool is_dense_urban_en(double e, double n) const;
     std::vector<BldgGpu> build_buildings_cpu(const PackReader::WorldFrame &frame) const;
     std::vector<float> build_runways_cpu(const PackReader::WorldFrame &frame) const;
@@ -253,6 +290,7 @@ private:
     void upload_buildings_gpu(const std::vector<BldgGpu> &gpu_b);
     void upload_runways_gpu(const std::vector<float> &rv);
     void upload_landmarks_gpu(const std::vector<float> &lv);
+    void upload_corridor_dem(); // Re-uploads corridor DEM on world-frame reanchor (F3 foliage rays)
     GLuint create_runway_vao(GLuint vbo);
     GLuint create_landmark_vao(GLuint vbo);
     void build_car_mesh();
@@ -280,6 +318,9 @@ private:
     GLuint bldg_lod1_vao_ = 0, bldg_lod1_vbo_ = 0, bldg_lod1_ebo_ = 0;
     GLuint bldg_lod1_cmd_ssbo_ = 0, bldg_lod1_vis_ssbo_ = 0;
     DrawCmd bldg_lod1_base_cmd_{};
+    static constexpr size_t MAX_DISTANT_CITY_CMDS = 8192;
+    GLuint distant_city_cmd_[3]{0, 0, 0};
+    int distant_city_ring_ = 0;
     int total_bldgs_ = 0;
     int baked_city_bldgs_ = 0;
     GLuint bldg_alb_ = 0, bldg_nrm_ = 0, bldg_orm_ = 0, interior_tex_ = 0;
@@ -293,15 +334,19 @@ private:
     GLuint mtn_gi_tex_ = 0; // 512x384 RG8: R=50km mountain 10-TOD shadow, G=valley Sky AO (updated only on TOD shift!)
     float mtn_gi_phase_ = -10.0f;
     std::vector<uint8_t> mtn_gi_cpu_;
+    GLuint dem_tex_ = 0;            // 512x384 R32F corridor elevation (m MSL), F3 foliage raymarch only
+    bool dem_ready_ = false;        // false => dem_tex() reports 0 and F3 traced lighting stays off
+    const float *dem_cpu_ptr_ = nullptr; // world-frame DEM identity for lazy re-upload on reanchor
     bool baked_map_wide_ = false;
     GLint u_city_vp_ = -1, u_city_cam_ = -1, u_city_sun_ = -1, u_city_cool_ = -1, u_city_warm_ = -1, u_city_hd_ = -1, u_city_alt_ = -1, u_city_ph_ = -1, u_city_mb_ = -1, u_city_roff_ = -1, u_city_rscl_ = -1;
     GLint u_cfar_vp_ = -1, u_cfar_cam_ = -1, u_cfar_sun_ = -1, u_cfar_cool_ = -1, u_cfar_warm_ = -1, u_cfar_hd_ = -1, u_cfar_alt_ = -1, u_cfar_fs_ = -1, u_cfar_fe_ = -1, u_cfar_ph_ = -1, u_cfar_mb_ = -1, u_cfar_roff_ = -1, u_cfar_rscl_ = -1;
-    GLint u_city_style_ = -1, u_cfar_style_ = -1;
-    GLint u_city_atlas_mode_ = -1, u_city_detail_tier_ = -1;
+    GLint u_city_style_ = -1, u_cfar_style_ = -1, u_cfar_material_end_ = -1, u_cfar_atlas_mode_ = -1;
+    GLint u_city_atlas_mode_ = -1, u_city_detail_tier_ = -1, u_city_wet_ = -1;
 
     // Streamed real OpenStreetMap streets & avenues + moving 3D PBR traffic!
     GLuint road_prog_ = 0;
-    GLuint road_vao_ = 0, road_vbo_ = 0;
+    GLuint road_vao_ = 0, road_vbo_[2]{0, 0};
+    int active_road_ = 0;
     int road_vert_count_ = 0;
     double road_center_e_ = 1e12, road_center_n_ = 1e12;
     int road_last_q_ = -1;
@@ -311,12 +356,14 @@ private:
     float prev_traffic_t_ = -1.0f;
 
     GLuint traffic_prog_ = 0;
-    GLuint car_vao_ = 0, car_vbo_ = 0, car_ebo_ = 0, car_ssbo_ = 0;
+    GLuint car_vao_ = 0, car_vbo_ = 0, car_ebo_ = 0, car_ssbo_[3]{0, 0, 0};
+    int car_ring_ = 0;
     int car_idx_count_ = 0;
     std::vector<TrafficAgent> agents_;
     std::vector<CarGpu> car_gpu_buf_;
     int active_cars_ = 0;
-    GLuint lamp_vao_ = 0, lamp_vbo_ = 0, lamp_ebo_ = 0, lamp_ssbo_ = 0;
+    GLuint lamp_vao_ = 0, lamp_vbo_ = 0, lamp_ebo_ = 0, lamp_ssbo_[2]{0, 0};
+    int active_lamp_ = 0;
     int lamp_idx_count_ = 0;
     std::vector<CarGpu> lamps_;
 
@@ -332,15 +379,30 @@ private:
     GLuint asph_tex_ = 0, grav_tex_ = 0, asph_nrm_ = 0, grav_nrm_ = 0;
 
     // Cached GL uniform locations (ZERO per-frame glGetUniformLocation!)
-    GLint u_rwy_vp_ = -1, u_rwy_cam_ = -1, u_rwy_sun_ = -1, u_rwy_cool_ = -1, u_rwy_warm_ = -1, u_rwy_hd_ = -1;
-    GLint u_road_vp_ = -1, u_road_cam_ = -1, u_road_sun_ = -1, u_road_cool_ = -1, u_road_warm_ = -1, u_road_hd_ = -1, u_road_alt_ = -1, u_road_ph_ = -1, u_road_detail_tier_ = -1;
+    GLint u_rwy_vp_ = -1, u_rwy_cam_ = -1, u_rwy_sun_ = -1, u_rwy_cool_ = -1, u_rwy_warm_ = -1, u_rwy_hd_ = -1, u_rwy_wet_ = -1;
+    GLint u_road_vp_ = -1, u_road_cam_ = -1, u_road_sun_ = -1, u_road_cool_ = -1, u_road_warm_ = -1, u_road_hd_ = -1, u_road_alt_ = -1, u_road_ph_ = -1, u_road_detail_tier_ = -1, u_road_wet_ = -1;
     GLint u_car_vp_ = -1, u_car_cam_ = -1, u_car_sun_ = -1, u_car_cool_ = -1, u_car_warm_ = -1, u_car_hd_ = -1, u_car_alt_ = -1;
     GLint u_lm_vp_ = -1, u_lm_cam_ = -1, u_lm_sun_ = -1, u_lm_cool_ = -1, u_lm_warm_ = -1, u_lm_hd_ = -1, u_lm_alt_ = -1, u_lm_mb_ = -1;
     GLint u_cull_tot_ = -1, u_cull_max_ = -1, u_cull_max_l1_ = -1, u_cull_cam_ = -1, u_cull_dist_ = -1, u_cull_far_ = -1, u_cull_frust_ = -1;
     GLint u_bldg_vp_ = -1, u_bldg_cam_ = -1, u_bldg_sun_ = -1, u_bldg_cool_ = -1, u_bldg_warm_ = -1, u_bldg_hd_ = -1, u_bldg_alt_ = -1, u_bldg_fs_ = -1, u_bldg_fe_ = -1;
     GLint u_bsh_vp_ = -1, u_bsh_cam_ = -1, u_bsh_sun_ = -1, u_bsh_fs_ = -1, u_bsh_fe_ = -1;
+    GLint u_bl1_city_ = -1, u_bl1_city_offset_ = -1, u_bl1_city_scale_ = -1;
+    GLint u_bl1_atlas_mode_ = -1, u_bl1_material_end_ = -1;
     GLint u_bl1_vp_ = -1, u_bl1_cam_ = -1, u_bl1_sun_ = -1, u_bl1_cool_ = -1, u_bl1_warm_ = -1, u_bl1_hd_ = -1, u_bl1_alt_ = -1, u_bl1_is_ = -1, u_bl1_ie_ = -1, u_bl1_fs_ = -1, u_bl1_fe_ = -1;
 
+    // F3-only 2048x2048 real-time sun shadow map
+    GLuint sun_sh_fbo_ = 0, sun_sh_tex_ = 0;
+    GLuint sh_city_prog_ = 0, sh_bldg_prog_ = 0, sh_simple_prog_ = 0;
+    GLint u_shc_vp_ = -1, u_shc_cam_ = -1, u_shc_roff_ = -1, u_shc_rscl_ = -1;
+    GLint u_shb_vp_ = -1, u_shb_cam_ = -1;
+    GLint u_shs_vp_ = -1, u_shs_cam_ = -1, u_shs_model_ = -1, u_shs_use_model_ = -1;
+    GLint u_rwy_sh_en_ = -1, u_rwy_sh_vp_ = -1, u_rwy_sh_b_ = -1;
+    GLint u_road_sh_en_ = -1, u_road_sh_vp_ = -1, u_road_sh_b_ = -1;
+    GLint u_lm_sh_en_ = -1, u_lm_sh_vp_ = -1, u_lm_sh_b_ = -1;
+    GLint u_city_sh_en_ = -1, u_city_sh_vp_ = -1, u_city_sh_b_ = -1;
+    Mat4 sun_sh_vp_{};
+    Vec4 sun_sh_bounds_{0.0f, 0.0f, 540.0f, 0.0f};
+    bool sun_sh_enabled_ = false;
 };
 
 } // namespace nsim

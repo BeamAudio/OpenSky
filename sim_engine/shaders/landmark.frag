@@ -2,6 +2,8 @@
 layout(binding = 0) uniform sampler2D u_atlas_albedo;
 layout(binding = 1) uniform sampler2D u_atlas_normal;
 layout(binding = 4) uniform sampler2D u_mtn_gi;
+layout(binding = 5) uniform sampler2D u_refl_env;
+layout(binding = 6) uniform sampler2DShadow u_sun_shadow;
 
 uniform vec3 u_sun_dir;
 uniform vec3 u_haze_cool;
@@ -9,6 +11,29 @@ uniform vec3 u_haze_warm;
 uniform float u_haze_density;
 uniform float u_cam_alt_m;
 uniform vec4 u_mtn_bounds;
+uniform int u_sun_shadow_enable = 0;
+uniform mat4 u_sun_shadow_vp;
+uniform vec4 u_sun_shadow_bounds = vec4(0.0, 0.0, 540.0, 0.0);
+
+float sample_rt_sun_shadow(vec3 rel_pos, vec3 N, vec3 L) {
+    if (u_sun_shadow_enable == 0) return 1.0;
+    float d = length(rel_pos.xz - u_sun_shadow_bounds.xy);
+    float fade = 1.0 - smoothstep(u_sun_shadow_bounds.z * 0.78, u_sun_shadow_bounds.z * 0.96, d);
+    if (fade <= 0.01) return 1.0;
+    vec3 pb = rel_pos + N * (0.28 + 0.55 * (1.0 - max(0.0, dot(N, L)))) + L * 0.18;
+    vec4 sc = u_sun_shadow_vp * vec4(pb, 1.0);
+    vec3 suv = sc.xyz / max(1e-5, sc.w);
+    suv.xy = suv.xy * 0.5 + 0.5;
+    if (any(lessThan(suv.xy, vec2(0.002))) || any(greaterThan(suv.xy, vec2(0.998))) || suv.z <= 0.0 || suv.z >= 1.0) return 1.0;
+    const float t = 1.15 / 2048.0;
+    float pcf = 0.25 * (
+        texture(u_sun_shadow, vec3(suv.xy + vec2(-0.7, -0.4) * t, suv.z)) +
+        texture(u_sun_shadow, vec3(suv.xy + vec2( 0.7,  0.4) * t, suv.z)) +
+        texture(u_sun_shadow, vec3(suv.xy + vec2(-0.4,  0.7) * t, suv.z)) +
+        texture(u_sun_shadow, vec3(suv.xy + vec2( 0.4, -0.7) * t, suv.z))
+    );
+    return mix(1.0, mix(0.18, 1.0, pcf), fade);
+}
 
 in vec3 v_world_pos;
 in vec3 v_nrm;
@@ -62,6 +87,20 @@ void main() {
         vec3 r_alb = sample_lm_tile(cool_slate ? 3 : 0, 0, ruv, map_n);
         float r_luma = clamp(dot(r_alb, vec3(0.299, 0.587, 0.114)) / 0.22, 0.55, 1.45);
         base = mix(base * r_luma, r_alb, 0.45);
+        if (v_dist < 2200.0 && (map_n.x != 0.0 || map_n.y != 0.0)) {
+            vec3 dp1 = dFdx(v_world_pos);
+            vec3 dp2 = dFdy(v_world_pos);
+            vec2 duv1 = dFdx(ruv);
+            vec2 duv2 = dFdy(ruv);
+            vec3 dp2p = cross(dp2, nrm);
+            vec3 dp1p = cross(nrm, dp1);
+            vec3 T = dp2p * duv1.x + dp1p * duv2.x;
+            vec3 B = dp2p * duv1.y + dp1p * duv2.y;
+            float invm = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-8);
+            mat3 TBN = mat3(T * invm, B * invm, nrm);
+            vec3 mn = normalize(vec3(map_n.xy * 0.92, max(0.25, map_n.z)));
+            nrm = normalize(TBN * mn);
+        }
     }
 
     float win_x = abs(fract(horz * 0.145) - 0.5);
@@ -74,6 +113,7 @@ void main() {
     vec2 mtn_uv = clamp((v_world_en - u_mtn_bounds.xy) * u_mtn_bounds.zw, vec2(0.002), vec2(0.998));
     vec2 mtn_gi = texture(u_mtn_gi, mtn_uv).rg;
     float mtn_sun = mix(0.14, 1.0, mtn_gi.r);
+    mtn_sun = min(mtn_sun, sample_rt_sun_shadow(v_world_pos, nrm, sdir));
     float mtn_ao = mix(0.55, 1.0, mtn_gi.g);
 
     // Full Cook-Torrance GGX PBR + Sky/Ground Hemisphere IBL
@@ -102,7 +142,8 @@ void main() {
     vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
 
     vec3 refl = reflect(view_dir, nrm);
-    vec3 ibl_env = mix(gnd_amb, mix(u_haze_cool, u_haze_warm, pow(max(0.0, dot(refl, sdir)), 4.0) * 0.65), smoothstep(-0.15, 0.35, refl.y));
+    vec2 ruv = vec2(atan(refl.z, refl.x) * (0.5 / 3.14159265) + 0.5, asin(clamp(refl.y, -1.0, 1.0)) * (1.0 / 3.14159265) + 0.5);
+    vec3 ibl_env = textureLod(u_refl_env, ruv, rough * 5.2).rgb;
     vec3 F_ibl = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 4.0);
     vec3 lit = kD * base * (amb_c + sun_c * (ndl * mtn_sun)) + sun_c * (spec * ndl * mtn_sun) + ibl_env * F_ibl * (0.65 * day_t * mtn_ao);
 

@@ -3,6 +3,7 @@
 #include "aircraft_hud.hpp"
 #include "aircraft_session.hpp"
 #include "async_streamer.hpp"
+#include "graphics_settings.hpp"
 #include "flight_replay.hpp"
 #include "platform_io.hpp"
 #include "simulation_clock.hpp"
@@ -19,10 +20,31 @@
 #include <fstream>
 #include <future>
 #include <limits>
+#include <sstream>
 #include <string>
 #include <thread>
 
 namespace nsim {
+
+namespace {
+
+bool graphics_preset_check() {
+    constexpr int migrated[] = {0, 0, 1, 2};
+    for (int legacy = 0; legacy < 4; ++legacy) {
+        std::istringstream input("quality_preset " + std::to_string(legacy) +
+                                 "\nterrain_lod_percent 325\ncockpit_fov_deg 54\n");
+        const auto settings = read_graphics_settings(input);
+        if (settings.quality_preset != migrated[legacy] ||
+            settings.terrain_lod_percent != 325 || settings.cockpit_fov_deg != 54) return false;
+    }
+    std::istringstream current("version " + std::to_string(kGraphicsSettingsVersion) + "\nquality_preset 1\n");
+    std::istringstream empty;
+    const auto fresh = read_graphics_settings(empty);
+    return read_graphics_settings(current).quality_preset == 1 &&
+           fresh.quality_preset == 0 && fresh.terrain_lod_percent == kBalancedTerrainDistance;
+}
+
+} // namespace
 
 struct WeatherRuntimeCheck {
     static bool run(PackReader &pack) {
@@ -767,6 +789,7 @@ bool collision_and_damage_checks(const PackReader &pack) {
 } // namespace
 
 int run_runtime_checks(PackReader &pack, bool gpu, bool full_outlook) {
+    if (!graphics_preset_check()) { std::fprintf(stderr, "[RUNTIME] Graphics preset migration failed\n"); return 1; }
     if (!simulation_time_checks()) { std::fprintf(stderr, "[RUNTIME] Simulation calendar or clock check failed\n"); return 1; }
     if (!weather_surface_checks()) { std::fprintf(stderr, "[RUNTIME] Surface heating or moisture check failed\n"); return 1; }
     if (!warm_rain_budget_checks()) { std::fprintf(stderr, "[RUNTIME] Warm rain budget check failed\n"); return 1; }

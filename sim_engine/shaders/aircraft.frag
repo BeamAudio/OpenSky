@@ -35,6 +35,11 @@ uniform int u_native_output;
 uniform int u_aircraft_detail;
 uniform int u_rain_luts;
 uniform float u_output_exposure;
+uniform mat4 u_refl_vp;    // camera-relative world -> clip; projects reflected rays for F3 screen-space reflections
+uniform int u_ssr_enabled; // 1 only on F3 Ultra native cockpit with a real HDR backdrop (F1/F2 short-circuit)
+uniform int u_ac_ultra = 0;
+uniform vec3 u_sun_ac = vec3(0.0, 1.0, 0.0);
+uniform int u_ext_ssr_enabled = 0;
 
 in vec3 v_world_pos;
 in vec3 v_nrm;
@@ -371,6 +376,208 @@ float glass_crack_mask(vec2 uv, float crack, bool front_glass) {
     return clamp(max(max(ray_line, ring_line * 0.85), core) * env, 0.0, 1.0);
 }
 
+// --- F3-Ultra-only screen-space reflections -------------------------------------
+// Every texture fetch lives behind the uniform u_ssr_enabled branch; F1/F2 execute
+// none of it and keep the existing analytic sky/IBL paths bit-identical.
+float ssr_temporal_jitter() {
+    // Reuse the existing glass simulation-time uniform; no new texture or uniform needed.
+    return fract(0.5 + 0.5 * sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233)) + u_glass_weather.y * 19.73));
+}
+
+// Trace a single reflected ray against the reverse-Z HDR backdrop (sampler binding 7).
+// P = camera-relative world position, N = oriented normal, V = normalize(-P).
+// Returns rgb = linear HDR radiance, a = usable hit weight (0 -> caller keeps analytic env).
+vec4 ssr_trace(vec3 P, vec3 N, vec3 V, float roughness) {
+    if (u_ssr_enabled == 0) return vec4(0.0); // defensive: never fetch while disabled
+    vec3 R = reflect(-V, N);
+    float rl = length(R);
+    if (rl < 1e-3) return vec4(0.0);
+    R /= rl;
+
+    vec2 uv0 = (v_clip_pos.xy / max(1e-5, v_clip_pos.w)) * 0.5 + 0.5;
+    float start_d = mix(0.055, 0.16, clamp(roughness, 0.0, 1.0));
+    vec4 cs0 = u_refl_vp * vec4(P + R * start_d, 1.0);
+    if (cs0.w <= 1e-4) return vec4(0.0);
+    vec2 uvA = (cs0.xy / cs0.w) * 0.5 + 0.5;
+    if (any(lessThan(uvA, vec2(0.0))) || any(greaterThan(uvA, vec2(1.0)))) return vec4(0.0);
+    float dzA = cs0.z / cs0.w;
+
+    float far_d = 24.0;
+    vec4 cs1 = u_refl_vp * vec4(P + R * far_d, 1.0);
+    if (cs1.w <= 1e-4) return vec4(0.0);
+    vec2 uvB = (cs1.xy / cs1.w) * 0.5 + 0.5;
+    vec2 delta = uvB - uvA;
+    float dlen = length(delta);
+    if (dlen > 0.60) {
+        far_d *= 0.60 / max(dlen, 1e-4);
+        cs1 = u_refl_vp * vec4(P + R * far_d, 1.0);
+        if (cs1.w <= 1e-4) return vec4(0.0);
+        uvB = (cs1.xy / cs1.w) * 0.5 + 0.5;
+        delta = uvB - uvA;
+        dlen = length(delta);
+    }
+    if (dlen < 2e-4) return vec4(0.0);
+    float dzB = cs1.z / cs1.w;
+    // Reverse-Z infinite-far: depth = near / view_distance, so 1/depth is linear along a straight ray.
+    float invA = 1.0 / max(dzA, 1e-5);
+    float invB = 1.0 / max(dzB, 1e-5);
+    float j = ssr_temporal_jitter();
+
+    const int SSR_STEPS = 14;
+    float prev_t = 0.0;
+    bool hit = false;
+    float hit_t = 0.0;
+    for (int i = 1; i <= SSR_STEPS; ++i) {
+        float t = clamp((float(i) - 0.5 + j) / float(SSR_STEPS), 0.0, 1.0);
+        vec2 uv = clamp(uvA + delta * t, vec2(0.002), vec2(0.998));
+        float scene_z = textureLod(u_backdrop_tex, uv, 0.0).a;
+        if (scene_z > 1e-5) { // 0 = cleared sky / far plane: nothing solid to reflect
+            float ray_z = 1.0 / mix(invA, invB, t);
+            if (ray_z - scene_z < 0.0) { // ray travelled behind the recorded opaque surface
+                hit = true;
+                float lo = prev_t, hi = t;
+                for (int k = 0; k < 4; ++k) {
+                    float mid = 0.5 * (lo + hi);
+                    vec2 muv = clamp(uvA + delta * mid, vec2(0.002), vec2(0.998));
+                    float mz = textureLod(u_backdrop_tex, muv, 0.0).a;
+                    float mray = 1.0 / mix(invA, invB, mid);
+                    if (mz > 1e-5 && mray - mz < 0.0) hi = mid; else lo = mid;
+                }
+                hit_t = hi;
+                break;
+            }
+        }
+        prev_t = t;
+    }
+    if (!hit) return vec4(0.0);
+
+    vec2 hit_uv = clamp(uvA + delta * hit_t, vec2(0.002), vec2(0.998));
+    float glass_dist = length(hit_uv - uv0);
+    if (glass_dist < 0.005) return vec4(0.0); // reject self-hits right at the glass pixel
+    vec2 edge = min(hit_uv, 1.0 - hit_uv);
+    float edge_fade = smoothstep(0.0, 0.03, min(edge.x, edge.y));
+    float w = (1.0 - 0.45 * clamp(roughness, 0.0, 1.0)) *
+              smoothstep(0.005, 0.02, glass_dist) * edge_fade;
+    if (w <= 0.001) return vec4(0.0);
+    vec3 hdr = textureLod(u_backdrop_tex, hit_uv, 0.0).rgb;
+    return vec4(hdr, w);
+}
+
+// F3 Ultra exterior Screen-Space Reflections: traces 0.65m..650m into previous-frame world HDR,
+// rejecting near self-hits (< 5.5m) and projecting missed upward rays onto live clouds/sky.
+vec4 ssr_trace_exterior(vec3 P, vec3 N, vec3 V, float roughness) {
+    if (u_ext_ssr_enabled == 0) return vec4(0.0);
+    vec3 R = reflect(-V, N);
+    float rl = length(R);
+    if (rl < 1e-3) return vec4(0.0);
+    R /= rl;
+
+    float j = ssr_temporal_jitter();
+    const int EXT_STEPS = 16;
+    float prev_d = 0.65;
+    bool hit = false;
+    float hit_d = 0.0;
+    vec2 hit_uv = vec2(0.0);
+
+    for (int i = 1; i <= EXT_STEPS; ++i) {
+        float t = clamp((float(i) - 0.35 + 0.5 * j) / float(EXT_STEPS), 0.0, 1.0);
+        float d = mix(0.65, 650.0, t * t);
+        vec4 cs = u_refl_vp * vec4(P + R * d, 1.0);
+        if (cs.w <= 1e-4) { prev_d = d; continue; }
+        vec2 uv = (cs.xy / cs.w) * 0.5 + 0.5;
+        if (any(lessThan(uv, vec2(0.002))) || any(greaterThan(uv, vec2(0.998)))) {
+            prev_d = d;
+            continue;
+        }
+        float scene_z = textureLod(u_backdrop_tex, uv, 0.0).a;
+        if (scene_z > 1e-5 && d > 5.5) {
+            float ray_z = cs.z / cs.w;
+            if (ray_z - scene_z < 0.0) {
+                hit = true;
+                float lo = prev_d, hi = d;
+                vec2 buv = uv;
+                for (int k = 0; k < 3; ++k) {
+                    float mid = 0.5 * (lo + hi);
+                    vec4 mcs = u_refl_vp * vec4(P + R * mid, 1.0);
+                    if (mcs.w > 1e-4) {
+                        vec2 muv = clamp((mcs.xy / mcs.w) * 0.5 + 0.5, vec2(0.002), vec2(0.998));
+                        float mz = textureLod(u_backdrop_tex, muv, 0.0).a;
+                        float mray = mcs.z / mcs.w;
+                        if (mz > 1e-5 && mray - mz < 0.0) { hi = mid; buv = muv; } else { lo = mid; }
+                    } else {
+                        lo = mid;
+                    }
+                }
+                hit_d = hi;
+                hit_uv = buv;
+                break;
+            }
+        }
+        prev_d = d;
+    }
+
+    if (hit && hit_d >= 5.5) {
+        vec2 edge = min(hit_uv, 1.0 - hit_uv);
+        float edge_fade = smoothstep(0.0, 0.045, min(edge.x, edge.y));
+        float w = (1.0 - 0.55 * clamp(roughness, 0.0, 1.0)) * smoothstep(5.5, 14.0, hit_d) * edge_fade;
+        if (w <= 0.001) return vec4(0.0);
+        return vec4(textureLod(u_backdrop_tex, hit_uv, 0.0).rgb, w);
+    }
+
+    if (R.y > -0.02) {
+        vec4 cs_sky = u_refl_vp * vec4(P + R * 900.0, 1.0);
+        if (cs_sky.w > 1e-4) {
+            vec2 suv = (cs_sky.xy / cs_sky.w) * 0.5 + 0.5;
+            if (all(greaterThan(suv, vec2(0.01))) && all(lessThan(suv, vec2(0.99)))) {
+                float sz = textureLod(u_backdrop_tex, suv, 0.0).a;
+                if (sz <= 1e-5) {
+                    vec2 edge = min(suv, 1.0 - suv);
+                    float edge_fade = smoothstep(0.0, 0.08, min(edge.x, edge.y));
+                    float w = (1.0 - 0.65 * clamp(roughness, 0.0, 1.0)) * edge_fade * 0.72;
+                    return vec4(textureLod(u_backdrop_tex, suv, 0.0).rgb, w);
+                }
+            }
+        }
+    }
+    return vec4(0.0);
+}
+
+// Analytical aircraft-local self-shadowing (high wing, fuselage, vertical tail) + joint cavity AO for F3 Ultra.
+vec2 ac_self_shadow(vec3 p, vec3 ldir_ac) {
+    float cav = 1.0;
+    // Wing-root & under-wing strut attachment cavity
+    float wr_d = length(vec2(abs(p.x) - 0.58, p.y - 0.52));
+    cav *= mix(0.68, 1.0, smoothstep(0.08, 0.34, wr_d));
+    // Main wheel-pant & cowling chin crease
+    float pant_d = length(vec2(abs(p.x) - 0.92, p.y + 0.95));
+    cav *= mix(0.76, 1.0, smoothstep(0.10, 0.35, pant_d));
+
+    float sh = 1.0;
+    if (ldir_ac.y > 0.04) {
+        // High-wing shadow onto fuselage sides, struts, gear, and lower cowling
+        if (p.y < 0.60) {
+            float t_w = (0.62 - p.y) / max(0.08, ldir_ac.y);
+            if (t_w > 0.04 && t_w < 4.5) {
+                vec3 hw = p + ldir_ac * t_w;
+                float wx = 1.0 - smoothstep(5.05, 5.55, abs(hw.x));
+                float wz = smoothstep(-1.62, -1.35, hw.z) * (1.0 - smoothstep(-0.18, 0.08, hw.z));
+                sh = min(sh, 1.0 - 0.72 * wx * wz);
+            }
+        }
+        // Vertical tail fin penumbra onto horizontal stabilizer
+        if (abs(p.x) > 0.05 && p.y > -0.10 && p.y < 1.40 && p.z > 1.75) {
+            float t_f = abs(p.x) / max(0.08, abs(ldir_ac.x));
+            if (t_f > 0.03 && t_f < 2.2 && sign(ldir_ac.x) != sign(p.x)) {
+                vec3 hf = p + ldir_ac * t_f;
+                float fy = smoothstep(0.10, 0.32, hf.y) * (1.0 - smoothstep(1.25, 1.50, hf.y));
+                float fz = smoothstep(2.00, 2.25, hf.z) * (1.0 - smoothstep(3.15, 3.40, hf.z));
+                sh = min(sh, 1.0 - 0.58 * fy * fz);
+            }
+        }
+    }
+    return vec2(sh, cav);
+}
+
 void main() {
     vec4 tex = (u_is_interior > 0.5 && u_aircraft_detail > 0) ? texture(u_albedo_tex, v_uv, -0.25) : texture(u_albedo_tex, v_uv);
     vec3 base = tex.rgb * v_col.rgb * u_base_tint.rgb;
@@ -406,6 +613,14 @@ void main() {
             float sky_t = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
             vec3 env_refl = mix(u_haze_warm * 0.52, u_haze_cool * 1.25, smoothstep(0.30, 0.85, sky_t));
             float fresnel = 0.032 + 0.32 * (omv2 * omv2);
+            if (u_ssr_enabled != 0) {
+                vec4 ssr = ssr_trace(v_world_pos, N, V, 0.20);
+                if (ssr.a > 0.0) {
+                    // Fresnel-weighted real-world reflection for cover glass (hangar, terrain, sky).
+                    float w = clamp(ssr.a * (0.30 + 0.70 * (fresnel / 0.36)) * (0.35 + 0.65 * daylight), 0.0, 0.72);
+                    env_refl = mix(env_refl, ssr.rgb, w);
+                }
+            }
             vec3 H = normalize(V + L);
             float sun_glint = pow(max(0.0, dot(N, H)), 128.0) * daylight * smoothstep(0.0, 0.25, dot(N, L));
             vec3 ar_tint = vec3(0.46, 0.62, 0.78) * (0.04 + 0.06 * daylight);
@@ -461,6 +676,13 @@ void main() {
                     float sky_t = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
                     vec3 sky_env = mix(u_haze_warm * 0.45, u_haze_cool * 1.15, smoothstep(0.30, 0.85, sky_t));
                     environment = mix(vec3(0.08, 0.09, 0.11), sky_env, daylight) * (0.35 + 0.55 * (1.0 - roughness));
+                    if (u_ssr_enabled != 0) {
+                        vec4 ssr = ssr_trace(v_world_pos, N, V, roughness);
+                        if (ssr.a > 0.0) {
+                            environment = mix(environment, ssr.rgb * (0.90 + 0.10 * daylight),
+                                              clamp(ssr.a * (0.35 + 0.45 * reflect_mask) * daylight, 0.0, 0.70));
+                        }
+                    }
                 } else {
                     vec2 ruv = vec2(atan(R.z, R.x) * (0.5 / 3.14159265) + 0.5,
                                     asin(clamp(R.y, -1.0, 1.0)) * (1.0 / 3.14159265) + 0.5);
@@ -502,6 +724,13 @@ void main() {
             vec3 R = reflect(-V, N);
             float sky_t = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
             vec3 sky_env = mix(u_haze_warm * 0.45, u_haze_cool * 1.15, smoothstep(0.35, 0.85, sky_t));
+            if (u_ssr_enabled != 0) {
+                vec4 ssr = ssr_trace(v_world_pos, N, V, 0.16);
+                if (ssr.a > 0.0) {
+                    float w = clamp(ssr.a * (0.25 + 0.75 * (fresnel / 0.32)) * (0.30 + 0.70 * daylight), 0.0, 0.68);
+                    sky_env = mix(sky_env, ssr.rgb * (0.92 + 0.08 * daylight), w);
+                }
+            }
             float sun_fwd = pow(max(0.0, dot(-V, L)), 12.0) * daylight;
             float dash_bounce = (u_cabin_glass == 2) ? ((1.0 - smoothstep(0.04, 0.48, v_uv.y)) * 0.028 * daylight) : 0.0;
             vec3 dry_col = sky_env * (0.28 + 0.72 * daylight)
@@ -708,6 +937,14 @@ void main() {
                         textureLod(u_backdrop_tex, clamp(refr_uv - blur_r, vec2(0.002), vec2(0.998)), 0.0).rgb);
                     refr_hdr = mix(refr_hdr, film_hdr, clamp((film_sheet - 0.25) * 0.65 * (1.0 - drop_alpha), 0.0, 0.55));
                 }
+                if (u_ssr_enabled != 0) {
+                    vec4 ssr = ssr_trace(v_world_pos, N, V, 0.24);
+                    if (ssr.a > 0.0) {
+                        // Fresnel-weighted screen-space reflection blended into the live refraction.
+                        float w = clamp(ssr.a * (0.20 + 0.80 * max(water_fresnel, fresnel * 0.5)), 0.0, 0.55) * film_vis;
+                        refr_hdr = mix(refr_hdr, ssr.rgb * (0.85 + 0.15 * daylight), w);
+                    }
+                }
                 // Dark total-internal-reflection drop rim + crystal-clear wavy water lens + liquid specular glint (ZERO milky veil!)
                 float rim_tint = smoothstep(0.65, 0.96, clamp(length(drop_nrm), 0.0, 1.0)) * 0.50 * drop_alpha;
                 float sheet_edge_hl = smoothstep(0.38, 0.96, sheet_slope) * film_sheet * (1.0 - drop_alpha);
@@ -853,9 +1090,43 @@ void main() {
         paint *= (1.0 - seam * 0.34 - riv_z * 0.14);
         liv_rough = clamp(liv_rough + seam * 0.25, 0.08, 0.94);
 
+        if (u_ac_ultra != 0) {
+            // Analytical panel-seam bevel, rivet dimple, and subtle aluminum stressed-skin undulation
+            vec3 dpdx = dFdx(v_world_pos);
+            vec3 dpdy = dFdy(v_world_pos);
+            float h_panel = -seam * 0.0022 - riv_z * 0.0010 +
+                sin(z * 11.5) * cos(ax * 13.0) * 0.00028 * (1.0 - glare_pad);
+            float dhdx = dFdx(h_panel);
+            float dhdy = dFdy(h_panel);
+            vec3 r1 = cross(dpdy, nrm);
+            vec3 r2 = cross(nrm, dpdx);
+            float det = dot(dpdx, r1);
+            if (abs(det) > 1e-8) {
+                vec3 surf_grad = sign(det) * (dhdx * r1 + dhdy * r2);
+                nrm = normalize(abs(det) * nrm - surf_grad * 1.35);
+            }
+        }
+
         base = paint;
         rough = liv_rough;
         metal = liv_metal;
+    }
+
+    // F3 Ultra exterior glazing & chrome prop spinner material refinement on C172_Details_CCBY
+    float ext_is_glass = 0.0;
+    if (u_ac_ultra != 0 && u_is_interior < 0.5 && u_livery < 0.5) {
+        bool in_cabin_win = (v_ac_pos.y > 0.06 && v_ac_pos.z > -2.35 && v_ac_pos.z < 0.95 && abs(v_ac_pos.x) < 0.70);
+        bool dark_pane = (tex.r < 0.35 && tex.g < 0.35 && tex.b < 0.42 && v_col.r < 0.45);
+        if (in_cabin_win && dark_pane) {
+            ext_is_glass = 1.0;
+            base = vec3(0.025, 0.038, 0.052);
+            rough = 0.045;
+            metal = 0.12;
+        } else if (v_ac_pos.z < -3.32 && length(v_ac_pos.xy) < 0.28) {
+            base = mix(base, vec3(0.86, 0.89, 0.93), 0.78);
+            rough = 0.055;
+            metal = 0.96;
+        }
     }
 
     // Exterior / visible high-wing & cowling rime ice + wet rain sheen!
@@ -949,17 +1220,52 @@ void main() {
     vec3 refl = reflect(-V, nrm);
     vec2 ruv = vec2(atan(refl.z, refl.x) * (0.5 / 3.14159265) + 0.5, asin(clamp(refl.y, -1.0, 1.0)) * (1.0 / 3.14159265) + 0.5);
     vec3 ibl_env = textureLod(u_refl_env, ruv, rough * 5.6).rgb;
+    vec4 ext_ssr = vec4(0.0);
+    if (u_ac_ultra != 0 && u_is_interior < 0.5 && u_ext_ssr_enabled != 0) {
+        ext_ssr = ssr_trace_exterior(v_world_pos, nrm, V, rough);
+        if (ext_ssr.a > 0.0) {
+            ibl_env = mix(ibl_env, ext_ssr.rgb, clamp(ext_ssr.a * 0.85, 0.0, 0.85));
+        }
+    }
     vec3 F_ibl = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 4.0);
     float ibl_w = mix(0.95, 0.34, u_is_interior);
 
     // Extra glossy Fresnel reflection + procedural windshield crack on exterior cabin glass (never on interior CockpitPropVeil!)
-    float is_glass = (u_is_interior < 0.5 && u_base_tint.a < 0.94 && u_base_tint.a > 0.25) ? 1.0 : 0.0;
+    float is_glass = (u_is_interior < 0.5 && ((u_base_tint.a < 0.94 && u_base_tint.a > 0.25) || ext_is_glass > 0.5)) ? 1.0 : 0.0;
     float glass_fres = is_glass * (0.14 + 0.72 * pow(1.0 - ndv, 3.5));
     float ext_crack = (is_glass > 0.5 && u_dmg_extra.y > 0.02) ? glass_crack_mask(v_uv, u_dmg_extra.y, true) : 0.0;
 
-    vec3 lit = kD * base * (amb_c * ao + sun_c * (ndl * ao)) +
-               sun_c * (spec * ndl * 0.80) +
-               ibl_env * (F_ibl * ibl_w + vec3(glass_fres * 0.95)) +
+    float ext_sh = 1.0;
+    float ext_cav = 1.0;
+    if (u_ac_ultra != 0 && u_is_interior < 0.5) {
+        vec2 sh_cav = ac_self_shadow(v_ac_pos, normalize(u_sun_ac));
+        ext_sh = sh_cav.x;
+        ext_cav = sh_cav.y;
+    }
+
+    vec3 cc_spec = vec3(0.0);
+    vec3 cc_ibl = vec3(0.0);
+    if (u_ac_ultra != 0 && u_is_interior < 0.5 && (u_livery > 0.5 || ext_is_glass > 0.5)) {
+        float cc_rough = (ext_is_glass > 0.5) ? 0.04 : 0.085;
+        float cca = cc_rough * cc_rough;
+        float cca2 = cca * cca;
+        float ccdn = ndh * ndh * (cca2 - 1.0) + 1.0;
+        float ccD = cca2 / (3.14159265 * ccdn * ccdn + 1e-5);
+        float cck = (cc_rough + 1.0) * (cc_rough + 1.0) * 0.125;
+        float ccG = (ndv / (ndv * (1.0 - cck) + cck)) * (max(0.001, ndl) / (max(0.001, ndl) * (1.0 - cck) + cck));
+        float F_cc = 0.045 + 0.955 * pow(1.0 - max(0.0, dot(H, V)), 5.0);
+        cc_spec = sun_c * clamp((ccD * ccG * F_cc) / (4.0 * ndv * max(0.001, ndl) + 1e-4), 0.0, 8.0) * ndl * ext_sh * 0.65;
+        float F_cc_ibl = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+        vec3 sharp_env = textureLod(u_refl_env, ruv, cc_rough * 3.0).rgb;
+        if (ext_ssr.a > 0.0) {
+            sharp_env = mix(sharp_env, ext_ssr.rgb, clamp(ext_ssr.a * 0.90, 0.0, 0.90));
+        }
+        cc_ibl = sharp_env * F_cc_ibl * mix(0.65, 1.15, ext_is_glass) * ext_cav;
+    }
+
+    vec3 lit = kD * base * (amb_c * ao * ext_cav + sun_c * (ndl * ao * ext_sh)) +
+               sun_c * (spec * ndl * 0.80 * ext_sh) + cc_spec + cc_ibl +
+               ibl_env * (F_ibl * ibl_w * ext_cav + vec3(glass_fres * 0.95)) +
                base * u_emissive_col;
     lit = mix(lit, vec3(0.85, 0.90, 0.95) * (0.35 + 0.65 * day_t), ext_crack * 0.85);
     frag_color = vec4(native_display_color(lit), clamp(alpha + glass_fres * 0.35 + ext_crack * 0.75, 0.0, 1.0));

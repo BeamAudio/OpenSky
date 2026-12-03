@@ -7,3 +7,9 @@ baseurl: "/OpenSky"
 lang: en
 plugins:
   - jekyll-sitemap
+
+defaults:
+  - scope:
+      path: "googlee9e5993c757f7288.html"
+    values:
+      sitemap: false

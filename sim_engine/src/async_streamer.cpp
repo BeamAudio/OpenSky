@@ -6,6 +6,12 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace nsim {
 
@@ -189,6 +195,7 @@ bool AsyncTerrainStreamer::init(const PackReader *pack, int worker_count, OrthoF
         staging_[i].state.store(StageState::FREE, std::memory_order_relaxed);
     }
 
+    fade_epoch_sec_ = PlatformWindow::now_sec();
     stop_.store(false);
     int nw = (worker_count > 0) ? std::clamp(worker_count, 1, 10) : 3;
     for (int i = 0; i < nw; i++) {
@@ -308,6 +315,9 @@ void AsyncTerrainStreamer::limit_workers(bool limited) {
 }
 
 void AsyncTerrainStreamer::worker_loop(int index) {
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
     while (!stop_.load(std::memory_order_relaxed)) {
         uint64_t best_key = UINT64_MAX;
         float best_prio = 0.0f;
@@ -381,6 +391,7 @@ void AsyncTerrainStreamer::worker_loop(int index) {
         }
 
         staging_[free_slot].generation = job_gen;
+        staging_[free_slot].priority = best_prio;
         fill_staging_slot(staging_[free_slot], best_key, *frame);
         if (!gen_still_live()) {
             // Re-anchor or transition invalidation happened mid-build: discard cleanly.
@@ -391,16 +402,6 @@ void AsyncTerrainStreamer::worker_loop(int index) {
         }
         staging_[free_slot].state.store(StageState::READY, std::memory_order_release);
     }
-}
-
-bool AsyncTerrainStreamer::coarse_root_ready() const {
-    static const QuadKey kRoot[5] = {
-        {0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {1, 0, 1}, {1, 1, 1}
-    };
-    for (const QuadKey &qk : kRoot) {
-        if (key_to_slot_.find(qk.pack()) == key_to_slot_.end()) return false;
-    }
-    return true;
 }
 
 void AsyncTerrainStreamer::prewarm_coarse(const Vec3 &sun_dir) {
@@ -415,13 +416,14 @@ void AsyncTerrainStreamer::prewarm_coarse(const Vec3 &sun_dir) {
             }
         }
     }
-    // Wait synchronously only for L0+L1 (5 pages covering the entire 163.84 km world, ~200 ms)
-    // so startup and sector transitions never freeze; L2 pages stream immediately behind asynchronously.
+    // The pinned root already covers the whole view. Stream the child
+    // pages behind it while the player enters the scene.
+    const uint64_t root = QuadKey{0, 0, 0}.pack();
     sync_flushing_.store(true, std::memory_order_relaxed);
     double deadline = PlatformWindow::now_sec() + 3.0;
-    while (!coarse_root_ready() && PlatformWindow::now_sec() < deadline) {
+    while (!key_to_slot_.contains(root) && PlatformWindow::now_sec() < deadline) {
         pump_gpu_uploads(-10.0f, NUM_STAGING, 20.0);
-        if (coarse_root_ready()) break;
+        if (key_to_slot_.contains(root)) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(4));
     }
     pump_gpu_uploads(-10.0f, NUM_STAGING, 20.0);
@@ -532,12 +534,20 @@ void AsyncTerrainStreamer::refine_online_pages(double now_sec) {
     });
     {
         std::lock_guard<std::mutex> lk(req_mtx_);
+        const auto missing_pages = std::count_if(pending_reqs_.begin(), pending_reqs_.end(), [&](const auto &request) {
+            return !key_to_slot_.contains(request.first);
+        });
+        // Refresh arriving PNOA tiles without letting rebuilt resident
+        // pages occupy the workers needed for new terrain ahead.
+        const bool loading_terrain = missing_pages >= 16;
+        const int max_refreshes = loading_terrain ? 1 : 12;
+        if (loading_terrain) next_imagery_refine_sec_ = now_sec + 0.45;
         int queued = 0;
         for (const auto &request : candidates) {
             if (inflight_active_.contains(request.key)) continue;
             queue_request(pending_reqs_, pending_req_heap_, request.key, request.priority);
             pending_req_frame_[request.key] = cur_frame_;
-            if (++queued == 12) break;
+            if (++queued == max_refreshes) break;
         }
     }
     req_cv_.notify_all();
@@ -785,8 +795,17 @@ int AsyncTerrainStreamer::find_resident(uint64_t key, float now_sec, float *out_
         if (importance > 0.0f) slots_[idx].last_importance = importance;
     }
     if (out_fade) {
-        float t = std::clamp((now_sec - slots_[idx].ready_time_sec) / std::max(0.05f, slots_[idx].fade_dur_sec), 0.0f, 1.0f);
-        *out_fade = t * t * (3.0f - 2.0f * t);
+        if (slots_[idx].first_drawn_time_sec < -5.0f) {
+            *out_fade = 1.0f;
+        } else {
+            const float wall_t = static_cast<float>(PlatformWindow::now_sec() - fade_epoch_sec_);
+            if (slots_[idx].first_drawn_time_sec < 0.0f && touch_lru) {
+                slots_[idx].first_drawn_time_sec = wall_t;
+            }
+            const float ref_t = (slots_[idx].first_drawn_time_sec >= 0.0f) ? slots_[idx].first_drawn_time_sec : wall_t;
+            float t = std::clamp((wall_t - ref_t) / std::max(0.05f, slots_[idx].fade_dur_sec), 0.0f, 1.0f);
+            *out_fade = t * t * (3.0f - 2.0f * t);
+        }
     }
     return idx;
 }
@@ -892,7 +911,8 @@ int AsyncTerrainStreamer::allocate_cache_slice(
     slots_[victim].generation = target_gen;
     slots_[victim].last_used_frame = cur_frame_;
     slots_[victim].ready_time_sec = instant_fade ? -10.0f : now_sec;
-    slots_[victim].fade_dur_sec = 0.18f + static_cast<float>(fh) * (0.12f / 65535.0f);
+    slots_[victim].first_drawn_time_sec = instant_fade ? -10.0f : -1.0f;
+    slots_[victim].fade_dur_sec = 0.42f + static_cast<float>(fh) * (0.26f / 65535.0f);
     slots_[victim].last_importance = 0.0f;
     slots_[victim].pinned = (qk.lod <= 2);
     slots_[victim].imagery = {};
@@ -918,30 +938,42 @@ void AsyncTerrainStreamer::pump_gpu_uploads(float now_sec, int max_uploads, doub
         }
     }
 
-    // 2. Frame-time-budgeted DMA uploader (also drains staged async-transition pages cleanly).
+    // 2. Priority-ordered frame-time-budgeted DMA uploader (parents before children, highest priority first).
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     const uint64_t act_gen = active_gen_.load(std::memory_order_acquire);
     const uint64_t pend_gen = pending_gen_.load(std::memory_order_acquire);
-    const int start_idx = static_cast<int>((cur_frame_ * 7u) % NUM_STAGING);
-    for (int k = 0; k < NUM_STAGING && uploaded < max_uploads; k++) {
-        if (uploaded > 0 && (PlatformWindow::now_sec() - t0) * 1000.0 >= budget_ms) break;
-        const int i = (start_idx + k) % NUM_STAGING;
-        if (staging_[i].state.load(std::memory_order_acquire) != StageState::READY) continue;
+    const float wall_fade_t = (now_sec < 0.0f) ? -10.0f : static_cast<float>(t0 - fade_epoch_sec_);
 
+    int ready_slots[NUM_STAGING]{};
+    int ready_count = 0;
+    for (int i = 0; i < NUM_STAGING; ++i) {
+        if (staging_[i].state.load(std::memory_order_acquire) != StageState::READY) continue;
         const uint64_t sgen = staging_[i].generation;
-        const bool is_active = (sgen == act_gen);
-        const bool is_pending = (pend_gen != 0 && sgen == pend_gen);
-        if (!is_active && !is_pending) {
+        if (sgen != act_gen && (pend_gen == 0 || sgen != pend_gen)) {
             staging_[i].key = UINT64_MAX;
             staging_[i].generation = 0;
             staging_[i].state.store(StageState::FREE, std::memory_order_release);
             req_cv_.notify_one();
             continue;
         }
+        ready_slots[ready_count++] = i;
+    }
+    std::sort(ready_slots, ready_slots + ready_count, [&](int a, int b) {
+        const uint8_t la = QuadKey::unpack(staging_[a].key).lod;
+        const uint8_t lb = QuadKey::unpack(staging_[b].key).lod;
+        if (la != lb) return la < lb;
+        return staging_[a].priority > staging_[b].priority;
+    });
+
+    for (int k = 0; k < ready_count && uploaded < max_uploads; ++k) {
+        if (uploaded > 0 && (PlatformWindow::now_sec() - t0) * 1000.0 >= budget_ms) break;
+        const int i = ready_slots[k];
+        const uint64_t sgen = staging_[i].generation;
+        const bool is_pending = (pend_gen != 0 && sgen == pend_gen);
 
         uint64_t key = staging_[i].key;
         int slice = allocate_cache_slice(
-            key, now_sec, sgen, is_pending ? pending_key_to_slot_ : key_to_slot_, is_pending);
+            key, wall_fade_t, sgen, is_pending ? pending_key_to_slot_ : key_to_slot_, is_pending);
 
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, staging_[i].pbo);
         glTextureSubImage3D(height_arr_, 0, 0, 0, slice, HEIGHT_N, HEIGHT_N, 1, GL_RED, GL_FLOAT, reinterpret_cast<const void *>(layout_.height));

@@ -55,13 +55,19 @@ public:
         const WeatherSnapshot *baked = nullptr,
         const Vec2 *cloud_steer_wind_en_mps = nullptr,
         const LocalAirSample *local_air = nullptr,
-        WeatherSource source = WeatherSource::Default
+        WeatherSource source = WeatherSource::Default,
+        const Vec3 &ground_albedo = {0.18f, 0.16f, 0.12f},
+        float water_frac = 0.0f,
+        float cam_agl = 150.0f
     );
     void reset_temporal_history() {
         history_valid_ = post_history_valid_ = prev_camera_valid_ = false;
         cloud_filter_time_ = -1.0;
     }
-    void update_reflection_map_if_needed(double sim_time_sec);
+    void update_reflection_map_if_needed(double sim_time_sec,
+                                         const Vec3 &ground_albedo = {0.18f, 0.16f, 0.12f},
+                                         float water_frac = 0.0f,
+                                         float cam_agl = 150.0f);
 
     void begin_scene_pass();
     // Fill the pixels left open by opaque terrain and scenery.
@@ -89,6 +95,16 @@ public:
     const AtmosphereState &atmo() const { return atmo_; }
     GLuint refl_env_tex() const { return refl_env_tex_; }
     GLuint world_hdr_tex() const { return post_history_tex_[1 - post_ping_]; }
+    const Mat4 &prev_vp() const { return prev_vp_; }
+    bool post_history_valid() const { return post_history_valid_; }
+    Vec3 prev_cam_delta(double cam_e, double cam_n, double cam_alt) const {
+        if (!prev_camera_valid_) return {0.0f, 0.0f, 0.0f};
+        return {
+            static_cast<float>(cam_e - prev_cam_east_m_),
+            static_cast<float>(cam_alt - prev_cam_alt_m_),
+            static_cast<float>(-(cam_n - prev_cam_north_m_))
+        };
+    }
     int scene_w() const { return scene_w_; }
     int scene_h() const { return scene_h_; }
     int cloud_w() const { return cloud_w_; }
@@ -119,7 +135,13 @@ private:
     GLint u_post_exp_ = -1, u_post_sun_uv_ = -1, u_post_warm_ = -1;
     GLint u_post_inv_vp_ = -1, u_post_prev_vp_ = -1, u_post_camera_delta_ = -1;
     GLint u_post_history_valid_ = -1, u_post_aa_mode_ = -1;
+    // F3 solver-driven cloud-shadow uniforms (post pass).
+    GLint u_post_cam_en_ = -1, u_post_cam_alt_ = -1, u_post_sun_dir_ = -1;
+    GLint u_post_cloud_base_ = -1, u_post_cloud_cov_ = -1, u_post_cloud_advect_ = -1;
+    GLint u_post_frame_phase_ = -1, u_post_cloud_shadow_enable_ = -1;
+    GLint u_post_atmo_dom_ = -1, u_post_local_dom_ = -1, u_post_field_blend_ = -1;
     GLint u_refl_sun_ = -1, u_refl_cool_ = -1, u_refl_warm_ = -1, u_refl_lit_ = -1, u_refl_sh_ = -1, u_refl_cov_ = -1, u_refl_precip_ = -1;
+    GLint u_refl_gnd_ = -1, u_refl_water_ = -1, u_refl_agl_ = -1;
 
     GLuint scene_fbo_ = 0;
     GLuint scene_col_ = 0;
@@ -129,11 +151,14 @@ private:
 
     GLuint refl_fbo_ = 0;
     GLuint refl_env_tex_ = 0;
+    int refl_w_ = 0, refl_h_ = 0;
     Vec3 refl_last_sun_{0.0f, -2.0f, 0.0f};
     float refl_last_cov_ = -1.0f;
     float refl_last_precip_ = -1.0f;
     Vec3 refl_last_cool_{-2.0f, 0.0f, 0.0f}, refl_last_warm_{-2.0f, 0.0f, 0.0f};
     Vec3 refl_last_cloud_lit_{-2.0f, 0.0f, 0.0f}, refl_last_cloud_shadow_{-2.0f, 0.0f, 0.0f};
+    Vec3 refl_last_gnd_{0.18f, 0.16f, 0.12f};
+    float refl_last_water_ = -1.0f;
     double refl_last_update_t_ = -1e9;
 
     GLuint cloud_fbo_[2]{};

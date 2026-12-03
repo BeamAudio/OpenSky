@@ -20,6 +20,26 @@ uniform vec3 u_camera_delta; // Current aircraft origin minus previous origin in
 uniform int u_history_valid;
 uniform int u_aa_mode; // 0 = spatial FXAA, 1 = balanced TAA, 2 = crisp TAA
 
+// F3 (Ultra) only: project every opaque surface toward the sun into the published
+// cloud column slice and recover Beer-Lambert transmittance. Applying this here,
+// after opaque geometry and before the cloud composite, keeps terrain/roads/
+// buildings/vegetation/aircraft on one authoritative shadow (shader AGENTS.md #2).
+layout(binding = 6) uniform sampler2DArray u_atmo_field;
+layout(binding = 7) uniform sampler2DArray u_prev_atmo_field;
+layout(binding = 8) uniform sampler2DArray u_atmo_local_field;
+layout(binding = 9) uniform sampler2DArray u_prev_atmo_local_field;
+uniform vec2 u_cam_en;
+uniform float u_cam_alt_m;
+uniform vec3 u_sun_dir;
+uniform vec2 u_cloud_advect;
+uniform vec4 u_atmo_domain;
+uniform vec4 u_atmo_local_domain;
+uniform float u_field_blend;
+uniform float u_cloud_cov;
+uniform float u_cloud_base_m;
+uniform float u_frame_phase;
+uniform int u_cloud_shadow_enable;
+
 // Blender / Godot AgX Filmic Tonemapper (clean golden highlight rolloff, zero blown-out neon whites!)
 vec3 agx_tonemap(vec3 val) {
     val = max(val, vec3(0.0));
@@ -97,6 +117,69 @@ vec4 reconstruct_cloud(float scene_depth) {
     return mix(cloud, filtered / wsum, crest_mask);
 }
 
+// --- F3 solver-driven cloud shadows -----------------------------------------
+// Mirrors the R0/R1 sampling contract of clouds_qres.frag (same slice, same
+// half-texel inset, same field crossfade) without pulling in that whole shader.
+const float CLOUD_COLUMN_SLICE = 10.0;
+
+vec2 cs_weather_uv(vec2 p_en, vec2 size) {
+    vec2 q = clamp((p_en - u_atmo_domain.xy) * u_atmo_domain.zw, 0.0, 1.0);
+    return (q * (size - 1.0) + 0.5) / size;
+}
+
+float cs_local_weight(vec2 p_en, vec2 size, out vec2 luv) {
+    luv = vec2(0.5);
+    if (u_atmo_local_domain.z <= 0.0 || u_atmo_local_domain.w <= 0.0) return 0.0;
+    vec2 q = (p_en - u_atmo_local_domain.xy) * u_atmo_local_domain.zw;
+    if (any(lessThan(q, vec2(0.0))) || any(greaterThan(q, vec2(1.0)))) return 0.0;
+    luv = (q * (size - 1.0) + 0.5) / size;
+    vec2 edge_m = min(q, 1.0 - q) / u_atmo_local_domain.zw;
+    return smoothstep(600.0, 2200.0, min(edge_m.x, edge_m.y));
+}
+
+float cs_field_r(sampler2DArray current, sampler2DArray previous, vec3 uv) {
+    float r = textureLod(current, uv, 0.0).r;
+    if (u_field_blend >= 1.0) return r;
+    return mix(textureLod(previous, uv, 0.0).r, r, u_field_blend);
+}
+
+float cs_column(vec2 p_en) {
+    if (u_atmo_domain.z <= 0.0 || u_atmo_domain.w <= 0.0) return 0.0;
+    vec2 asz = vec2(textureSize(u_atmo_field, 0).xy);
+    vec2 lsz = vec2(textureSize(u_atmo_local_field, 0).xy);
+    vec2 luv;
+    float lw = cs_local_weight(p_en, lsz, luv);
+    vec2 ruv = cs_weather_uv(p_en, asz);
+    float coarse = cs_field_r(u_atmo_field, u_prev_atmo_field, vec3(ruv, CLOUD_COLUMN_SLICE));
+    if (lw >= 0.999)
+        return cs_field_r(u_atmo_local_field, u_prev_atmo_local_field, vec3(luv, CLOUD_COLUMN_SLICE));
+    if (lw <= 0.0) return coarse;
+    return mix(coarse, cs_field_r(u_atmo_local_field, u_prev_atmo_local_field,
+                                  vec3(luv, CLOUD_COLUMN_SLICE)), lw);
+}
+
+float cs_shadow(vec2 world_en, float world_alt) {
+    float sun_up = max(u_sun_dir.y, 0.10);
+    // Travel from the shaded surface up to the cloud base along the sun ray.
+    float t = clamp((max(u_cloud_base_m, 120.0) - world_alt) / sun_up, 0.0, 14000.0);
+    vec2 sun_en = vec2(u_sun_dir.x, -u_sun_dir.z); // render -Z is world North
+    vec2 p = world_en + sun_en * t + u_cloud_advect;
+    // Penumbra grows with cloud-base distance; four rotating taps approximate
+    // the spatial extent of the real volumetric cloud without a second raymarch.
+    float pen = clamp(t * 0.010, 40.0, 320.0);
+    float a = u_frame_phase * 6.2831853;
+    float c = cos(a), s = sin(a);
+    float cover = cs_column(p);
+    cover = mix(cover, cs_column(p + vec2(c, s) * pen), 0.25);
+    cover = mix(cover, cs_column(p + vec2(-s, c) * pen), 0.25);
+    cover = mix(cover, cs_column(p + vec2(-c, -s) * pen), 0.25);
+    cover = mix(cover, cs_column(p + vec2(s, -c) * pen), 0.25);
+    float threshold = mix(0.66, 0.24, clamp(u_cloud_cov, 0.06, 0.96));
+    float umbra = smoothstep(threshold - 0.03, threshold + 0.17, cover);
+    float sun_vis = clamp((u_sun_dir.y + 0.08) / 0.24, 0.0, 1.0);
+    return 1.0 - umbra * mix(0.20, 0.55, clamp(cover, 0.0, 1.0)) * sun_vis;
+}
+
 void main() {
     // The resolve runs on the same grid as the scene. Fetch exact neighbours
     // for the anti-aliasing clamp and use interpolation for diagonal FXAA taps.
@@ -138,6 +221,36 @@ void main() {
         vec3 sharpened = scene + (scene - neighborhood) * (sharpen_amount * (1.0 - strength));
         scene = clamp(sharpened, nb_lo - vec3(0.012), nb_hi + vec3(0.012));
     }
+    // F3: authoritative solver-driven cloud shadow + screen-space contact AO on opaque geometry.
+    // Sky pixels (d_here == 0) have no surface and stay unshadowed. This runs
+    // before the cloud composite so the volumetric clouds keep their own light.
+    if (u_cloud_shadow_enable == 1 && d_here > 0.000001) {
+        vec2 ndc = v_uv * 2.0 - 1.0;
+        vec4 wp = u_inv_vp * vec4(ndc, d_here, 1.0);
+        vec3 rel = wp.xyz / max(1e-6, wp.w);
+        float dist_m = length(rel);
+        if (dist_m < 1200.0) {
+            float ao_occ = 0.0;
+            float rad_px = clamp(12.0 / max(1.0, sqrt(dist_m * 0.14)), 2.5, 14.0);
+            vec2 texel = 1.0 / max(vec2(1.0), vec2(textureSize(u_scene_depth, 0)));
+            float ang0 = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+            for (int k = 0; k < 2; ++k) {
+                float a = ang0 + float(k) * 1.5707963;
+                vec2 offs = vec2(cos(a), sin(a)) * (rad_px * texel * (0.45 + 0.55 * float(k)));
+                float sd_pos = min(textureLod(u_scene_depth, clamp(v_uv + offs, vec2(0.001), vec2(0.999)), 0.0).r, d_here * 1.28);
+                float sd_neg = min(textureLod(u_scene_depth, clamp(v_uv - offs, vec2(0.001), vec2(0.999)), 0.0).r, d_here * 1.28);
+                float cav = max(0.0, 0.5 * (sd_pos + sd_neg) - d_here) / max(1e-5, d_here);
+                ao_occ += smoothstep(0.004, 0.08, cav);
+            }
+            float ao_f = 1.0 - clamp(ao_occ * 0.24, 0.0, 0.44) * (1.0 - smoothstep(450.0, 1200.0, dist_m));
+            scene *= mix(vec3(ao_f), vec3(0.84, 0.90, 1.0) * ao_f + vec3(0.16, 0.10, 0.0) * ao_f, 0.15);
+        }
+        vec2 world_en = u_cam_en + vec2(rel.x, -rel.z);
+        float csh = cs_shadow(world_en, u_cam_alt_m + rel.y);
+        // Sky-tinted cloud umbra keeps sunlit highlights crisp while shadows take cool sky fill
+        vec3 umbra_tint = mix(vec3(0.82, 0.89, 1.02) * csh, vec3(csh), 0.45);
+        scene *= umbra_tint;
+    }
     vec4 cld = reconstruct_cloud(d_here);
 
     // clouds_qres.frag already stops rays conservatively at static terrain depth;
@@ -153,6 +266,24 @@ void main() {
         float sky = 1.0 - smoothstep(0.000015, 0.0002, d_here);
         hdr += u_haze_warm * (radial * radial * sky * (1.0 - cld.a * 0.78) *
                               u_sun_uv_vis.z * u_sun_uv_vis.w * 0.08);
+        if (u_cloud_shadow_enable == 1 && radius < 0.55) {
+            // F3 occlusion-marched volumetric sun shafts (crepuscular god rays)
+            vec2 ray_step = (u_sun_uv_vis.xy - v_uv) * (1.0 / 6.0) * 0.85;
+            vec2 ruv = v_uv;
+            float shaft = 0.0;
+            float decay = 1.0;
+            for (int r = 0; r < 6; ++r) {
+                ruv += ray_step;
+                if (any(lessThan(ruv, vec2(0.002))) || any(greaterThan(ruv, vec2(0.998)))) break;
+                float rd = textureLod(u_scene_depth, ruv, 0.0).r;
+                float rc = textureLod(u_cloud_tex, ruv, 0.0).a;
+                float open_sky = (1.0 - smoothstep(0.00001, 0.00015, rd)) * (1.0 - rc * 0.78);
+                shaft += open_sky * decay;
+                decay *= 0.82;
+            }
+            float shaft_mask = smoothstep(0.55, 0.05, radius) * (1.0 - cld.a * 0.65);
+            hdr += u_haze_warm * (shaft * 0.022 * shaft_mask * u_sun_uv_vis.z * u_sun_uv_vis.w);
+        }
     }
 
     // Subpixel-jitter temporal AA with depth-tested reprojection. History is
@@ -198,6 +329,21 @@ void main() {
         }
     }
     out_history = vec4(hdr, d_here);
+
+    if (u_cloud_shadow_enable == 1) {
+        // Subtle linear-HDR optical highlight bloom for F3 sun glints, water, and strobes
+        vec2 btexel = 2.6 / max(vec2(1.0), vec2(textureSize(u_scene_tex, 0)));
+        vec3 bloom_acc = vec3(0.0);
+        const vec2 b_offs[4] = vec2[4](
+            vec2( 0.707,  0.707), vec2(-0.707,  0.707), vec2( 0.707, -0.707), vec2(-0.707, -0.707)
+        );
+        for (int b = 0; b < 4; ++b) {
+            vec3 bs = textureLod(u_scene_tex, clamp(v_uv + b_offs[b] * btexel, vec2(0.001), vec2(0.999)), 0.0).rgb;
+            float bl = dot(bs, vec3(0.2126, 0.7152, 0.0722));
+            bloom_acc += bs * max(0.0, bl - 1.35) / max(0.001, bl);
+        }
+        hdr += (bloom_acc * 0.25) * 0.09;
+    }
 
     // Troy Sobotka 6th-order AgX polynomial ALREADY outputs display-encoded sRGB!
     vec3 srgb = agx_tonemap(hdr * u_exposure);

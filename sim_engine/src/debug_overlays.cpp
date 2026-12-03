@@ -543,8 +543,8 @@ void AircraftAndHud::render_debug_overlays(float w, float h, float top, const Re
     if (view.promo_mode == PromoInspectMode::LoadBalancing) {
         panel(px, top_y, pw, 168.0f * scale, yellow, 0.92f);
         big_hdr(px, top_y, pw, "LOAD BALANCER", view.promo_stage, yellow);
-        static constexpr const char *kTier[4] = {"F1 LOW", "F2 BALANCED", "F3 HIGH", "F4 ULTRA"};
-        const int qi = std::clamp(view.quality, 0, 3);
+        static constexpr const char *kTier[3] = {"F1 BALANCED", "F2 HIGH", "F3 ULTRA"};
+        const int qi = std::clamp(view.quality, 0, 2);
         const double fps = view.cur_fps;
         const Vec3 fps_col = (fps >= 56.0) ? green : (fps >= 42.0 ? yellow : red);
         std::snprintf(line, sizeof(line), "%.1f FPS", fps);

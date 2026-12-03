@@ -29,6 +29,8 @@ inline constexpr std::array kWindshieldFxPresets{
     WindshieldFxPreset{"Ultra", 512, 320},
 };
 inline constexpr int kWindshieldFxPresetCount = static_cast<int>(kWindshieldFxPresets.size());
+inline constexpr int kBalancedTerrainDistance = 275;
+inline constexpr int kGraphicsSettingsVersion = 2;
 
 inline constexpr const WindshieldFxPreset &windshield_fx_preset(int quality) {
     return kWindshieldFxPresets[std::clamp(quality, 0, kWindshieldFxPresetCount - 1)];
@@ -40,7 +42,7 @@ struct GraphicsSettings {
     // 0 = spatial FXAA, 1 = balanced TAA, 2 = crisp TAA.
     int aa_mode = 1;
     // Multiplier for terrain mesh LOD transition distances (50..450%).
-    int terrain_lod_percent = 300;
+    int terrain_lod_percent = kBalancedTerrainDistance;
     // Render the cockpit after scene reconstruction at output resolution.
     bool cockpit_native = true;
     bool terrain_streaming = true;
@@ -56,7 +58,7 @@ struct GraphicsSettings {
     int head_motion_mode = 2; // 0 = Off, 1 = Subtle, 2 = Realistic (G-inertia, turn-look, touchdown jolt)
     int audio_volume_percent = 85; // 0..100 master audio level
     int atmosphere_clarity = 0; // 0 = Crisp VFR, 1 = Natural, 2 = Hazy
-    int quality_preset = 1; // 0 = Low, 1 = Medium, 2 = High, 3 = Ultra
+    int quality_preset = 0; // 0 = Balanced (adaptive 60 FPS), 1 = High, 2 = Ultra
     bool show_flight_hud = false;
     int display_mode = 0; // 0 = Windowed, 1 = Fullscreen, 2 = Fullscreen windowed
     bool vsync = kLaptopVsync;
@@ -93,7 +95,7 @@ inline void clamp_graphics_settings(GraphicsSettings &settings) {
     settings.head_motion_mode = std::clamp(settings.head_motion_mode, 0, 2);
     settings.audio_volume_percent = std::clamp(settings.audio_volume_percent, 0, 100);
     settings.atmosphere_clarity = std::clamp(settings.atmosphere_clarity, 0, 2);
-    settings.quality_preset = std::clamp(settings.quality_preset, 0, 3);
+    settings.quality_preset = std::clamp(settings.quality_preset, 0, 2);
     settings.display_mode = std::clamp(settings.display_mode, 0, 2);
     settings.fps_limit = settings.fps_limit <= 0 ? 0 : std::clamp(settings.fps_limit, 24, 240);
     settings.yoke_deadzone_pct = std::clamp(settings.yoke_deadzone_pct, 0, 20);
@@ -101,46 +103,50 @@ inline void clamp_graphics_settings(GraphicsSettings &settings) {
 }
 
 inline void apply_graphics_profile(GraphicsSettings &settings, int profile_id) {
-    // All presets keep the cockpit at native output resolution.
-    profile_id = std::clamp(profile_id, 0, 3);
+    // Balanced (0) uses adaptive resolution (36..100%) targeting 60 FPS & cool temps on iGPUs;
+    // High (1) and Ultra (2) unlock dedicated-GPU 3D assets, POM, and native/SSAA resolution.
+    profile_id = std::clamp(profile_id, 0, 2);
     settings.quality_preset = profile_id;
     settings.cockpit_native = true;
     if (profile_id == 0) {
-        settings.pixel_percent = 40;
-        settings.aa_mode = 0;
-        settings.terrain_lod_percent = 200;
+        settings.pixel_percent = 100;
+        settings.aa_mode = 1;
+        settings.terrain_lod_percent = kBalancedTerrainDistance;
         settings.aircraft_detail = 0;
         settings.weather_detail = 1;
         settings.cloud_res_percent = 0;
         settings.terrain_detail = 1;
         settings.world_detail = 1;
         settings.vegetation_detail = 1;
-        settings.anisotropy = 2;
+        settings.windshield_fx_quality = 0;
+        settings.anisotropy = 4;
         settings.vsync = kLaptopVsync;
         settings.fps_limit = 60;
     } else if (profile_id == 1) {
-        settings.pixel_percent = 65;
-        settings.aa_mode = 1;
-        settings.terrain_lod_percent = 240;
-        settings.aircraft_detail = 0;
-        settings.weather_detail = 0;
+        settings.pixel_percent = 100;
+        settings.aa_mode = 2;
+        settings.terrain_lod_percent = 300;
+        settings.aircraft_detail = 1;
+        settings.weather_detail = 6;
         settings.cloud_res_percent = 0;
-        settings.terrain_detail = 0;
-        settings.world_detail = 0;
-        settings.vegetation_detail = 0;
-        settings.anisotropy = 8;
-        settings.vsync = kLaptopVsync;
-        settings.fps_limit = 60;
+        settings.terrain_detail = 3;
+        settings.world_detail = 3;
+        settings.vegetation_detail = 3;
+        settings.windshield_fx_quality = 1;
+        settings.anisotropy = 16;
+        settings.vsync = false;
+        settings.fps_limit = 0;
     } else {
-        settings.pixel_percent = profile_id == 3 ? 150 : 100;
+        settings.pixel_percent = 150;
         settings.aa_mode = 2;
         settings.terrain_lod_percent = 450;
         settings.aircraft_detail = 1;
-        settings.weather_detail = profile_id == 3 ? 7 : 6;
+        settings.weather_detail = 7;
         settings.cloud_res_percent = 0;
         settings.terrain_detail = 4;
         settings.world_detail = 4;
         settings.vegetation_detail = 4;
+        settings.windshield_fx_quality = 2;
         settings.anisotropy = 16;
         settings.vsync = false;
         settings.fps_limit = 0;
@@ -148,13 +154,15 @@ inline void apply_graphics_profile(GraphicsSettings &settings, int profile_id) {
     clamp_graphics_settings(settings);
 }
 
-inline GraphicsSettings load_graphics_settings() {
+inline GraphicsSettings read_graphics_settings(std::istream &in) {
     GraphicsSettings settings;
-    std::ifstream in(graphics_settings_path());
+    apply_graphics_profile(settings, 0);
+    int version = 1;
     std::string key;
     int value = 0;
     while (in >> key >> value) {
-        if (key == "pixel_percent") settings.pixel_percent = value;
+        if (key == "version") version = value;
+        else if (key == "pixel_percent") settings.pixel_percent = value;
         else if (key == "aa_mode") settings.aa_mode = value;
         else if (key == "terrain_lod_percent") settings.terrain_lod_percent = value;
         else if (key == "cockpit_native") settings.cockpit_native = value != 0;
@@ -183,8 +191,17 @@ inline GraphicsSettings load_graphics_settings() {
         else if (key == "yoke_invert_roll") settings.yoke_invert_roll = value != 0;
         else if (key == "yoke_invert_throttle") settings.yoke_invert_throttle = value != 0;
     }
+    // Through v0.3.5 the two iGPU presets were 0 and 1, with High at 2
+    // and Ultra at 3. Retain the individual graphics and input settings.
+    if (version < kGraphicsSettingsVersion)
+        settings.quality_preset = std::clamp(settings.quality_preset, 1, 3) - 1;
     clamp_graphics_settings(settings);
     return settings;
+}
+
+inline GraphicsSettings load_graphics_settings() {
+    std::ifstream in(graphics_settings_path());
+    return read_graphics_settings(in);
 }
 
 inline void save_graphics_settings(const GraphicsSettings &input) {
@@ -197,7 +214,8 @@ inline void save_graphics_settings(const GraphicsSettings &input) {
     {
         std::ofstream out(temp, std::ios::trunc);
         if (!out) return;
-        out << "pixel_percent " << settings.pixel_percent << '\n'
+        out << "version " << kGraphicsSettingsVersion << '\n'
+            << "pixel_percent " << settings.pixel_percent << '\n'
             << "aa_mode " << settings.aa_mode << '\n'
             << "terrain_lod_percent " << settings.terrain_lod_percent << '\n'
             << "cockpit_native " << settings.cockpit_native << '\n'

@@ -59,7 +59,8 @@ public:
         const Vec4 &wx_env = {0.0f, 0.0f, 0.0f, 0.0f},
         int terrain_detail = -1, int veg_detail = -1,
         float lod_scale = 1.0f,
-        float debug_lod_alpha = 0.0f
+        float debug_lod_alpha = 0.0f,
+        GLuint sun_sh_tex = 0, const Mat4 *sun_sh_vp = nullptr, Vec4 sun_sh_bounds = {}
     );
     void set_anisotropy(int max_aniso);
 
@@ -112,11 +113,15 @@ private:
         GLint haze_density = -1, cloud_cov = -1, time = -1, detail_strength = -1, wind_en = -1, quality = -1, veg_detail = -1;
         GLint season = -1, snowline_m = -1;
         GLint grass_zone = -1, grass_zone_bounds = -1, wx_env = -1, debug_lod = -1;
+        GLint solver_cloud_shadow = -1;
+        GLint veg_fade = -1;
+        GLint sun_sh_enable = -1, sun_sh_vp = -1, sun_sh_bounds = -1;
     } u_{};
     GLuint vao_ = 0;
     GLuint vbo_ = 0;
     GLuint ebo_ = 0;
-    GLuint inst_ssbo_ = 0;
+    GLuint inst_ssbo_[3]{};
+    int inst_ring_ = 0;
     int index_count_ = 0;
 
     GLuint sat_array_tex_ = 0; // True 16-layer 512x512 GL_TEXTURE_2D_ARRAY (native mipmaps + repeat!)

@@ -11,6 +11,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from protocol.pack_format import LAYER_ELEVATION, LAYER_IMAGERY, PackReader  # noqa: E402
+from protocol.sidecar_format import (  # noqa: E402
+    validate_city, validate_scenery, validate_shadows,
+)
 
 
 def sample_elev(reader: PackReader, lat: float, lon: float) -> float:
@@ -33,6 +36,57 @@ def sample_elev(reader: PackReader, lat: float, lon: float) -> float:
     raise AssertionError(f"No elevation tile covering ({lat}, {lon})")
 
 
+def check_attribution(manifest: dict, region_id: str) -> None:
+    """Enforce the attribution and provenance fields required by AGENTS.md."""
+    attr = manifest.get("attribution", {})
+    assert isinstance(attr, dict), "Manifest attribution must be an object"
+    for key in ("imagery", "elevation"):
+        assert attr.get(key), f"Missing {key} source attribution"
+    assert "esri" not in str(attr).lower(), "Esri imagery is not allowed"
+    # attribution_schema=1 packs predate the explicit OSM/vegetation fields.
+    if manifest.get("attribution_schema", 1) < 2:
+        return
+    assert "OpenStreetMap" in attr.get("roads_and_buildings", "") and "ODbL" in attr.get("roads_and_buildings", ""), (
+        "Missing OSM ODbL attribution for baked roads and building footprints"
+    )
+    vegetation = manifest.get("vegetation", {})
+    assert vegetation.get("attribution"), "Missing IGN LiDAR vegetation attribution"
+    assert manifest.get("species_distribution") in ("observed", "visual_approximation"), (
+        "Manifest must record whether the species mix is observed or a visual approximation"
+    )
+    rtt = manifest.get("third_party", {})
+    if "catalonia" in region_id and rtt:
+        assert "ICGC" in str(rtt), "Catalan pack third-party attribution must name ICGC"
+
+
+def check_sidecars(pack_path: Path) -> None:
+    """Validate all baked companion files that sit next to a pack."""
+    stem = pack_path.stem
+    city = pack_path.with_name(f"{stem}_cities.nscity")
+    shadows = pack_path.with_name(f"{stem}_city_sh.nsshd")
+    scenery = pack_path.with_name(f"{stem}_scenery.nsscn")
+    rtt_city = pack_path.with_name(f"{stem}_rtt_cities.nscity")
+    rtt_footprints = pack_path.with_name(f"{stem}_rtt_footprints.nsscn")
+
+    if city.exists():
+        info = validate_city(city)
+        print(f"  {city.name}: {info['buildings']} buildings, {info['chunks']} chunks, 32-byte CityVert OK")
+    if shadows.exists():
+        info = validate_shadows(shadows)
+        print(f"  {shadows.name}: {info['resolution']}px, {info['tiles']} tiles OK")
+    if scenery.exists():
+        info = validate_scenery(scenery)
+        print(f"  {scenery.name}: {info['buildings']} buildings, {info['roads']} roads OK")
+    if rtt_city.exists() != rtt_footprints.exists():
+        raise AssertionError("The ICGC RTT city and footprint sidecars must be kept together")
+    if rtt_city.exists():
+        c = validate_city(rtt_city)
+        f = validate_scenery(rtt_footprints)
+        if c["buildings"] != f["buildings"]:
+            raise AssertionError("The RTT city/footprint pair has mismatched building counts")
+        print(f"  RTT pair: {c['buildings']} surveyed buildings, separately attributed OK")
+
+
 def main() -> int:
     pack_path = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "packs" / "es_aragon_pyrenees.nspack"
     assert pack_path.exists(), f"Missing pack: {pack_path}"
@@ -41,10 +95,8 @@ def main() -> int:
         m = r.manifest
         print(f"Pack: {r.region_id} | {m['name']} | index={r.index_count} tiles | airports={len(m['airports'])}")
         assert m["counts"]["elevation_tiles"] > 0
-        attr = m.get("attribution", {})
-        assert isinstance(attr, dict) and attr.get("elevation"), "Elevation source attribution is required"
-        assert attr.get("imagery"), "Imagery source or explicit no-imagery notice is required"
-        assert "esri" not in str(attr).lower(), "Esri imagery is not allowed"
+        check_attribution(m, r.region_id)
+        check_sidecars(pack_path)
 
         # Spot-check CRC32 across tiles
         checked = 0
@@ -84,7 +136,7 @@ def main() -> int:
                     assert max_step < 12.0, f"Runway {ap['id']} {rw['ident_a']} has cliff artifact: max step {max_step:.2f}m"
         if r.region_id == "es_aragon_pyrenees":
             assert m["counts"]["imagery_tiles"] > 0, "The shipped Pyrenees pack needs its orthophoto layer"
-            assert "Instituto Geografico Nacional" in attr["imagery"]
+            assert "Instituto Geografico Nacional" in m["attribution"]["imagery"]
             assert len(m["airports"]) >= 4 and has_large and has_obscure, "Shipped pack needs major fields and local strips"
         print("  PACK INTEGRITY CHECKS PASSED!")
     return 0

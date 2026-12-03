@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.6 (2026-12-03)
+
+[Release notes and promo video](docs/RELEASE_0.3.6.md) · [opensky-promo-release-0.3.6.mp4](docs/videos/releases/0.3.6/opensky-promo-release-0.3.6.mp4)
+
+- **F3 Ultra Visual FX & Real-Time Sun Shadows**: 2048×2048 directional sun shadow map (`shadow_depth.frag`) casting 4-tap PCF shadows from buildings, landmarks, and the C172S exterior; live exterior SSR + dual-lobe clearcoat + chrome spinner + glossy cabin glazing + analytical high-wing/tail self-shadowing + panel/rivet normals (`aircraft.frag`); 512×256 terrain/water-aware IBL probe (`env_reflect.frag`); 3-octave wind-advected water ripples + rain ground wetness/puddles + lightning; 4-step city POM; F3 post-FX contact AO, sky-tinted cloud shadow umbra, crepuscular god rays, and highlight bloom.
+- **100% Volumetric 3-Ring LiDAR-First Vegetation**: Pure volumetric raymarched canopies near & far (`near_cut = 0` on all tiers), early-rejecting on `sample_canopy_height`, full-segment road/landmark/building/water exclusions, serrated PNOA-anchored far crowns, and a 5-step sun-only vertex DEM ray (`< 900 m` F3).
+- **Smooth Zero-Chop Streaming**: Priority-ordered PBO uploads, monotonic `first_drawn_time_sec` arrival fade, frame-paced Balanced uploads, triple-buffered `cdlod_terrain` instance SSBOs, and ring/double-buffered `WorldObjects` buffers (`car_ssbo_[3]`, `distant_city_cmd_[3]`, `road_vbo_[2]`, `lamp_ssbo_[2]`).
+- **Catalan Scenery 1.0**: Regional packs (Coast + Pyrenees + Poblenou RTT supplement) with 42k+ refined buildings, photo-scanned PBR atlas, continuous mitered roads with talus verges, 6 hero landmarks, and habitat-accurate volumetric species distribution.
+- **Unified graphics presets**: Balanced `F1` (adaptive 36–100%, ≥ 60 FPS baseline on Renoir iGPU), High `F2` (dGPU), Ultra `F3` (dGPU).
+- **Fixed** `RegionalAtmosphere::stop_weather_worker()` CV deadlock on shutdown.
+- **F1 Balanced Renoir verification**: `pyrenees` 69.0 FPS (p95 20.03 ms), `zaragoza` 68.1 FPS (p95 20.18 ms), `mediano` 72.1 FPS (p95 21.19 ms), `stress_350kt` 67.3 FPS (p95 22.47 ms) — all ≥ 60 FPS.
+
 ## 0.3.5 (2026-11-30)
 
 [Release notes and videos](docs/RELEASE_0.3.5.md)

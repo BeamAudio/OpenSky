@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Offline baker for HQ seamless 2x2 botanical foliage cluster albedo+alpha & normal atlas.
+"""Offline baker for HQ seamless 4x2 (8-species) botanical foliage cluster albedo+alpha & normal atlas.
 
 Generates:
-  - game/assets/pbr/foliage_cluster_albedo.png (1024x1024 RGBA, mip-safe dilated RGB)
-  - game/assets/pbr/foliage_cluster_normal.png (1024x1024 RGB tangent-space normals)
+  - game/assets/pbr/foliage_cluster_albedo.png (2048x1024 RGBA, mip-safe dilated RGB)
+  - game/assets/pbr/foliage_cluster_normal.png (2048x1024 RGB tangent-space normals)
 
 Quadrants (each 512x512 seamlessly tileable):
-  (0,0) Holm Oak (Encina)       - dense oval Mediterranean evergreen leaves
-  (1,0) Scots Pine (Pino)       - radiating pine needle fascicles & brown twigs
-  (0,1) Valley Poplar (Chopo)   - broad bright riverine leaves
-  (1,1) Maquis Shrub (Matorral) - fine tight Mediterranean scrub foliage
+  (0,0) Holm / Cork Oak         - dark olive-grey Mediterranean evergreen leaves
+  (1,0) Scots / Mountain Pine   - deep blue-green radiating needle fascicles & reddish twigs
+  (2,0) Silver Fir              - dark emerald-teal layered flat conifer spray fans
+  (3,0) Maritime / Stone Pine   - deep warm-olive dense umbrella needle tufts
+  (0,1) Broadleaf / Plane Tree  - structured broad leaves with sunlit tips
+  (1,1) Palm Fronds             - feathered radiating palm leaflets along rachis stems
+  (2,1) Riparian Willow/Poplar  - slender silvery-green drooping leaf sprays
+  (3,1) Maquis / Delta Scrub    - fine tight aromatic olive-sage scrub
 """
 
 from __future__ import annotations
@@ -128,47 +132,103 @@ def _bake_species(kind: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
     # Authentic dark, low-saturation Pyrenean / Mediterranean botanical palettes
     # (prevents plastic neon-green look under bright sunlight; runtime blends PNOA + season).
     if kind == 0:  # Holm Oak (Encina): dense dark olive-grey Mediterranean leaves
-        twig_col = np.array([0.10, 0.08, 0.06], dtype=np.float32)
+        twig_col = np.array([0.08, 0.065, 0.05], dtype=np.float32)
         base_cols = [
-            np.array([0.075, 0.115, 0.052], dtype=np.float32),
-            np.array([0.098, 0.145, 0.064], dtype=np.float32),
-            np.array([0.055, 0.088, 0.042], dtype=np.float32),
-            np.array([0.125, 0.165, 0.078], dtype=np.float32),
+            np.array([0.052, 0.082, 0.038], dtype=np.float32),
+            np.array([0.070, 0.105, 0.048], dtype=np.float32),
+            np.array([0.038, 0.062, 0.030], dtype=np.float32),
+            np.array([0.088, 0.122, 0.056], dtype=np.float32),
         ]
-        grid_n = 9
-        leaves_per_cluster = 16
+        grid_n = 10
+        leaves_per_cluster = 18
         rx_range = (9.5, 16.0)
         ry_range = (4.6, 7.8)
         spread = 32.0
         pointed = 0.30
     elif kind == 1:  # Scots Pine (Pino silvestre): dark blue-green needle tufts & reddish twigs
-        twig_col = np.array([0.16, 0.09, 0.055], dtype=np.float32)
+        twig_col = np.array([0.13, 0.075, 0.045], dtype=np.float32)
         base_cols = [
-            np.array([0.052, 0.098, 0.056], dtype=np.float32),
-            np.array([0.074, 0.130, 0.068], dtype=np.float32),
-            np.array([0.040, 0.076, 0.046], dtype=np.float32),
-            np.array([0.096, 0.148, 0.078], dtype=np.float32),
+            np.array([0.036, 0.072, 0.042], dtype=np.float32),
+            np.array([0.052, 0.095, 0.052], dtype=np.float32),
+            np.array([0.026, 0.054, 0.034], dtype=np.float32),
+            np.array([0.068, 0.110, 0.060], dtype=np.float32),
         ]
-        grid_n = 9
-        leaves_per_cluster = 18
+        grid_n = 10
+        leaves_per_cluster = 20
         rx_range = (11.5, 19.5)
         ry_range = (1.5, 2.5)
         spread = 28.0
         pointed = 0.58
-    elif kind == 2:  # Valley Poplar (Chopo): natural mid-olive riverine leaves
-        twig_col = np.array([0.13, 0.11, 0.075], dtype=np.float32)
+    elif kind == 2:  # Valley Poplar / Street Plane: natural muted mid-olive riverine leaves
+        twig_col = np.array([0.10, 0.085, 0.06], dtype=np.float32)
         base_cols = [
-            np.array([0.110, 0.175, 0.060], dtype=np.float32),
-            np.array([0.145, 0.215, 0.074], dtype=np.float32),
-            np.array([0.085, 0.138, 0.048], dtype=np.float32),
-            np.array([0.175, 0.238, 0.092], dtype=np.float32),
+            np.array([0.072, 0.118, 0.044], dtype=np.float32),
+            np.array([0.096, 0.145, 0.054], dtype=np.float32),
+            np.array([0.055, 0.092, 0.036], dtype=np.float32),
+            np.array([0.116, 0.162, 0.066], dtype=np.float32),
         ]
-        grid_n = 8
-        leaves_per_cluster = 15
+        grid_n = 9
+        leaves_per_cluster = 18
         rx_range = (11.5, 19.0)
         ry_range = (7.2, 12.2)
         spread = 35.0
         pointed = 0.44
+    elif kind == 4:  # Silver Fir: dark emerald-teal layered conifer spray fans
+        twig_col = np.array([0.11, 0.08, 0.05], dtype=np.float32)
+        base_cols = [
+            np.array([0.032, 0.072, 0.048], dtype=np.float32),
+            np.array([0.045, 0.095, 0.062], dtype=np.float32),
+            np.array([0.024, 0.056, 0.038], dtype=np.float32),
+            np.array([0.062, 0.115, 0.074], dtype=np.float32),
+        ]
+        grid_n = 10
+        leaves_per_cluster = 20
+        rx_range = (10.5, 16.5)
+        ry_range = (1.6, 2.6)
+        spread = 26.0
+        pointed = 0.60
+    elif kind == 5:  # Mediterranean Stone / Maritime Pine: dense warm-olive umbrella needle tufts
+        twig_col = np.array([0.15, 0.085, 0.05], dtype=np.float32)
+        base_cols = [
+            np.array([0.058, 0.105, 0.048], dtype=np.float32),
+            np.array([0.078, 0.132, 0.058], dtype=np.float32),
+            np.array([0.042, 0.080, 0.036], dtype=np.float32),
+            np.array([0.098, 0.152, 0.068], dtype=np.float32),
+        ]
+        grid_n = 9
+        leaves_per_cluster = 20
+        rx_range = (12.5, 20.5)
+        ry_range = (1.4, 2.3)
+        spread = 30.0
+        pointed = 0.62
+    elif kind == 6:  # Palm Fronds: feathered radiating palm leaflets
+        twig_col = np.array([0.16, 0.14, 0.07], dtype=np.float32)
+        base_cols = [
+            np.array([0.085, 0.165, 0.062], dtype=np.float32),
+            np.array([0.112, 0.195, 0.076], dtype=np.float32),
+            np.array([0.068, 0.132, 0.048], dtype=np.float32),
+            np.array([0.142, 0.215, 0.086], dtype=np.float32),
+        ]
+        grid_n = 7
+        leaves_per_cluster = 24
+        rx_range = (24.0, 38.0)
+        ry_range = (2.1, 3.2)
+        spread = 42.0
+        pointed = 0.72
+    elif kind == 7:  # Riparian Willow / Poplar: slender silvery-green drooping sprays
+        twig_col = np.array([0.13, 0.11, 0.07], dtype=np.float32)
+        base_cols = [
+            np.array([0.095, 0.165, 0.078], dtype=np.float32),
+            np.array([0.125, 0.195, 0.096], dtype=np.float32),
+            np.array([0.075, 0.132, 0.062], dtype=np.float32),
+            np.array([0.155, 0.218, 0.112], dtype=np.float32),
+        ]
+        grid_n = 9
+        leaves_per_cluster = 18
+        rx_range = (13.0, 21.0)
+        ry_range = (2.6, 4.2)
+        spread = 34.0
+        pointed = 0.66
     else:  # Maquis Shrub (Matorral): dusty Mediterranean sage/olive scrub sprigs
         twig_col = np.array([0.12, 0.095, 0.068], dtype=np.float32)
         base_cols = [
@@ -219,13 +279,18 @@ def _bake_species(kind: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
             col = base_cols[int(rng.integers(0, len(base_cols)))].copy()
             # Natural depth AO: inner clusters darker, outer tips brighter & warmer
             col *= (0.64 + 0.48 * layer_t) * float(rng.uniform(0.88, 1.12))
-            if kind == 1:
-                # Pine fascicle: 3 needles fanning out from shoot point
+            if kind in (1, 4, 5):
+                # Pine/fir fascicle: 3 needles fanning out from shoot point
                 for fan in (-0.32, 0.0, 0.32):
                     _stamp_wrapped(rgb, alpha, height, nx, ny,
                                    lx + math.cos(ang + fan) * rx * 0.45,
                                    ly + math.sin(ang + fan) * rx * 0.45,
                                    ang + fan, rx, ry, col, depth_c + float(rng.uniform(-0.04, 0.05)), pointed)
+            elif kind == 6:
+                # Palm leaflet pair along frond rachis
+                p_ang = base_ang + (0.45 if (li % 2 == 0) else -0.45)
+                _stamp_wrapped(rgb, alpha, height, nx, ny,
+                               lx, ly, p_ang, rx, ry, col, depth_c + float(rng.uniform(-0.03, 0.05)), pointed)
             else:
                 _stamp_wrapped(rgb, alpha, height, nx, ny,
                                lx, ly, ang, rx, ry, col, depth_c + float(rng.uniform(-0.04, 0.06)), pointed)
@@ -255,10 +320,19 @@ def _bake_species(kind: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
 
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    atlas_alb = np.zeros((TILE * 2, TILE * 2, 4), dtype=np.uint8)
-    atlas_nrm = np.zeros((TILE * 2, TILE * 2, 3), dtype=np.uint8)
-    coords = [(0, 0), (1, 0), (0, 1), (1, 1)]
-    for kind, (qx, qy) in enumerate(coords):
+    atlas_alb = np.zeros((TILE * 2, TILE * 4, 4), dtype=np.uint8)
+    atlas_nrm = np.zeros((TILE * 2, TILE * 4, 3), dtype=np.uint8)
+    coords = [
+        (0, (0, 0)),  # Holm / Cork Oak
+        (1, (1, 0)),  # Scots / Mountain Pine
+        (4, (2, 0)),  # Silver Fir
+        (5, (3, 0)),  # Mediterranean Stone / Maritime Pine
+        (2, (0, 1)),  # Broadleaf / Plane Tree / Beech
+        (6, (1, 1)),  # Palm Fronds
+        (7, (2, 1)),  # Riparian Willow / Poplar
+        (3, (3, 1)),  # Maquis / Delta Scrub
+    ]
+    for kind, (qx, qy) in coords:
         alb, nrm = _bake_species(kind, seed=4201 + kind * 97)
         atlas_alb[qy * TILE:(qy + 1) * TILE, qx * TILE:(qx + 1) * TILE] = alb
         atlas_nrm[qy * TILE:(qy + 1) * TILE, qx * TILE:(qx + 1) * TILE] = nrm

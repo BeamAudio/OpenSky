@@ -1167,6 +1167,9 @@ def build_region(args: argparse.Namespace) -> int:
     ]
     manifest = {
         "pack_version": 2,
+        "attribution_schema": 2,
+        "species_distribution": "visual_approximation",
+        "species_note": "Habitat/elevation species mixes are curated visual approximations; LiDAR and land cover control placement.",
         "region_id": region_id,
         "name": name,
         "bbox": list(bbox),
@@ -1181,6 +1184,12 @@ def build_region(args: argparse.Namespace) -> int:
             "imagery": imagery_attribution,
             "elevation": elevation_attribution,
             "airports": "OurAirports (Public Domain), OpenStreetMap contributors (ODbL)",
+            "roads_and_buildings": "OpenStreetMap contributors (ODbL 1.0)",
+            "third_party": (
+                "Poblenou supplement: ICGC Referencial Topogràfic Territorial (CC BY 4.0), "
+                "kept in separate sidecars"
+                if region_id == "es_catalonia_coast" else "None beyond the sources listed above"
+            ),
         },
         "counts": {
             "elevation_tiles": len(elev_tiles),
@@ -1260,6 +1269,27 @@ def build_region(args: argparse.Namespace) -> int:
                 baked_files["nscity"] = city_out.name
             if sh_out.exists():
                 baked_files["nsshd"] = sh_out.name
+        if want_cities and getattr(args, "refine_catalan", False):
+            if region_id in ("es_catalonia_coast", "es_catalonia_pyrenees"):
+                from builder.refine_catalan_city import refine as refine_catalan_city
+
+                log("[BAKE] Refining Catalan historic roofs, eaves and height clamps...")
+                refined = city_out.with_name(f"{city_out.stem}_refined.nscity")
+                refine_catalan_city(out_path, city_out, refined)
+                refined.replace(city_out)
+                baked_files["nscity"] = city_out.name
+            else:
+                log("[SKIP] --refine-catalan applies only to the Catalan coast/pyrenees packs")
+        if getattr(args, "poblenou_survey", None):
+            if region_id == "es_catalonia_coast":
+                from builder.build_poblenou_rtt import write_supplement
+
+                log("[BAKE] Adding ICGC-surveyed Poblenou buildings as separate RTT sidecars...")
+                write_supplement(out_path, city_out, Path(args.poblenou_survey), PACKS_DIR)
+                baked_files["rtt_cities"] = f"{out_path.stem}_rtt_cities.nscity"
+                baked_files["rtt_footprints"] = f"{out_path.stem}_rtt_footprints.nsscn"
+            else:
+                log("[SKIP] --poblenou-survey applies only to the Catalan coast pack")
 
     from bake_map_relief import bake as bake_map_relief
     relief_path = bake_map_relief(out_path)
@@ -1424,6 +1454,10 @@ def _add_build_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--inset-elev-zooms", default=None)
     p.add_argument("--bake-scenery", action="store_true", help="also build OSM roads & buildings .nsscn")
     p.add_argument("--bake-cities", action="store_true", help="pre-bake 10-TOD exact-polygon cities & shadows")
+    p.add_argument("--refine-catalan", action="store_true",
+                   help="apply historic village roofs/eaves/height clamps to a baked Catalan city sidecar")
+    p.add_argument("--poblenou-survey", default=None, metavar="GEOJSON",
+                   help="ICGC RTT GeoJSON supplement to bake as separate Poblenou sidecars (coast pack only)")
     p.add_argument("--full", "--plug-and-play", dest="full", action="store_true",
                    help="plug-and-play install: pack + LiDAR + OSM roads/buildings + 10-TOD cities + verify")
     p.add_argument("--bake-vegetation", action=argparse.BooleanOptionalAction, default=True,

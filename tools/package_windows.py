@@ -31,6 +31,17 @@ def region_file_tuple(region_id: str) -> tuple[str, ...]:
     )
 
 
+# Independently licensed supplements ship as companion sidecars. They are
+# optional for older installs but MUST be included when present so a 1.0 pack
+# is reproducible from the supported packager.
+OPTIONAL_COMPANIONS: dict[str, tuple[str, ...]] = {
+    "catalonia-coast": (
+        "es_catalonia_coast_rtt_cities.nscity",
+        "es_catalonia_coast_rtt_footprints.nsscn",
+    ),
+}
+
+
 OPTIONAL_ADDONS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     (
         "catalonia-coast",
@@ -188,6 +199,7 @@ def stage_region_addon(
     files: tuple[str, ...],
     packs_dir: Path,
     version: str,
+    optional_files: tuple[str, ...] = (),
 ) -> None:
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
@@ -198,6 +210,9 @@ def stage_region_addon(
     if missing:
         raise FileNotFoundError(f"Missing {slug} pack files: " + ", ".join(missing))
     for fname in files:
+        shutil.copy2(packs_dir / fname, packs_dst / fname)
+    present_optional = [f for f in optional_files if (packs_dir / f).is_file()]
+    for fname in present_optional:
         shutil.copy2(packs_dir / fname, packs_dst / fname)
 
     for name in ("LICENSE", "THIRD_PARTY_LICENSES.md"):
@@ -222,7 +237,10 @@ def stage_region_addon(
         "  - Terrain/imagery (.nspack, .relief.png): IGN Spain PNOA / MDT05 / MDT25 (CC BY 4.0),\n"
         "    OurAirports (Public Domain). See LICENSES\\CC-BY-4.0.txt and THIRD_PARTY_LICENSES.md.\n"
         "  - Cities/scenery (.nscity, .nsscn): OpenStreetMap contributors (ODbL 1.0 Share-Alike),\n"
-        "    Poly Haven (CC0). See LICENSES\\ODbL-1.0.txt and THIRD_PARTY_LICENSES.md.\n",
+        "    Poly Haven (CC0). See LICENSES\\ODbL-1.0.txt and THIRD_PARTY_LICENSES.md.\n"
+        + ("  - Poblenou supplement (_rtt_* sidecars): ICGC Referencial Topogràfic Territorial (CC BY 4.0),\n"
+           "    kept separate from the ODbL city mesh. Keep both RTT files together.\n"
+           if present_optional else ""),
         encoding="utf-8",
         newline="\r\n",
     )
@@ -237,9 +255,10 @@ def build_region_addon_zip(
     packs_dir: Path,
     version: str,
     no_zip: bool,
+    optional_files: tuple[str, ...] = (),
 ) -> list[Path]:
     stage_dir = out_dir / f"OpenSky-{version}-win64-{slug}"
-    stage_region_addon(stage_dir, slug, title, details, files, packs_dir, version)
+    stage_region_addon(stage_dir, slug, title, details, files, packs_dir, version, optional_files)
     print(f"[PACK-WIN] Staged addon {stage_dir}")
     if no_zip:
         return [stage_dir]
@@ -265,7 +284,7 @@ def build_region_addon_zip(
         (f"{slug}-cities", f"{title} (3D Cities)", city_files),
     ):
         sub_stage = out_dir / f"OpenSky-{version}-win64-{sub_slug}"
-        stage_region_addon(sub_stage, sub_slug, sub_title, details, sub_files, packs_dir, version)
+        stage_region_addon(sub_stage, sub_slug, sub_title, details, sub_files, packs_dir, version, optional_files)
         sub_zip = out_dir / f"OpenSky-{version}-win64-{sub_slug}.zip"
         zip_directory(sub_stage, sub_zip, include_root_dir=False)
         shutil.rmtree(sub_stage)
@@ -282,6 +301,8 @@ def main() -> int:
     header = (ROOT / "sim_engine/src/opensky_version.hpp").read_text(encoding="utf-8")
     version = re.search(r'^#define OPENSKY_VERSION_STRING "([^"]+)"', header, re.MULTILINE).group(1)
     ap.add_argument("--version", default=version)
+    ap.add_argument("--pack-version", default=None,
+                    help="Independent terrain-pack release version (X.Y.Z); defaults to the core simulator version")
     ap.add_argument("--output-dir", type=Path, default=ROOT / "dist")
     ap.add_argument("--packs-dir", type=Path, default=ROOT / "packs")
     ap.add_argument("--no-packs", action="store_true", help="Create lightweight binary-only archive without scenery packs.")

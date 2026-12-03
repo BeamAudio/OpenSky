@@ -14,7 +14,8 @@ struct FlightBudgetDecision {
     int pixel_percent = 56;
     float load_pressure = 0.0f;       // 0.0 = ample headroom, 1.0 = thermal/frame limit
     float cloud_step_scale = 1.0f;    // Zero-realloc raymarch step multiplier [0.78..1.0]
-    float terrain_lod_scale = 1.0f;   // Zero-realloc terrain split multiplier [0.82..1.0]
+    float terrain_lod_scale = 1.0f;   // Fine terrain refinement multiplier [0.90..1.0]
+    float city_detail_headroom = 0.0f;
     float city_dist_scale = 1.0f;     // Zero-realloc city/building draw distance scale [0.74..1.0]
     float veg_density_scale = 1.0f;   // Zero-realloc vegetation density scale [0.60..1.0]
     int max_uploads = 1;
@@ -46,14 +47,16 @@ public:
             ceiling_ = 0;
             reduced_detail_ = false;
             previous_present_s_ = 0.0;
+            city_detail_headroom_ = 0.0f;
             pressure_ = 0.0f;
             decision_.pixel_percent = ceiling;
             return ceiling;
         }
         if (ceiling_ != ceiling) {
             ceiling_ = ceiling;
-            // Start at full requested ceiling (100% native when Balanced) and step down only if sustained GPU/thermal pressure demands it.
-            pixels_ = ceiling_;
+            city_detail_headroom_ = 0.0f;
+            // Start at 50% (>720p) on Balanced for immediate 60 FPS, climbing to 100% native when GPU/thermal headroom allows.
+            pixels_ = std::min(ceiling_, 50);
             start_frame_ = frame;
             gpu_ema_ms_ = 11.0;
             gpu_peak_ms_ = 12.0;
@@ -97,13 +100,13 @@ public:
             }
         }
 
-        // Begin shedding load well before 90 C so the package never reaches the
-        // hard throttle point. Full pressure at 88 C, hard clamp at 90 C.
+        // Begin shedding load gently at 74 C so the package stays cool.
+        // Full pressure at 84 C, hard clamp at 86 C.
         const float thermal_p = (package_temp_c > 0.0)
-            ? std::clamp(static_cast<float>((package_temp_c - 78.0) / 10.0), 0.0f, 1.0f)
+            ? std::clamp(static_cast<float>((package_temp_c - 74.0) / 10.0), 0.0f, 1.0f)
             : 0.0f;
-        const double soft_budget_ms = 14.6 - thermal_p * 3.0;
-        const double recover_budget_ms = soft_budget_ms - 1.4;
+        const double soft_budget_ms = 13.8 - thermal_p * 2.8;
+        const double recover_budget_ms = soft_budget_ms - 1.8;
 
         if ((frame - start_frame_) >= 24 && (now - last_eval_s_) >= 0.25) {
             last_eval_s_ = now;
@@ -117,12 +120,22 @@ public:
             if (gpu_ema_ms_ < recover_budget_ms && missed_ <= 2 && thermal_p < 0.15f && cpu_work_ms < 6.0) {
                 raw_p = 0.0f;
             }
+            // Use sustained render headroom for optional city geometry.
+            // Back off quickly after missed presentations or rising GPU load.
+            const double room_ms = soft_budget_ms - gpu_ema_ms_ - 0.6;
+            const float target_detail = (missed_ > 2 || consec_missed_ > 0 || reduced_detail_)
+                ? 0.0f
+                : static_cast<float>(std::clamp(room_ms / 2.4, 0.0, 1.0)) * (1.0f - thermal_p);
+            const float detail_rate = target_detail > city_detail_headroom_ ? 0.18f : 0.55f;
+            city_detail_headroom_ += (target_detail - city_detail_headroom_) * detail_rate;
+
             const float rate = (raw_p > pressure_) ? 0.30f : 0.20f;
             pressure_ = std::clamp(pressure_ + (raw_p - pressure_) * rate, 0.0f, 1.0f);
 
-            // Protect full-res rendering first via Tier-1 zero-realloc scaling; scale down to 44% (720p+) or 36% under thermal load to protect 60 FPS.
-            const int min_pix = (thermal_p >= 0.75f) ? std::min(36, ceiling_) : std::min(44, ceiling_);
-            const double down_cooldown_s = (frame - start_frame_) < 180 ? 0.50 : 2.0;
+            // Protect 60 FPS & cool temps by adapting down to 40% (or 36% under thermal or sustained GPU pressure).
+            const int min_pix = (thermal_p >= 0.60f || (pressure_ >= 0.75f && gpu_ema_ms_ > soft_budget_ms + 0.6))
+                ? std::min(36, ceiling_) : std::min(40, ceiling_);
+            const double down_cooldown_s = (frame - start_frame_) < 180 ? 0.30 : 1.5;
             if ((now - last_resize_s_) >= down_cooldown_s &&
                 (pressure_ >= 0.58f || consec_missed_ >= 4 || missed_ >= 8 || gpu_ema_ms_ > soft_budget_ms + 0.9) &&
                 pixels_ > min_pix) {
@@ -143,7 +156,7 @@ public:
                 reset_samples(now);
             }
 
-            if (package_temp_c >= 90.0) {
+            if (package_temp_c >= 86.0) {
                 // Hard thermal guard: stay at the smallest internal buffer and
                 // minimum continuous detail until the package cools.
                 pressure_ = 1.0f;
@@ -172,28 +185,29 @@ public:
         decision_.load_pressure = pressure_;
         // Keep the raymarch step count fixed: changing it rewrites the cloud
         // integration and blue-noise pattern, which reads as a visible pop.
-        // Adaptive headroom comes from zero-realloc scene resolution and the
-        // terrain/city/vegetation scales instead.
+        // Preserve the coarse terrain and settlement coverage while scaling
+        // the cost of near-field detail.
         decision_.cloud_step_scale = 1.0f;
-        decision_.terrain_lod_scale = 1.0f - 0.18f * s01(0.10f, 0.68f, pressure_);
+        decision_.terrain_lod_scale = 1.0f - 0.10f * s01(0.20f, 0.85f, pressure_);
+        decision_.city_detail_headroom = reduced_detail_ ? 0.0f : city_detail_headroom_;
         decision_.city_dist_scale = 1.0f - 0.26f * s01(0.12f, 0.75f, pressure_);
         decision_.veg_density_scale = 1.0f - 0.40f * s01(0.15f, 0.78f, pressure_);
         decision_.reduce_distant_detail = reduced_detail_;
-        decision_.limit_terrain_workers = reduced_detail_ || thermal_p >= 0.65f || cpu_work_ms > 8.0;
+        decision_.limit_terrain_workers = thermal_p >= 0.65f || cpu_work_ms > 10.0;
         decision_.gpu_ema_ms = gpu_ema_ms_;
 
-        if (reduced_detail_ || cpu_work_ms > 7.5 || pressure_ > 0.70f) {
-            decision_.max_uploads = 1;
-            decision_.upload_budget_ms = 0.40;
-        } else if (queued_jobs > 12 && pressure_ < 0.35f && gpu_ema_ms_ < soft_budget_ms - 0.6 && cpu_work_ms < 6.0) {
-            decision_.max_uploads = 3;
-            decision_.upload_budget_ms = 1.25;
-        } else if (queued_jobs > 4 && pressure_ < 0.55f && gpu_ema_ms_ < soft_budget_ms) {
+        if (reduced_detail_ || cpu_work_ms > 7.5 || pressure_ > 0.65f || gpu_ema_ms_ > soft_budget_ms) {
+            decision_.max_uploads = (frame % 4 == 0) ? 1 : 0;
+            decision_.upload_budget_ms = 0.35;
+        } else if (pressure_ > 0.35f || gpu_ema_ms_ > soft_budget_ms - 1.2 || cpu_work_ms > 6.0) {
+            decision_.max_uploads = (frame % 2 == 0) ? 1 : 0;
+            decision_.upload_budget_ms = 0.38;
+        } else if (queued_jobs > 16 && pressure_ < 0.25f && gpu_ema_ms_ < soft_budget_ms - 2.0 && cpu_work_ms < 5.5) {
             decision_.max_uploads = 2;
-            decision_.upload_budget_ms = 0.85;
+            decision_.upload_budget_ms = 0.65;
         } else {
             decision_.max_uploads = 1;
-            decision_.upload_budget_ms = 0.58;
+            decision_.upload_budget_ms = 0.40;
         }
         return pixels_;
     }
@@ -241,7 +255,7 @@ private:
     uint64_t start_frame_ = 0;
     double last_change_s_ = 0.0, last_resize_s_ = 0.0, last_eval_s_ = 0.0, previous_present_s_ = 0.0;
     double gpu_ema_ms_ = 10.5, gpu_peak_ms_ = 11.5;
-    float pressure_ = 0.0f;
+    float pressure_ = 0.0f, city_detail_headroom_ = 0.0f;
     int ceiling_ = 0, pixels_ = 0, missed_ = 0, consec_missed_ = 0;
     bool reduced_detail_ = false;
     FlightBudgetDecision decision_{};

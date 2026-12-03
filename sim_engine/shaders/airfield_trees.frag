@@ -5,6 +5,7 @@ layout(depth_less) out float gl_FragDepth;
 layout(binding = 0) uniform sampler2D u_leaf_albedo;
 layout(binding = 1) uniform sampler2D u_leaf_normal;
 layout(binding = 2) uniform sampler2D u_bark_albedo;
+layout(binding = 3) uniform sampler2D u_mtn_gi;
 
 uniform mat4 u_vp;
 uniform float u_time;
@@ -15,12 +16,18 @@ uniform vec3 u_haze_warm;
 uniform float u_haze_density;
 uniform int u_season;
 uniform float u_snowline_m;
+uniform int u_veg_quality = 1;
+uniform vec4 u_mtn_bounds = vec4(0.0, 0.0, 1.0, 1.0);
+uniform int u_dem_enabled = 0; // 1 only in F3 with a valid DEM texture bound
 
 in vec3 v_ray_dir;
 flat in vec3 v_base_cam;
 flat in vec4 v_meta;
 flat in vec3 v_params; // x=height, y=fade, z=min_hit_world_t
 flat in float v_ground_msl;
+flat in vec2 v_world_en;
+flat in float v_dist;
+flat in float v_dem_sun;
 
 layout(location = 0) out vec4 frag_color;
 
@@ -60,7 +67,7 @@ bool hit_trunk(vec3 ro, vec3 rd, float y_top, float r_base, float r_top,
     float t = (-b - sqrt(disc)) / a;
     if (t <= 0.0) return false;
     vec3 p = ro + rd * t;
-    if (p.y < -0.02 || p.y > y_top) return false;
+    if (p.y < -0.10 || p.y > y_top) return false;
     float h01 = clamp(p.y / max(y_top, 0.01), 0.0, 1.0);
     float r_y = mix(r_base, r_top, h01) * (1.0 + 0.32 * exp(-h01 * 12.0));
     float c2 = dot(ro.xz, ro.xz) - r_y * r_y;
@@ -69,7 +76,7 @@ bool hit_trunk(vec3 ro, vec3 rd, float y_top, float r_base, float r_top,
     t = (-b - sqrt(disc2)) / a;
     if (t <= 0.0) return false;
     p = ro + rd * t;
-    if (p.y < -0.02 || p.y > y_top) return false;
+    if (p.y < -0.10 || p.y > y_top) return false;
     out_t = t;
     out_n = normalize(vec3(p.x, 0.08 * r_base, p.z));
     out_uv = vec2(atan(p.z, p.x) * 0.31831 + 0.5, p.y * 2.6);
@@ -84,7 +91,37 @@ float crown_field(vec3 p, int sp, float seed, float width_scale) {
     float ang = atan(q.z, q.x);
     float bn = bough_noise(q, seed);
 
-    if (sp == 6 || sp == 7) { // Irregular mountain pine and tall, tapered silver fir.
+    if (sp == 8) { // Open trunk and umbrella-like spread of a Mediterranean pine.
+        if (q.y < 0.41 || q.y > 1.03) return -1.0;
+        vec3 cap = (q - vec3(0.0, 0.77, 0.0)) / vec3(0.66, 0.24, 0.62);
+        float arms = 0.16 * sin(ang * 5.0 + seed * 12.0) + 0.08 * cos(ang * 7.0 - q.y * 8.0);
+        return 1.0 - length(cap) + arms + bn * 0.28;
+    } else if (sp == 9) { // Cork oak, with uneven side boughs under a compact crown.
+        if (q.y < 0.22 || q.y > 1.02) return -1.0;
+        vec3 lobes = (q - vec3(0.075 * sin(seed * 19.0), 0.61, 0.05)) / vec3(0.59, 0.35, 0.51);
+        return 1.0 - length(lobes) + 0.20 * sin(ang * 4.0 + q.y * 9.0 + seed * 9.0) + bn * 0.31;
+    } else if (sp == 10) { // Willow, with a round riverbank crown and falling edge sprays.
+        if (q.y < 0.19 || q.y > 1.02) return -1.0;
+        float edge = smoothstep(0.25, 0.59, r_xz) * (0.09 + 0.06 * sin(ang * 6.0 + seed * 9.0));
+        vec3 sprays = (q - vec3(0.0, 0.63 - edge, 0.0)) / vec3(0.58, 0.39, 0.57);
+        return 1.0 - length(sprays) + 0.12 * sin(ang * 8.0 + q.y * 4.0) + bn * 0.27;
+    } else if (sp == 11) { // Fine, narrower coastal scrub at existing delta shrub sites.
+        if (q.y < 0.03 || q.y > 0.96) return -1.0;
+        vec3 spray = (q - vec3(0.08 * cos(seed * 13.0), 0.47, 0.0)) / vec3(0.51, 0.46, 0.49);
+        return 1.0 - length(spray) + 0.16 * sin(ang * 7.0 + seed * 9.0 + 8.0 * q.y) + bn * 0.27;
+    } else if (sp == 12) { // Fan of drooping palm fronds above a clear trunk.
+        if (q.y < 0.58 || q.y > 1.04) return -1.0;
+        float s = clamp(r_xz / 0.55, 0.0, 1.0);
+        float fan = 0.5 + 0.5 * cos(ang * 8.0 + seed * 14.0);
+        float reach = (0.25 + 0.31 * pow(fan, 1.5) - r_xz) * 4.0;
+        float curve = 0.89 - 0.21 * s * s;
+        float band = (0.105 - 0.061 * s - abs(q.y - curve)) * 6.0;
+        return min(reach, band) + bn * 0.19;
+    } else if (sp == 13) { // Open, rounded crown of a pruned street plane.
+        if (q.y < 0.34 || q.y > 1.04) return -1.0;
+        vec3 canopy = (q - vec3(0.0, 0.70, 0.0)) / vec3(0.57, 0.31, 0.54);
+        return 1.0 - length(canopy) + 0.19 * cos(ang * 5.0 + seed * 8.0) + bn * 0.29;
+    } else if (sp == 6 || sp == 7) { // Irregular mountain pine and tall, tapered silver fir.
         if (q.y < 0.16 || q.y > 1.02) return -1.0;
         const bool fir = sp == 7;
         float h = clamp((q.y - 0.16) / 0.86, 0.0, 1.0);
@@ -128,15 +165,21 @@ float crown_field(vec3 p, int sp, float seed, float width_scale) {
     }
 }
 
-// Fast 1-tap cylindrical-projected botanical leaf-cluster UV inside species quadrant.
+// Fast 1-tap cylindrical-projected botanical leaf-cluster UV inside 4x2 (8-species) atlas.
 vec2 leaf_atlas_uv(vec3 p, int sp, float seed) {
-    if (sp >= 4) sp = sp <= 5 ? 0 : 1;
-    float freq = (sp == 3) ? 1.80 : ((sp == 1) ? 2.40 : 2.10);
-    // Stable 3D projection: combine angle-around-trunk with vertical & radial depth so there is zero stretching.
+    int qx = 0, qy = 0;
+    if (sp == 1 || sp == 6) { qx = 1; qy = 0; }
+    else if (sp == 7) { qx = 2; qy = 0; }
+    else if (sp == 8) { qx = 3; qy = 0; }
+    else if (sp == 4 || sp == 5 || sp == 13) { qx = 0; qy = 1; }
+    else if (sp == 12) { qx = 1; qy = 1; }
+    else if (sp == 2 || sp == 10) { qx = 2; qy = 1; }
+    else if (sp == 3 || sp == 11) { qx = 3; qy = 1; }
+    float freq = (qy == 1 && qx == 3) ? 1.85 : ((qy == 0 && qx >= 1) ? 2.45 : 2.15);
     float u = fract((atan(p.z, p.x) * 0.48 + length(p.xz) * 0.95) * freq + seed * 3.7);
     float v = fract((p.y * 1.35 + (p.x - p.z) * 0.25) * freq + seed * 2.1);
-    vec2 q_off = vec2(float(sp & 1) * 0.5, float((sp >> 1) & 1) * 0.5);
-    return q_off + (0.014 + 0.472 * vec2(u, v));
+    vec2 q_off = vec2(float(qx) * 0.25, float(qy) * 0.50);
+    return q_off + vec2(0.010 + 0.230 * u, 0.014 + 0.472 * v);
 }
 
 void main() {
@@ -156,7 +199,8 @@ void main() {
     mat2 inv_rot = mat2(cy, sy, -sy, cy);
     mat2 fwd_rot = mat2(cy, -sy, sy, cy);
 
-    float width_scale = 0.85 + fract(seed * 17.31) * 0.34;
+    float far_w = mix(1.0, 1.18, smoothstep(800.0, 2200.0, v_dist));
+    float width_scale = (0.76 + fract(seed * 17.31) * 0.50) * far_w;
     vec3 rd_world = normalize(v_ray_dir);
     vec3 ro_w = -v_base_cam / H;
     vec3 ro = vec3(inv_rot * ro_w.xz, ro_w.y).xzy;
@@ -166,24 +210,28 @@ void main() {
     float wphase = u_time * (1.2 + clamp(wspd * 0.12, 0.0, 2.2)) + seed * 6.283;
     vec2 sway = inv_rot * ((u_wind_en * 0.004 + vec2(0.006, 0.004)) * sin(wphase) * clamp(0.3 + wspd * 0.12, 0.3, 1.3));
 
-    vec3 env_c = (sp == 3) ? vec3(0.0, 0.42, 0.0) : vec3(0.0, 0.56, 0.0);
-    vec3 env_r = (sp == 3) ? vec3(0.84, 0.52, 0.84)
+    bool low_shrub = sp == 3 || sp == 11;
+    bool new_broad = (sp >= 8 && sp <= 10) || sp == 13;
+    bool conifer = sp == 1 || sp == 6 || sp == 7;
+    vec3 env_c = low_shrub ? vec3(0.0, 0.42, 0.0) : vec3(0.0, (sp == 8 || sp == 12) ? 0.72 : 0.56, 0.0);
+    vec3 env_r = low_shrub ? vec3(0.84, sp == 11 ? 0.54 : 0.52, 0.84)
+               : (new_broad ? vec3(0.78, 0.49, 0.78)
                : ((sp == 0 || sp == 4) ? vec3(0.74, 0.49, 0.74)
-               : ((sp == 1 || sp >= 6) ? vec3(0.58, 0.50, 0.58) : vec3(0.51, 0.50, 0.51)));
+               : (conifer ? vec3(0.58, 0.50, 0.58) : (sp == 12 ? vec3(0.60, 0.50, 0.60) : vec3(0.51, 0.50, 0.51)))));
     env_r.xz *= width_scale;
     vec2 env_t = hit_envelope(ro, rd, env_c, 1.0 / env_r);
 
-    float trunk_top = (sp == 3) ? 0.0 : ((sp == 1 || sp >= 6) ? 0.56 : 0.48);
-    float trunk_rb  = (sp == 0 || sp == 4) ? 0.044 : ((sp == 1) ? 0.036 : 0.032);
-    float trunk_rt  = (sp == 0 || sp == 4) ? 0.020 : 0.013;
+    float far_cut = (u_veg_quality <= 1) ? 620.0 : (u_veg_quality == 2 ? 850.0 : 1050.0);
+    float trunk_top = low_shrub ? 0.0 : (sp == 12 ? 0.87 : (sp == 8 ? 0.70 : (conifer ? 0.56 : 0.48)));
+    float trunk_rb  = (sp == 0 || sp == 4 || sp == 9) ? 0.044 : ((sp == 1 || sp == 8) ? 0.036 : 0.032);
+    float trunk_rt  = (sp == 0 || sp == 4 || sp == 9) ? 0.020 : 0.013;
     float t_tr = 1e9;
     vec3 n_tr = vec3(0.0, 1.0, 0.0);
     vec2 uv_tr = vec2(0.0);
-    bool has_trunk = (trunk_top > 0.05) && hit_trunk(ro, rd, trunk_top, trunk_rb, trunk_rt, t_tr, n_tr, uv_tr);
+    bool has_trunk = (v_dist < 450.0) && (trunk_top > 0.05) && hit_trunk(ro, rd, trunk_top, trunk_rb, trunk_rt, t_tr, n_tr, uv_tr);
 
     if (env_t.y < 0.0 && !has_trunk) discard;
 
-    // Ultra-lean 5-step volumetric raymarch (1 texture tap per step, zero extra gradient loops!).
     bool hit = false;
     bool hit_is_trunk = false;
     float t_hit = 1e9;
@@ -191,13 +239,30 @@ void main() {
     vec3 n_local = vec3(0.0, 1.0, 0.0);
     float interior_ao = 1.0;
 
-    if (env_t.y > env_t.x) {
-        const int STEPS = 5;
+    if (v_dist > far_cut) {
+        if (env_t.y <= env_t.x) discard;
+        float t_mid = mix(env_t.x, env_t.y, 0.28);
+        vec3 p_env = ro + rd * t_mid;
+        float d_far = crown_field(p_env, sp, seed, width_scale);
+        if (d_far < -0.14) discard;
+        vec2 auv = leaf_atlas_uv(p_env, sp, seed);
+        vec4 lsample = texture(u_leaf_albedo, auv);
+        if (lsample.a * smoothstep(-0.14, 0.25, d_far) < 0.36) discard;
+        hit = true;
+        t_hit = mix(env_t.x, t_mid, 0.5);
+        leaf_tex = lsample.rgb;
+        n_local = normalize(vec3(p_env.x * 0.75, (p_env.y - 0.42) * 0.65 + 0.40, p_env.z * 0.75) + vec3(0.0, 0.001, 0.0));
+        interior_ao = mix(0.96, 0.74, smoothstep(0.0, 0.6, env_t.y - env_t.x));
+    } else if (env_t.y > env_t.x) {
+        float dt_norm = clamp(v_dist / far_cut, 0.0, 1.0);
+        int steps = (u_veg_quality >= 3) ? int(round(mix(8.0, 4.0, dt_norm)))
+                  : ((u_veg_quality == 2) ? int(round(mix(5.0, 3.0, dt_norm)))
+                  : int(round(mix(4.0, 3.0, dt_norm))));
         float t_span = env_t.y - env_t.x;
-        float dt = t_span / float(STEPS);
+        float dt = t_span / float(steps);
         float t = env_t.x + dt * (0.12 + 0.76 * ign);
 
-        for (int s = 0; s < STEPS; ++s) {
+        for (int s = 0; s < steps; ++s) {
             if (has_trunk && t > t_tr) break;
             vec3 p = ro + rd * t;
             p.xz -= sway * p.y;
@@ -254,6 +319,10 @@ void main() {
         vec3 s_local = vec3(inv_rot * sdir.xz, sdir.y).xzy;
         vec3 p_sh = p_local - vec3(sway.x * p_local.y, 0.0, sway.y * p_local.y) + s_local * 0.16;
         self_sun = 1.0 - smoothstep(-0.02, 0.42, crown_field(p_sh, sp, seed, width_scale)) * 0.62;
+        if (u_veg_quality >= 3 && v_dist < 420.0) {
+            vec3 p_sh2 = p_local - vec3(sway.x * p_local.y, 0.0, sway.y * p_local.y) + s_local * 0.30;
+            self_sun *= 1.0 - smoothstep(0.0, 0.48, crown_field(p_sh2, sp, seed, width_scale)) * 0.26;
+        }
 
         // Strict satellite-first PNOA color anchoring so every tree matches the real valley/mountainside!
         // Extract neutral leaf-cluster micro-luminance contrast (0.65..1.35) and apply it to the
@@ -262,21 +331,30 @@ void main() {
         float leaf_detail = clamp(leaf_luma / 0.105, 0.58, 1.38);
 
         // Clamp PNOA sample into realistic wooded linear-RGB range (protects against bright road-edge bleed).
-        vec3 pnoa = clamp(v_meta.rgb, vec3(0.020, 0.028, 0.016), vec3(0.16, 0.19, 0.12));
-        // Blend 78% real PNOA terrain color + 22% dark botanical leaf hue for seamless scenery match!
-        vec3 sp_hue = (sp == 1) ? vec3(0.84, 0.96, 0.88)   // cooler Pyrenean Scots pine
-                    : ((sp == 2) ? vec3(1.06, 1.08, 0.82)  // warmer riverine poplar
-                    : ((sp == 3) ? vec3(0.98, 0.96, 0.84)  // dusty maquis shrub
-                    : vec3(0.92, 0.97, 0.86)));            // Mediterranean holm oak
+        float far_t = smoothstep(450.0, 1600.0, v_dist);
+        vec3 pnoa_hi = mix(conifer ? vec3(0.085, 0.105, 0.068) : vec3(0.15, 0.18, 0.11),
+                           conifer ? vec3(0.14, 0.17, 0.11) : vec3(0.20, 0.24, 0.15), far_t);
+        vec3 pnoa = clamp(v_meta.rgb, vec3(0.018, 0.024, 0.014), pnoa_hi);
+        vec3 sp_hue = (sp == 1) ? vec3(0.84, 0.96, 0.88)
+                    : ((sp == 2) ? vec3(1.06, 1.08, 0.82)
+                    : ((sp == 3) ? vec3(0.98, 0.96, 0.84)
+                    : vec3(0.92, 0.97, 0.86)));
         if (sp == 4) sp_hue = vec3(0.91, 1.03, 0.89);
         else if (sp == 5) sp_hue = vec3(1.02, 1.06, 0.86);
-        else if (sp >= 6) sp_hue = vec3(0.87, 0.97, 0.94);
-        vec3 base_pnoa = pnoa * sp_hue * leaf_detail;
-        col = mix(leaf_tex, base_pnoa, 0.78);
+        else if (sp == 6 || sp == 7) sp_hue = vec3(0.80, 0.92, 0.90);
+        else if (sp == 8) sp_hue = vec3(0.86, 0.98, 0.80);
+        else if (sp == 9) sp_hue = vec3(0.97, 0.96, 0.77);
+        else if (sp == 10) sp_hue = vec3(0.96, 1.14, 0.92);
+        else if (sp == 11) sp_hue = vec3(1.11, 1.06, 0.92);
+        else if (sp == 12) sp_hue = vec3(0.96, 1.08, 0.88);
+        else if (sp == 13) sp_hue = vec3(1.04, 1.10, 0.86);
+        vec3 base_pnoa = pnoa * sp_hue * mix(leaf_detail, 1.0, far_t * 0.45);
+        col = mix(leaf_tex, base_pnoa, mix(conifer ? 0.46 : 0.56, 0.84, far_t));
 
         // Exact same 4-season response as cdlod_terrain.frag!
+        bool deciduous = sp == 2 || sp == 4 || sp == 5 || sp == 10 || sp == 11 || sp == 13;
         if (u_season == 0) {
-            col *= (sp == 2 || sp == 4 || sp == 5) ? vec3(0.82, 0.78, 0.68) : vec3(0.90, 0.94, 0.99);
+            col *= deciduous ? vec3(0.82, 0.78, 0.68) : vec3(0.90, 0.94, 0.99);
             float snow_w = smoothstep(u_snowline_m - 170.0, u_snowline_m + 120.0, v_ground_msl) *
                            smoothstep(0.35, 0.82, n_world.y);
             col = mix(col, vec3(0.72, 0.78, 0.84), snow_w * 0.65);
@@ -285,15 +363,17 @@ void main() {
         } else if (u_season == 2) {
             col *= vec3(1.035, 0.99, 0.88);
         } else {
-            col *= (sp == 2 || sp == 4 || sp == 5) ? vec3(1.18, 0.94, 0.52) : vec3(1.04, 0.93, 0.80);
+            col *= deciduous ? vec3(1.18, 0.94, 0.52) : vec3(1.04, 0.93, 0.80);
         }
     }
 
     // Match cdlod_terrain.frag sun, ambient & atmospheric haze identically!
+    float far_sh_soft = smoothstep(450.0, 1600.0, v_dist);
+    n_world = normalize(mix(n_world, vec3(0.0, 1.0, 0.0), far_sh_soft * 0.52));
     float day = clamp((sdir.y + 0.035) / 0.14, 0.0, 1.0);
     float wrap = hit_is_trunk ? 0.10 : 0.25;
     float diff = clamp((dot(n_world, sdir) + wrap) / (1.0 + wrap), 0.0, 1.0);
-    float vert_ao = mix(0.46, 1.06, smoothstep(0.14, 0.88, p_local.y));
+    float vert_ao = mix(mix(0.46, 1.06, smoothstep(0.14, 0.88, p_local.y)), 0.90, far_sh_soft * 0.65);
     float vol_ao = interior_ao * (hit_is_trunk ? 1.0 : vert_ao);
 
     vec3 sun_col = (sdir.y >= -0.025)
@@ -303,9 +383,19 @@ void main() {
     vec3 gnd_amb = mix(vec3(0.006, 0.007, 0.011), vec3(0.16, 0.14, 0.10), day);
     vec3 ambient = mix(gnd_amb, sky_amb, n_world.y * 0.5 + 0.5);
 
+    vec2 mtn_uv = clamp((v_world_en - u_mtn_bounds.xy) * u_mtn_bounds.zw, vec2(0.002), vec2(0.998));
+    vec2 mtn_gi = texture(u_mtn_gi, mtn_uv).rg;
+    float mtn_sun = mix(0.14, 1.0, mtn_gi.r) * v_dem_sun;
+    float mtn_ao = mix(0.55, 1.0, mtn_gi.g);
+
     float back = pow(max(0.0, dot(rd_world, sdir)), 3.2) * day * (hit_is_trunk ? 0.0 : 1.0);
-    vec3 sss = col * vec3(0.35, 0.50, 0.16) * (back * 0.40 * self_sun * vol_ao);
-    vec3 lit = col * (ambient * vol_ao + sun_col * (diff * self_sun * mix(0.56, 1.04, vol_ao))) + sss;
+    vec3 sss = col * vec3(0.35, 0.50, 0.16) * (back * 0.40 * self_sun * vol_ao * mtn_sun);
+    vec3 leaf_spec = vec3(0.0);
+    if (u_dem_enabled == 1 && u_veg_quality >= 3 && !hit_is_trunk) {
+        vec3 H_l = normalize(-rd_world + sdir);
+        leaf_spec = sun_col * (pow(max(0.0, dot(n_world, H_l)), 28.0) * 0.14 * self_sun * mtn_sun * vol_ao);
+    }
+    vec3 lit = col * (ambient * vol_ao * mtn_ao + sun_col * (diff * self_sun * mtn_sun * mix(0.56, 1.04, vol_ao))) + sss + leaf_spec;
 
     float cos_th = max(0.0, dot(rd_world, sdir));
     vec3 haze_c = mix(u_haze_cool * 0.88, u_haze_warm * 1.15, clamp(pow(cos_th, 4.0) * 0.55 * day, 0.0, 0.72));

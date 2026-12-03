@@ -1,15 +1,21 @@
-# OpenSky VFR
+# OpenSky: The Open Flight Simulator
 
-OpenSky is an open-source, free-roam VFR flying sandbox. Fly the OpenSky 172S single-piston trainer from Castejón de Sos (`ES-0205`), explore the Pyrenees and Northern Spain, and make each new airfield your temporary base by landing and parking there.
+OpenSky is a free, open-source VFR flight simulator for Windows and Linux. Fly a Cessna 172S from Castejón de Sos (ES-0205), explore the Spanish Pyrenees and northern Spain, and turn your next landing into a new base by parking at the airfield.
 
-The game is built around unhurried exploration rather than missions or ownership progression. The World map is for browsing and planning: selecting an airport or drawing a route never relocates the aircraft. A successful parking action saves the new base. The save keeps the aircraft's location, heading, condition, fuel and logbook; leaving before parking keeps the previous base.
+[Download OpenSky for Windows](https://github.com/BeamAudio/OpenSky/releases/latest) · [Build OpenSky on Linux](#linux-build-from-source) · [Watch the OpenSky 0.3.6 trailer](https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/opensky-promo-release-0.3.6.mp4)
+
+- **Real-world scenery.** Fly over the Aragón Pyrenees using IGN Spain PNOA aerial imagery. Optional scenery packs extend coverage to the Catalan coast, the Catalan Pyrenees, and Navarra and the Basque Country.
+- **Dynamic weather.** The simulator generates wind, clouds, and precipitation in-game. It needs no live weather feed.
+- **General aviation.** Fly with JSBSim flight dynamics, simulated cockpit systems, and a persistent logbook.
+
+The World map lets you browse airfields and plan a route. Land, taxi clear of the runway, and park to save your next departure point. The save keeps the aircraft's location, heading, condition, fuel, and logbook.
 
 ## Project status
 
 - **Supported development runtime:** C++20, OpenGL 4.6, Linux/X11/GLX.
 - **Aircraft simulation:** upstream JSBSim, dynamically linked under LGPL; the game advances it at 120 Hz independently of rendering.
-- **Release scenery baseline:** Aragón and Catalunya are included together in the standard game.
-- **Windows 10 / 11:** native WGL builds support Windows input and audio. See [Windows (native build)](#windows-native-build).
+- **Release scenery baseline:** The Windows download includes Aragón. Catalunya and other regions are available as separate scenery add-ons.
+- **Windows 10 / 11:** use the [prebuilt Windows x64 release](https://github.com/BeamAudio/OpenSky/releases/latest) or [build natively](#windows-native-build).
 - **Open-source release:** see the [release checklist](docs/OPEN_SOURCE_RELEASE.md) and [third-party notices](THIRD_PARTY_LICENSES.md).
 
 ## Screenshots
@@ -83,7 +89,7 @@ Scenery imagery in these captures: © Instituto Geográfico Nacional de España 
 
 ### Linux (Ubuntu / Debian `.deb` packages)
 
-Prebuilt `.deb` installers are published on [GitHub Releases](https://github.com/BeamAudio/OpenSky/releases) (`opensky-vfr` main simulator + individual regional pack `.deb`s for Aragón, Catalunya, and Northern Spain).
+Check [GitHub Releases](https://github.com/BeamAudio/OpenSky/releases) for prebuilt `.deb` installers. If the release has no Linux packages, use the [Linux source build instructions](#linux-build-from-source). When `.deb` packages are available:
 
 1. Download `opensky-vfr_<version>_amd64.deb` (includes the simulator, JSBSim, and Aragón baseline) plus any desired regional `.deb` add-ons:
    - `opensky-vfr-catalonia-coast` — Barcelona, Girona, Tarragona & Costa Brava
@@ -145,7 +151,7 @@ Prebuilt `.deb` installers are published on [GitHub Releases](https://github.com
 
 ### Windows (prebuilt `.zip` release)
 
-Prebuilt Windows x64 archives are published on [GitHub Releases](https://github.com/BeamAudio/OpenSky/releases):
+Get the prebuilt Windows x64 archive from the [latest OpenSky release](https://github.com/BeamAudio/OpenSky/releases/latest):
 
 1. Download and extract `OpenSky-<version>-win64.zip` (includes `OpenSky.exe`, `libJSBSim.dll`, runtime DLLs, shaders, C172S aircraft, and Aragón Pyrenees baseline scenery).
 2. To add Catalonia (or any other regional `.zip` add-on such as `OpenSky-<version>-win64-catalonia-coast.zip` and `OpenSky-<version>-win64-catalonia-pyrenees.zip`), extract the add-on `.zip` directly into your `OpenSky-<version>-win64` folder so its `packs/` files merge into `packs/` (or copy the files inside `packs/` into `%LOCALAPPDATA%\opensky-vfr\packs\`).

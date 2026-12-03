@@ -1,11 +1,11 @@
 # OpenSky: The Open Flight Simulator
 
-OpenSky is a free, open-source VFR flight simulator for Windows and Linux. Fly a Cessna 172S from Castejón de Sos (ES-0205), explore the Spanish Pyrenees and northern Spain, and turn your next landing into a new base by parking at the airfield.
+OpenSky is a free, open-source flight simulator for Windows and Linux. It is designed around visual flight rules (VFR) and also supports flying by instruments with simulated cockpit and navigation systems.
 
 [Download OpenSky for Windows](https://github.com/BeamAudio/OpenSky/releases/latest) · [Build OpenSky on Linux](#linux-build-from-source) · [Watch the OpenSky 0.3.6 trailer](https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/opensky-promo-release-0.3.6.mp4)
 
-- **Real-world scenery.** Fly over the Aragón Pyrenees using IGN Spain PNOA aerial imagery. Optional scenery packs extend coverage to the Catalan coast, the Catalan Pyrenees, and Navarra and the Basque Country.
-- **Dynamic weather.** The simulator generates wind, clouds, and precipitation in-game. It needs no live weather feed.
+- **Physics-based weather simulation.** The regional model simulates how wind and moisture interact with terrain to shape clouds, turbulence, and precipitation. Weather is generated in-game without a live weather feed.
+- **Real-time terrain streaming.** Terrain, aerial imagery, and scenery load as you fly, with finer detail near the aircraft.
 - **General aviation.** Fly with JSBSim flight dynamics, simulated cockpit systems, and a persistent logbook.
 
 The World map lets you browse airfields and plan a route. Land, taxi clear of the runway, and park to save your next departure point. The save keeps the aircraft's location, heading, condition, fuel, and logbook.

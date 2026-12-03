@@ -1,5 +1,6 @@
 theme: jekyll-theme-cayman
 title: "OpenSky: The Open Flight Simulator"
+tagline: "Free and open source"
 description: "A free, open-source flight simulator for Windows and Linux with a VFR focus, instrument navigation, physics-based weather, and real-time terrain streaming."
 url: "https://beamaudio.github.io"
 baseurl: "/OpenSky"

@@ -136,6 +136,36 @@ class Model:
         except (jsbsim.TrimFailureError, RuntimeError):
             return False
 
+    def steady_trim(self, speed_kt: float = 78.0, seconds: float = 40.0) -> dict[str, float]:
+        """Converge elevator/throttle for steady level flight.
+
+        JSBSim's built-in trim cannot work with this engine model: every trim
+        iteration calls RunIC(), which leaves the piston engine at 0 rpm, so the
+        throttle axis has no effect on udot. This controller keeps the engine
+        running and reports the residuals instead.
+        """
+        self.reset(speed_kt, 537.0)
+        self.start_engine(0.6)
+        elev, thr = 0.0, 0.6
+        for _ in range(max(1, int(seconds / 0.25))):
+            vs = self["velocities/h-dot-fps"]
+            speed_error = speed_kt - self["velocities/vc-kts"]
+            thr = max(0.25, min(1.0, thr + 0.002 * speed_error))
+            # Negative elevator pitches up, so climbing reduces nose-up input.
+            elev = max(-1.0, min(1.0, elev + 0.0008 * vs))
+            self["fcs/throttle-cmd-norm"] = thr
+            self["fcs/elevator-cmd-norm"] = elev
+            self.step(0.25)
+        residuals = []
+        for _ in range(5):
+            self.step(1.0)
+            residuals.append((abs(self["accelerations/udot-ft_sec2"]),
+                              abs(self["accelerations/wdot-ft_sec2"]),
+                              abs(self["accelerations/qdot-rad_sec2"])))
+        mean = tuple(sum(r[i] for r in residuals) / len(residuals) for i in range(3))
+        return {"elevator": elev, "throttle": thr, "cas": self["velocities/vc-kts"],
+                "udot": mean[0], "wdot": mean[1], "qdot": mean[2]}
+
     def stall_speed(self) -> float:
         """Aerodynamic stall: idle power, ramp alpha at 1 deg/s with the elevator
         and report the speed at the lift-table peak (CLmax). The engine stays off:
@@ -210,12 +240,13 @@ BASELINE = {"lift_scale": 1.0, "cd0_add": 0.0, "cm0_scale": 1.0, "elev_scale": 1
 
 def evaluate(params: dict[str, float]) -> dict[str, float]:
     m = Model(params)
-    # Trim needs a running engine: the throttle axis cannot change udot otherwise.
-    m.reset(78.0, 537.0)
-    m.start_engine()
-    trim_ok = m.trim()
+    # JSBSim's own trim cannot work here (RunIC kills the engine), so use the
+    # running-engine controller and treat small residuals as a successful trim.
+    trim = m.steady_trim()
+    trim_ok = trim["qdot"] < 0.1 and trim["wdot"] < 0.5 and trim["udot"] < 1.5
     return {
         "trim_ok": float(trim_ok),
+        "trim_cas": trim["cas"],
         "stall_kt": m.stall_speed(),
         "glide_ld": m.glide_ratio(),
         "climb_mps": m.climb_rate(),

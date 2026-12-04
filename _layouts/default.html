@@ -14,11 +14,11 @@
   <meta property="og:title" content="{{ page.title | default: site.title | escape }}">
   <meta property="og:description" content="{{ page.description | default: site.description | escape }}">
   <meta property="og:url" content="{{ page.url | absolute_url }}">
-  <meta property="og:image" content="{{ page.image | default: '/assets/images/opensky-037-santander-f3.png' | absolute_url }}">
+  <meta property="og:image" content="{{ page.image | default: '/assets/images/ultra-picos-de-europa.webp' | absolute_url }}">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="{{ page.title | default: site.title | escape }}">
   <meta name="twitter:description" content="{{ page.description | default: site.description | escape }}">
-  <meta name="twitter:image" content="{{ page.image | default: '/assets/images/opensky-037-santander-f3.png' | absolute_url }}">
+  <meta name="twitter:image" content="{{ page.image | default: '/assets/images/ultra-picos-de-europa.webp' | absolute_url }}">
   {% if page.layout == 'post' %}<meta property="article:published_time" content="{{ page.date | date_to_xmlschema }}">{% endif %}
   {% if page.url == '/' %}
   <script type="application/ld+json">
@@ -38,7 +38,7 @@
         "operatingSystem": "Windows and Linux",
         "softwareVersion": "{{ site.release_version }}",
         "description": "{{ site.description | escape }}",
-        "image": "https://beamaudio.github.io/OpenSky/assets/images/opensky-037-santander-f3.png",
+        "image": "https://beamaudio.github.io/OpenSky/assets/images/ultra-picos-de-europa.webp",
         "downloadUrl": "{{ site.release_url }}",
         "license": "https://github.com/BeamAudio/OpenSky/blob/main/LICENSE",
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
@@ -64,6 +64,7 @@
       </a>
       <nav class="primary-nav" aria-label="Main navigation">
         <a href="{{ '/' | relative_url }}#features">Features</a>
+        <a href="{{ '/' | relative_url }}#gallery">Gallery</a>
         <a href="{{ '/' | relative_url }}#videos">Videos</a>
         <a href="{{ '/releases/' | relative_url }}">Release journal</a>
         <a class="nav-source" href="{{ site.github_url }}">Source on GitHub</a>

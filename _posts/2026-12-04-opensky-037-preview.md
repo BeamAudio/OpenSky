@@ -11,7 +11,9 @@ The 0.3.7 preview shows refinements to terrain streaming and how distant trees a
 
 ## The OpenSky P2002 Sierra
 
-The Sierra is being developed as a standalone aircraft pack. The current model and cockpit are visible in the Santander development capture. The aerodynamic model and systems still need validation before the aircraft pack can be released.
+The Sierra is being developed as a standalone aircraft pack. See the [original exterior, cockpit and cabin renders]({{ '/' | relative_url }}#sierra). The aerodynamic model and systems still need validation before release.
+
+The [4K gallery]({{ '/' | relative_url }}#gallery) shows Benasque, La Seu d’Urgell, Picos de Europa and the Ría de Vigo in F3 Ultra.
 
 The planned 50-second flight videos will use separate locations in Zaragoza and Santander. The [gameplay gallery]({{ '/' | relative_url }}#videos) has the published 0.3.6 video and scenery showcase while the new captures are in development.
 

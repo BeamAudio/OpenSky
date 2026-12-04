@@ -2,7 +2,7 @@
 layout: default
 title: "OpenSky: The Open Flight Simulator"
 description: "OpenSky is a free, open flight simulator for Windows and Linux. It is built for VFR and supports instrument flying, with physics-based weather and real-time terrain streaming."
-image: /assets/images/opensky-037-santander-f3.png
+image: /assets/images/ultra-picos-de-europa.webp
 permalink: /
 ---
 <section class="hero" aria-labelledby="page-title">
@@ -16,8 +16,8 @@ permalink: /
     </div>
   </div>
   <figure class="hero-art">
-    <a href="{{ page.image | relative_url }}"><img src="{{ page.image | relative_url }}" alt="OpenSky P2002 Sierra development model above the Santander coast in F3 Ultra" width="1080" height="1920" fetchpriority="high"></a>
-    <figcaption class="hero-caption">Santander, Cantabria · Sierra development preview · F3 Ultra</figcaption>
+    <a href="{{ page.image | relative_url }}"><img src="{{ page.image | relative_url }}" alt="OpenSky flight through the Picos de Europa in F3 Ultra" width="3840" height="2160" fetchpriority="high"></a>
+    <figcaption class="hero-caption">Picos de Europa · Native 4K · F3 Ultra</figcaption>
   </figure>
 </section>
 
@@ -62,15 +62,34 @@ permalink: /
   </div>
 </section>
 
-<section class="section" aria-labelledby="images-title">
+<section class="section" id="gallery" aria-labelledby="images-title">
   <div class="section-heading">
-    <h2 id="images-title">Full resolution game captures</h2>
-    <p>Open any image to see the complete uncropped frame at 1080×1920.</p>
+    <h2 id="images-title">Northern scenery in 4K Ultra</h2>
+    <p>Select any image to open the full, uncropped 3840×2160 capture.</p>
   </div>
-  <div class="media-grid media-grid--three">
-    <figure class="media-card"><a href="{{ '/assets/images/opensky-037-zaragoza-f3.png' | relative_url }}"><img src="{{ '/assets/images/opensky-037-zaragoza-f3.png' | relative_url }}" alt="Chase view above the streets of Zaragoza" width="1080" height="1920" loading="lazy"></a><figcaption>Zaragoza · Core simulator preview</figcaption></figure>
-    <figure class="media-card"><a href="{{ '/assets/images/opensky-037-weather-f3.png' | relative_url }}"><img src="{{ '/assets/images/opensky-037-weather-f3.png' | relative_url }}" alt="Dynamic weather in the Zaragoza flight" width="1080" height="1920" loading="lazy"></a><figcaption>Zaragoza · Dynamic weather</figcaption></figure>
-    <figure class="media-card"><a href="{{ '/assets/images/opensky-037-santander-f3.png' | relative_url }}"><img src="{{ '/assets/images/opensky-037-santander-f3.png' | relative_url }}" alt="Chase view above the waterfront in Santander" width="1080" height="1920" loading="lazy"></a><figcaption>Santander · Northern Spain scenery</figcaption></figure>
+  <div class="media-grid scenic-grid">
+    {% for scene in site.data.scenes %}
+    <figure class="media-card">
+      <a href="{{ scene.image | relative_url }}"><img src="{{ scene.image | relative_url }}" alt="OpenSky flight over {{ scene.name | escape }} in F3 Ultra" width="3840" height="2160" loading="lazy"></a>
+      <figcaption><h3>{{ scene.name }}</h3><p>{{ scene.description }}</p></figcaption>
+    </figure>
+    {% endfor %}
+  </div>
+  <p class="feature-footnote">Captured from the development build at F3 Ultra with the maximum terrain radius and IGN PNOA orthophotos. Weather and lighting were staged for the stills.</p>
+</section>
+
+<section class="section" id="sierra" aria-labelledby="sierra-title">
+  <div class="section-heading">
+    <h2 id="sierra-title">OpenSky P2002 Sierra</h2>
+    <p>Original exterior, panel and cabin renders of the standalone aircraft in development. Release follows systems and flight model validation.</p>
+  </div>
+  <div class="media-grid scenic-grid sierra-grid">
+    {% for view in site.data.sierra %}
+    <figure class="media-card">
+      <a href="{{ view.image | relative_url }}"><img src="{{ view.image | relative_url }}" alt="OpenSky P2002 Sierra studio render: {{ view.name | escape }}" width="{{ view.width }}" height="{{ view.height }}" loading="lazy"></a>
+      <figcaption>{{ view.name }}</figcaption>
+    </figure>
+    {% endfor %}
   </div>
 </section>
 

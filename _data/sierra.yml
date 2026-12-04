@@ -1,0 +1,12 @@
+- name: Exterior
+  image: /assets/images/opensky-p2002-sierra-exterior.png
+  width: 1440
+  height: 920
+- name: Instrument panel
+  image: /assets/images/opensky-p2002-sierra-cockpit.png
+  width: 1500
+  height: 1000
+- name: Cabin
+  image: /assets/images/opensky-p2002-sierra-cabin.png
+  width: 1500
+  height: 1000

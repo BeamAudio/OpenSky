@@ -1,23 +1,32 @@
 {
   "parameters": {
-    "lift_scale": 0.7224999999999999,
-    "cd0_add": -0.01,
+    "lift_scale": 1.0,
+    "cd0_add": 0.005,
     "cm0_scale": 1.0,
-    "elev_scale": 0.85,
-    "roll_scale": 1.18,
+    "elev_scale": 1.0,
+    "roll_scale": 1.3923999999999999,
     "rudder_scale": 1.0,
-    "thrust_scale": 1.6430319999999998
+    "thrust_scale": 1.18
   },
   "measured": {
     "trim_ok": 0.0,
-    "stall_kt": 61.55849444687277,
-    "glide_ld": 12.120880773540081,
-    "climb_mps": 4.551703599723575,
-    "roll_dps": 40.2212563639579
+    "stall_kt": 45.733238708479625,
+    "glide_ld": 12.584463136503508,
+    "climb_mps": 5.7939760694932145,
+    "roll_dps": 40.707382904460786
   },
   "targets": {
     "stall_kt": 41.0,
     "glide_ld": 12.8,
     "climb_mps_note": "power-derived ~4.5"
-  }
+  },
+  "status": "provisional - NOT applied to the model; trim still fails and the dynamic stall test is unreliable",
+  "static_stall_check_kt": 42.1,
+  "findings": [
+    "run_ic() after a running engine NaNs the FDM; always reset before starting.",
+    "Raising lift_scale 1.0 -> 1.26 did not change the measured stall (45.7 kt): the dynamic test breaks on descent before reaching CLmax.",
+    "Static CLmax check from the lift table: 1.87 at 600 kg, 537 m -> 42.1 kt, consistent with the POH 41 KCAS.",
+    "Longitudinal trim fails at thrust_scale 1.18, 1.6 and 2.2, so udot failure is not a thrust-magnitude problem.",
+    "Glide L/D 12.58 vs POH 12.8 and roll 40.7 deg/s are within target with cd0_add 0.005, thrust_scale 1.18, roll_scale 1.3924."
+  ]
 }

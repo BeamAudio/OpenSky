@@ -137,30 +137,37 @@ class Model:
             return False
 
     def stall_speed(self) -> float:
-        """POH protocol: idle, decelerate ~1 kt/s, hold altitude until the wing cannot."""
-        self.start_engine()
-        self.reset(60.0, 1500.0)
+        """Aerodynamic stall: idle power, ramp alpha at 1 deg/s with the elevator
+        and report the speed at the lift-table peak (CLmax). The engine stays off:
+        resetting the IC after a running engine corrupts the FDM state."""
+        self.reset(70.0, 1500.0)
         self["fcs/throttle-cmd-norm"] = 0.0
+        self["fcs/mixture-cmd-norm"] = 0.0
         self["fcs/elevator-cmd-norm"] = 0.0
-        self.step(2.0)
-        min_cas = 999.0
-        for _ in range(180):
-            # Hold vertical speed near zero; the elevator saturates at the stall.
-            vs = self["velocities/h-dot-fps"] * 0.3048
-            cmd = self["fcs/elevator-cmd-norm"] - 0.004 * vs
-            self["fcs/elevator-cmd-norm"] = max(-1.0, min(1.0, cmd))
-            self.step(0.2)
-            cas = self["velocities/vc-kts"]
-            if abs(vs) < 1.5:
-                min_cas = min(min_cas, cas)
-            if vs < -4.0 and self["fcs/elevator-cmd-norm"] <= -0.99:
+        self.step(1.0)
+        target = 6.0
+        cas = self["velocities/vc-kts"]
+        for _ in range(160):
+            alpha = self["aero/alpha-deg"]
+            if math.isnan(alpha):
                 break
-        return min_cas
+            # Negative elevator pitches up in this model.
+            cmd = self["fcs/elevator-cmd-norm"] - 0.02 * (target - alpha)
+            self["fcs/elevator-cmd-norm"] = max(-1.0, min(1.0, cmd))
+            self.step(0.25)
+            target = min(21.0, target + 0.25)
+            cas = self["velocities/vc-kts"]
+            if target >= 20.0:
+                return cas
+            if self["velocities/h-dot-fps"] * 0.3048 < -8.0:
+                break
+        return cas
 
     def glide_ratio(self, speed_kt: float = 64.0) -> float:
-        self.start_engine()
+        # Never call run_ic() after the engine is running (NaNs the FDM).
         self.reset(speed_kt, 1200.0)
-        self["fcs/throttle-cmd-norm"] = 0.0
+        self.start_engine()
+        self["fcs/throttle-cmd-norm"] = 0.1
         self["fcs/elevator-cmd-norm"] = 0.0
         self.step(8.0)
         rates = []
@@ -177,8 +184,8 @@ class Model:
             self.step(0.25)
 
     def climb_rate(self, throttle: float = 1.0) -> float:
-        self.start_engine()
         self.reset(68.0, 537.0)
+        self.start_engine(throttle)
         self["fcs/throttle-cmd-norm"] = throttle
         self.hold_speed(68.0, 15.0)
         rates = []
@@ -188,8 +195,8 @@ class Model:
         return sum(rates) / len(rates)
 
     def roll_rate(self) -> float:
-        self.start_engine()
         self.reset(78.0, 537.0)
+        self.start_engine(0.65)
         self["fcs/throttle-cmd-norm"] = 0.65
         self.step(2.0)
         self["fcs/aileron-cmd-norm"] = 1.0
@@ -206,7 +213,6 @@ def evaluate(params: dict[str, float]) -> dict[str, float]:
     # Trim needs a running engine: the throttle axis cannot change udot otherwise.
     m.reset(78.0, 537.0)
     m.start_engine()
-    m.reset(78.0, 537.0)
     trim_ok = m.trim()
     return {
         "trim_ok": float(trim_ok),
@@ -233,7 +239,7 @@ def main() -> int:
               "roll_scale": (0.5, 8.0), "elev_scale": (0.5, 3.0), "cm0_scale": (0.3, 1.8)}
     for name in limits:
         lo, hi = limits[name]
-        for _ in range(8):
+        for _ in range(4):
             improved = False
             for candidate in candidates(name, params[name]):
                 if not lo <= candidate <= hi:

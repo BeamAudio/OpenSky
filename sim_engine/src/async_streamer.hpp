@@ -107,7 +107,8 @@ public:
     void set_anisotropy(int max_aniso);
 
     void set_sun_direction(const Vec3 &sun_dir);
-    void begin_frame(uint64_t frame_idx);
+    void begin_frame(uint64_t frame_idx, bool fixed_capture = false);
+    double transition_time() const { return transition_time_; }
 
     // Lookup resident GPU array slice (-1 if not yet streamed).
     // Pass touch_lru=false for off-frustum/prefetch lookups so passed tiles are evicted cleanly.
@@ -135,9 +136,10 @@ private:
         uint64_t last_used_frame = 0;
         float ready_time_sec = 0.0f;
         float first_drawn_time_sec = -1.0f;
-        float fade_dur_sec = 0.65f; // Per-page randomized arrival duration (0.42..0.68s) for smooth dissolve!
+        float fade_dur_sec = 0.78f; // Per-page randomized arrival duration (0.68..1.12s) for smooth dissolve!
         float last_importance = 0.0f;
         bool pinned = false;        // Coarse root pages (lod <= 2) never evicted
+        bool imagery_fade_only = false; // True during online PNOA upgrade organic crossfade
         PageImagery imagery;
         double last_imagery_upload_sec = 0.0;
     };
@@ -170,7 +172,8 @@ private:
 
     static constexpr int NUM_STAGING = 24;
     double next_imagery_refine_sec_ = 0.0;
-    double fade_epoch_sec_ = 0.0;
+    double transition_time_ = 0.0;
+    double last_frame_wall_sec_ = 0.0;
     static constexpr size_t SZ_HEIGHT = static_cast<size_t>(HEIGHT_N) * HEIGHT_N * sizeof(float);
     static constexpr size_t SZ_AUX = static_cast<size_t>(AUX_RES) * AUX_RES * 4;
 

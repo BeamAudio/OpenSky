@@ -30,6 +30,8 @@ struct FlightGround {
 };
 
 struct FlightEngineInputs {
+    bool pressure_compensated_mixture = false;
+    double idle_rpm = 600.0;
     double left_fuel_gal = 21, right_fuel_gal = 21;
     int magnetos = 3;
     double power_multiplier = 1.0;
@@ -45,7 +47,7 @@ struct FlightState {
     double p_rps = 0, q_rps = 0, r_rps = 0;
     double alpha_deg = 0, beta_deg = 0, cl = 0, cd = 0;
     double g_load = 1, air_density_kg_m3 = 1.225, density_alt_ft = 0;
-    double rpm = 0, thrust_n = 0, shaft_hp = 0, fuel_flow_gph = 0, weight_lb = 0;
+    double rpm = 0, engine_rpm = 0, thrust_n = 0, shaft_hp = 0, fuel_flow_gph = 0, weight_lb = 0;
     bool on_ground = false, stalled = false, stall_warn = false, engine_running = false;
     std::array<bool, 3> wheel_wow{};
     std::array<double, 3> wheel_comp_m{};

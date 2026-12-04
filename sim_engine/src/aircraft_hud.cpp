@@ -256,8 +256,10 @@ bool AircraftAndHud::init_physics(const PackReader *pack, const std::string &air
     systems_config.oil_capacity_quarts = aircraft_.oil_capacity_quarts;
     systems_config.max_flaps_deg = aircraft_.max_flaps_deg;
     systems_config.bus_voltage = aircraft_.bus_voltage;
+    if (aircraft_.uses_rotax_912()) systems_config.profile = nspain::PistonSystemsProfile::Rotax912UlsV1;
     systems_.configure(systems_config);
-    systems_.reset_to_running_default();
+    if (aircraft_.uses_rotax_912()) systems_.reset_cold_and_dark();
+    else systems_.reset_to_running_default();
     reset_flight(st_.lat_deg, st_.lon_deg, st_.alt_msl_m, st_.heading_deg, st_.speed_mps * 1.94384, false);
     return true;
 }
@@ -339,6 +341,7 @@ void AircraftAndHud::reset_flight(double lat, double lon, double alt_m, double h
     st_.ap_disconnect_warn_s = 0.0f;
     st_.ap_trim_annunc = 0;
     st_.ap_hdg_deg = hdg_deg;
+    if (aircraft_.uses_rotax_912()) st_.wiper_mode = 0;
     st_.ap_alt_ft = std::round(alt_m * 3.28084 / 100.0) * 100.0;
     st_.ind_alt_ft = alt_m * 3.28084 + (systems_.get_baro_hpa() - 1013.25) * 27.3;
     ai_gyro_spool_ = systems_.is_engine_running() ? 1.0f : 0.0f;
@@ -413,11 +416,13 @@ void AircraftAndHud::reset_flight(double lat, double lon, double alt_m, double h
     controls.rudder = st_.rudder;
     controls.elevator_trim = st_.trim;
     controls.throttle = st_.throttle;
-    controls.mixture = st_.mixture;
+    controls.mixture = systems_.mixture_command(st_.mixture);
     controls.brake_left = controls.brake_right = st_.parking_brake ? 1.0 : 0.0;
     controls.flaps = systems_.get_flaps01();
     fdm_.set_controls(controls);
     nspain::FlightEngineInputs engine{};
+    engine.pressure_compensated_mixture = systems_.is_rotax_912();
+    engine.idle_rpm = systems_.is_rotax_912() ? 1400.0 : 600.0;
     engine.left_fuel_gal = systems_.get_left_tank_gal();
     engine.right_fuel_gal = systems_.get_right_tank_gal();
     engine.magnetos = systems_.get_magnetos();
@@ -784,7 +789,7 @@ void AircraftAndHud::poll_saitek_panels(double sim_time_sec) {
                 case nspain::SW_MAG_RIGHT: if (e.press) systems_.set_magnetos(1); break;
                 case nspain::SW_MAG_LEFT: if (e.press) systems_.set_magnetos(2); break;
                 case nspain::SW_MAG_BOTH: if (e.press) systems_.set_magnetos(3); break;
-                case nspain::SW_STARTER: systems_.set_magnetos(e.press ? 4 : 3); break;
+                case nspain::SW_STARTER: systems_.set_starter_switch(e.press); break;
                 case nspain::SW_AUTOTHROTTLE: saitek_autothrottle_ = e.press; break;
                 default: break;
             }
@@ -983,6 +988,7 @@ void AircraftAndHud::step_inputs_and_physics(const PlatformWindow &win, double d
         if (win.key_pressed(KEY_BACKSPACE)) { st_.free_cam_off_m = {0.0f, 3.0f, 12.0f}; st_.look_yaw_deg = st_.look_pitch_deg = 0.0f; }
     }
     if (win.key_pressed(KEY_K)) quick_start_or_shutdown();
+    const bool rotax = systems_.is_rotax_912();
     if (owned_mode_) {
         if (win.key_pressed(KEY_1)) {
             const bool next = !systems_.get_master_battery();
@@ -991,32 +997,38 @@ void AircraftAndHud::step_inputs_and_physics(const PlatformWindow &win, double d
             systems_.set_light_switch(0, next); // Beacon with master
         }
         if (win.key_pressed(KEY_2)) systems_.set_avionics_master(!systems_.get_avionics_master());
-        if (win.key_pressed(KEY_3)) systems_.set_magnetos((systems_.get_magnetos() + 1) % 4);
+        if (!rotax && win.key_pressed(KEY_3)) systems_.set_magnetos((systems_.get_magnetos() + 1) % 4);
         if (win.key_down(KEY_4) || mouse_starter_cranking_) {
             if (!systems_.is_engine_running()) {
-                systems_.set_magnetos(4);
+                systems_.set_starter_switch(true);
                 starter_held_ = true;
             }
         } else if (starter_held_) {
-            if (systems_.get_magnetos() == 4) systems_.set_magnetos(3);
+            systems_.set_starter_switch(false);
             starter_held_ = false;
         }
-        if (win.key_down(KEY_5)) { st_.mixture = std::clamp(st_.mixture - dt * 0.55, 0.0, 1.0); mixture_hw_active_ = false; }
-        if (win.key_down(KEY_6)) { st_.mixture = std::clamp(st_.mixture + dt * 0.55, 0.0, 1.0); mixture_hw_active_ = false; }
-        if (yk.has_mixture) {
-            if (mixture_hw_last_ < 0.0) mixture_hw_last_ = yk.mixture;
-            else if (std::abs(yk.mixture - mixture_hw_last_) > 0.015) mixture_hw_active_ = true;
-            if (mixture_hw_active_) { st_.mixture = yk.mixture; mixture_hw_last_ = yk.mixture; }
+        if (rotax) {
+            if (win.key_pressed(KEY_5)) systems_.set_ignition_circuit(true, !systems_.ignition_circuit_on(true));
+            if (win.key_pressed(KEY_6)) systems_.set_ignition_circuit(false, !systems_.ignition_circuit_on(false));
+        } else {
+            if (win.key_down(KEY_5)) { st_.mixture = std::clamp(st_.mixture - dt * 0.55, 0.0, 1.0); mixture_hw_active_ = false; }
+            if (win.key_down(KEY_6)) { st_.mixture = std::clamp(st_.mixture + dt * 0.55, 0.0, 1.0); mixture_hw_active_ = false; }
+            if (yk.has_mixture) {
+                if (mixture_hw_last_ < 0.0) mixture_hw_last_ = yk.mixture;
+                else if (std::abs(yk.mixture - mixture_hw_last_) > 0.015) mixture_hw_active_ = true;
+                if (mixture_hw_active_) { st_.mixture = yk.mixture; mixture_hw_last_ = yk.mixture; }
+            }
         }
         if (win.key_pressed(KEY_7)) systems_.set_carb_heat(systems_.get_carb_heat() > 0.5 ? 0.0 : 1.0);
         if (win.key_pressed(KEY_8)) {
-            if (!systems_.is_engine_running()) systems_.actuate_primer();
+            if (rotax) systems_.set_choke(!systems_.get_choke());
+            else if (!systems_.is_engine_running()) systems_.actuate_primer();
             else systems_.set_pitot_heat_switch(!systems_.get_pitot_heat_switch());
         }
     }
     if (win.key_pressed(KEY_F) || yk.flaps_down_pressed) systems_.set_flaps_target_deg(std::min(aircraft_.max_flaps_deg, systems_.get_flaps_target_deg() + 10.0));
     if (win.key_pressed(KEY_V) || yk.flaps_up_pressed) systems_.set_flaps_target_deg(std::max(0.0, systems_.get_flaps_target_deg() - 10.0));
-    if (win.key_pressed(KEY_J)) st_.wiper_mode = (st_.wiper_mode + 1) % 4;
+    if (!rotax && win.key_pressed(KEY_J)) st_.wiper_mode = (st_.wiper_mode + 1) % 4;
     if (yk.parking_brake_pressed) set_parking_brake(!st_.parking_brake);
     if (yk.ap_disc_pressed) st_.ap_master = false;
     if (std::abs(yk.trim_rate) > 0.1) st_.trim = std::clamp(st_.trim + yk.trim_rate * dt * 0.28, -0.55, 0.55);
@@ -1265,8 +1277,8 @@ void AircraftAndHud::advance_aircraft(double dt, const AtmosphereState &atmo, co
     nspain::C172EnvStep env_step{};
     env_step.dt = dt;
     env_step.throttle01 = st_.throttle;
-    env_step.mixture01 = st_.mixture;
-    env_step.rpm = fs.rpm;
+    env_step.mixture01 = systems_.mixture_command(st_.mixture);
+    env_step.rpm = systems_.is_rotax_912() ? fs.engine_rpm : fs.rpm;
     env_step.ias_kt = fs.ias_kt;
     env_step.fuel_flow_demand_gph = fs.fuel_flow_gph;
     env_step.ambient_temp_c = last_air_.oat_c;
@@ -1285,11 +1297,12 @@ void AircraftAndHud::advance_aircraft(double dt, const AtmosphereState &atmo, co
     ci.rudder = broken_tail_ ? 0.0 : rudder;
     ci.elevator_trim = broken_tail_ ? 0.0 : st_.trim;
     ci.throttle = (broken_prop_ || airframe_destroyed_) ? 0.0 : st_.throttle;
-    ci.mixture = st_.mixture;
+    ci.mixture = systems_.mixture_command(st_.mixture);
     ci.flaps = (broken_wing_l_ || broken_wing_r_) ? 0.0 : systems_.get_flaps01();
     const double belly_drag = (airframe_destroyed_ || broken_gear_n_ || broken_gear_l_ || broken_gear_r_) && fs.on_ground ? 0.92 : 0.0;
     ci.brake_left = std::max(brake_left, belly_drag);
     ci.brake_right = std::max(brake_right, belly_drag);
+    if (systems_.is_rotax_912()) ci.brake_left = ci.brake_right = std::max(ci.brake_left, ci.brake_right);
     fdm_.set_controls(ci);
 
     nspain::FlightEnvironment ei{};
@@ -1308,6 +1321,8 @@ void AircraftAndHud::advance_aircraft(double dt, const AtmosphereState &atmo, co
     ei.rain_drag_factor = std::clamp(last_air_.precipitation_mm_hr / 40.0 + (broken_wing_l_ || broken_wing_r_ || broken_tail_ ? 0.65 : 0.0), 0.0, 1.0);
     fdm_.set_environment(ei);
     nspain::FlightEngineInputs engine{};
+    engine.pressure_compensated_mixture = systems_.is_rotax_912();
+    engine.idle_rpm = systems_.is_rotax_912() ? 1400.0 : 600.0;
     engine.left_fuel_gal = systems_.get_left_tank_gal();
     engine.right_fuel_gal = systems_.get_right_tank_gal();
     engine.magnetos = (broken_prop_ || airframe_destroyed_) ? 0 : systems_.get_magnetos();
@@ -1524,13 +1539,24 @@ void AircraftAndHud::resolve_world_collisions(double dt) {
             collision_msg_ = (fs.ias_kt > 178.0) ? "OVERSPEED BREAKUP: WING SHEARED OFF!" : "OVER-G STRUCTURAL FAILURE: WING SHEARED OFF!";
             collision_msg_s_ = 8.0;
         }
-        if (systems_.get_flaps_actual_deg() > 15.0 && fs.ias_kt > 122.0 && impact_cooldown_s_ <= 0.0) {
+        if (aircraft_.uses_rotax_912() && systems_.get_flaps_actual_deg() > 0.5 &&
+            fs.ias_kt > aircraft_.max_flap_speed_kt && impact_cooldown_s_ <= 0.0) {
+            char message[72];
+            std::snprintf(message, sizeof(message), "FLAPS EXTENDED ABOVE %.0f KIAS", aircraft_.max_flap_speed_kt);
+            collision_msg_ = message;
+            collision_msg_s_ = 2.0;
+            impact_cooldown_s_ = 2.0;
+        } else if (!aircraft_.uses_rotax_912() && systems_.get_flaps_actual_deg() > 15.0 &&
+                   fs.ias_kt > aircraft_.max_flap_speed_kt && impact_cooldown_s_ <= 0.0) {
             systems_.set_flaps_target_deg(0.0);
             dmg_wing_l_ = std::min(1.0, dmg_wing_l_ + 0.35);
             dmg_wing_r_ = std::min(1.0, dmg_wing_r_ + 0.35);
             damage_ = std::min(1.0, damage_ + 0.25);
             impact_cooldown_s_ = 1.0;
-            collision_msg_ = "FLAP OVERSPEED (>122 KT): FLAP ACTUATOR DAMAGED!";
+            char message[72];
+            std::snprintf(message, sizeof(message), "FLAP OVERSPEED (>%.0f KT): FLAP ACTUATOR DAMAGED!",
+                          aircraft_.max_flap_speed_kt);
+            collision_msg_ = message;
             collision_msg_s_ = 5.5;
         }
     }
@@ -2853,7 +2879,15 @@ void AircraftAndHud::init_wiper_mesh() {
 }
 
 void AircraftAndHud::update_wipers(float rdt, float rain_mm) {
-    const bool bus_ok = (systems_.get_bus_volts() >= 16.0) || st_.slew_fast || (st_.visual_rpm_override >= 0.0);
+    // The Sierra has no powered windshield wipers. Keep its water-film
+    // simulation active while disabling the generic blade/sweep model.
+    if (aircraft_.uses_rotax_912()) {
+        st_.wiper_mode = 0;
+        wiper_phase_ = wiper_freq_ = wiper_pos_ = wiper_prev_pos_ = 0.0f;
+        wiper_park_age_s_ = 20.0f;
+        return;
+    }
+    const bool bus_ok = (systems_.get_bus_volts() >= aircraft_.bus_voltage * (16.0 / 28.0)) || st_.slew_fast || (st_.visual_rpm_override >= 0.0);
     float tgt_freq = 0.0f;
     if (bus_ok) {
         if (st_.wiper_mode == 1) {
@@ -3346,7 +3380,7 @@ void AircraftAndHud::draw_glb(
                 sm.base_vertex
             );
         }
-        if (pass == 0 && is_interior && wiper_vao_ && wiper_idx_count_ > 0) {
+        if (pass == 0 && is_interior && !aircraft_.uses_rotax_912() && wiper_vao_ && wiper_idx_count_ > 0) {
             draw_wipers(vp, root_world, root_cam_rel);
         }
         if (pass == 1) {
@@ -3381,13 +3415,17 @@ void AircraftAndHud::apply_damage_rig(std::vector<Mat4> &anim, float flaps_rad, 
     const float g_flex = static_cast<float>(std::clamp((fdm_.state().g_load - 1.0) * 0.018, -0.04, 0.09));
 
     const float wob = (pn > 0.06f && prop_angle_rad_ > 0.0f && !broken_prop_) ? (pn * 0.045f) : 0.0f;
-    set_node(ext_mesh_, anim, "PropHub", Mat4::rotate_yxz(wob, wob * 0.6f, broken_prop_ ? 0.35f : prop_angle_rad_));
+    set_node(ext_mesh_, anim, "PropHub",
+             Mat4::rotate_yxz(wob, broken_prop_ ? 0.35f : prop_angle_rad_, wob * 0.6f));
     if (const auto *bp = find_broken("PropBlades")) {
         set_node(ext_mesh_, anim, "PropBlades",
                  Mat4::translate(bp->pos_off) * Mat4::rotate_yxz(bp->rot.y, bp->rot.x, bp->rot.z));
-    } else if (broken_prop_ || pn > 0.05f) {
-        const float b = broken_prop_ ? 0.92f : pn;
-        set_node(ext_mesh_, anim, "PropBlades", Mat4::rotate_yxz(b * 0.25f, b * 0.85f, -b * 0.40f));
+    } else if (broken_prop_) {
+        set_node(ext_mesh_, anim, "PropBlades", Mat4::rotate_yxz(0.23f, 0.78f, -0.37f));
+    } else {
+        // The spinner and both blades share the JSBSim propeller shaft angle.
+        // Damage adds a small wobble without freezing the blades in flight.
+        set_node(ext_mesh_, anim, "PropBlades", Mat4::rotate_yxz(wob, prop_angle_rad_, wob * 0.6f));
     }
 
     if (const auto *bp = find_broken("Wing_L")) {
@@ -3501,7 +3539,7 @@ void AircraftAndHud::render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, con
         eff_prop_rpm = 115.0f * (0.55f + 0.45f * std::sin(sim_time_sec * 13.0f));
     }
     if (eff_prop_rpm > 5.0f) {
-        prop_angle_rad_ = std::fmod(prop_angle_rad_ + rdt * eff_prop_rpm * 0.032f, 2.0f * PI_F);
+        prop_angle_rad_ = std::fmod(prop_angle_rad_ + rdt * eff_prop_rpm * (2.0f * PI_F / 60.0f), 2.0f * PI_F);
     }
     {
         // Physically coupled windshield & side-window rain flow from 3D attitude (gravity projection),
@@ -3621,7 +3659,9 @@ void AircraftAndHud::render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, con
         std::vector<float> emiss(nn, 1.0f);
 
         // Animated spinning prop motion veil visible through front windshield
-        set_node(ckpt_mesh_, anim, "PropBlurDisc", Mat4::rotate_yxz(0.0f, 0.0f, prop_angle_rad_));
+        set_node(ckpt_mesh_, anim, "PropHub", Mat4::rotate_yxz(0.0f, prop_angle_rad_, 0.0f));
+        set_node(ckpt_mesh_, anim, "PropBlades", Mat4::rotate_yxz(0.0f, prop_angle_rad_, 0.0f));
+        set_node(ckpt_mesh_, anim, "PropBlurDisc", Mat4::rotate_yxz(0.0f, prop_angle_rad_, 0.0f));
         // Keep the spinning propeller subtle through the windshield. An opaque
         // disc here obscures the view and reads like a rectangular reflection.
         set_f(ckpt_mesh_, alpha, "PropBlurDisc", blur_t * 0.035f);
@@ -3631,12 +3671,26 @@ void AircraftAndHud::render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, con
         Mat4 yoke_xf = Mat4::translate({y_vib, y_vib * 0.6f, elv * 0.055f}) * Mat4::rotate_yxz(0.0f, 0.0f, -ail * 55.0f * DEG2RAD_F);
         set_node(ckpt_mesh_, anim, "Yoke", yoke_xf);
         set_node(ckpt_mesh_, anim, "YokeCopilot", yoke_xf);
+        if (systems_.is_rotax_912()) {
+            const Mat4 stick = Mat4::rotate_yxz(0.0f, elv * 0.35f, -ail * 0.4f);
+            set_node(ckpt_mesh_, anim, "StickPilot", stick);
+            set_node(ckpt_mesh_, anim, "StickCopilot", stick);
+        }
         const float brk_l = static_cast<float>(fdm_.controls().brake_left);
         const float brk_r = static_cast<float>(fdm_.controls().brake_right);
         set_node(ckpt_mesh_, anim, "RudderPedal_L", Mat4::translate({0.0f, 0.0f, +rud * 0.036f}) * Mat4::rotate_yxz(0.0f, -brk_l * 18.0f * DEG2RAD_F, 0.0f));
         set_node(ckpt_mesh_, anim, "RudderPedal_R", Mat4::translate({0.0f, 0.0f, -rud * 0.036f}) * Mat4::rotate_yxz(0.0f, -brk_r * 18.0f * DEG2RAD_F, 0.0f));
         set_node(ckpt_mesh_, anim, "ThrottleKnob", Mat4::translate({0.0f, 0.0f, static_cast<float>((1.0 - st_.throttle) * 0.055)}));
-        set_node(ckpt_mesh_, anim, "MixtureKnob",  Mat4::translate({0.0f, 0.0f, static_cast<float>((1.0 - st_.mixture)  * 0.055)}));
+        if (systems_.is_rotax_912()) {
+            set_node(ckpt_mesh_, anim, "ThrottleKnobLeft", Mat4::translate({0, 0, static_cast<float>((1.0 - st_.throttle) * 0.055)}));
+            set_node(ckpt_mesh_, anim, "ChokeKnob", Mat4::translate({0, 0, systems_.get_choke() ? 0.032f : 0.0f}));
+            set_node(ckpt_mesh_, anim, "IgnitionLeft", Mat4::rotate_yxz(0, systems_.ignition_circuit_on(true) ? 0.28f : 0.0f, 0));
+            set_node(ckpt_mesh_, anim, "IgnitionRight", Mat4::rotate_yxz(0, systems_.ignition_circuit_on(false) ? 0.28f : 0.0f, 0));
+            set_node(ckpt_mesh_, anim, "FuelValveLeft", Mat4::rotate_yxz(0, systems_.fuel_valve_open(true) ? 0.0f : PI_F * 0.5f, 0));
+            set_node(ckpt_mesh_, anim, "FuelValveRight", Mat4::rotate_yxz(0, systems_.fuel_valve_open(false) ? 0.0f : PI_F * 0.5f, 0));
+        } else {
+            set_node(ckpt_mesh_, anim, "MixtureKnob", Mat4::translate({0, 0, static_cast<float>((1.0 - st_.mixture) * 0.055)}));
+        }
         set_node(ckpt_mesh_, anim, "CarbHeatKnob", Mat4::translate({0.0f, 0.0f, static_cast<float>(systems_.get_carb_heat() * 0.042)}));
         set_node(ckpt_mesh_, anim, "ParkingBrake", Mat4::translate({0.0f, 0.0f, st_.parking_brake ? 0.032f : 0.0f}));
         {
@@ -3650,11 +3704,11 @@ void AircraftAndHud::render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, con
         set_node(ckpt_mesh_, anim, "CompassCard",  Mat4::rotate_yxz(static_cast<float>(st_.heading_deg * DEG2RAD_D), 0.0f, 0.0f));
 
         // Live 3D Steam Gauge Needles & Rotating Cards (clockwise = -Z rotation in PanelGroup local frame!)
-        // If pitot cover was left on or pitot iced over, ASI needle stays pegged at the 40 kt lower stop.
+        // The Sierra ASI's lower scale stop is 20 kt; a blocked pitot pegs there.
         float ias_kt = systems_.is_pitot_blocked()
-            ? 40.0f
-            : std::clamp(static_cast<float>(fs.ias_kt), 40.0f, 160.0f);
-        float asi_cw = 25.0f + (ias_kt - 40.0f) / 120.0f * 310.0f;
+            ? 20.0f
+            : std::clamp(static_cast<float>(fs.ias_kt), 20.0f, 160.0f);
+        float asi_cw = 25.0f + (ias_kt - 20.0f) / 140.0f * 310.0f;
         set_node(ckpt_mesh_, anim, "Needle_ASI", Mat4::rotate_yxz(0.0f, 0.0f, -asi_cw * DEG2RAD_F));
 
         // Vacuum-driven AI tumbles gently when engine is stopped and erects smoothly as vacuum builds!
@@ -3681,9 +3735,12 @@ void AircraftAndHud::render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, con
         float vsi_cw = 270.0f + (hfpm / 20.0f) * 165.0f;
         set_node(ckpt_mesh_, anim, "Needle_VSI", Mat4::rotate_yxz(0.0f, 0.0f, -vsi_cw * DEG2RAD_F));
 
-        const float rpm_disp = eff_prop_rpm + (sputtering ? (std::sin(sim_time_sec * 17.0f) * 160.0f) : 0.0f);
-        float r100 = std::clamp(rpm_disp / 100.0f, 0.0f, 35.0f);
-        float rpm_cw = 230.0f + (r100 / 35.0f) * 260.0f;
+        const bool geared_tachometer = systems_.is_rotax_912();
+        const float indicated_rpm = geared_tachometer && st_.visual_rpm_override < 0.0
+            ? static_cast<float>(fs.engine_rpm) : eff_prop_rpm;
+        const float rpm_disp = indicated_rpm + (sputtering ? (std::sin(sim_time_sec * 17.0f) * 160.0f) : 0.0f);
+        const float rpm_scale = geared_tachometer ? 7000.0f : 3500.0f;
+        const float rpm_cw = 230.0f + std::clamp(rpm_disp / rpm_scale, 0.0f, 1.0f) * 260.0f;
         set_node(ckpt_mesh_, anim, "Needle_RPM", Mat4::rotate_yxz(0.0f, 0.0f, -rpm_cw * DEG2RAD_F));
 
         ssr_backdrop_valid_ = output_resolution && backdrop_hdr_tex != 0;
@@ -3700,8 +3757,8 @@ void AircraftAndHud::render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, con
 
         // Live animated exterior control surfaces, chrome spinner + soft fading PropBlades + PropBlurDisc & aviation lights!
         apply_damage_rig(anim, flaps_rad, ail, elv, trm, rud);
-        set_f(ext_mesh_, alpha,   "PropBlades",   1.0f - blur_t * 0.78f);
-        set_node(ext_mesh_, anim, "PropBlurDisc", Mat4::rotate_yxz(0.0f, 0.0f, prop_angle_rad_ * 1.37f));
+        set_f(ext_mesh_, alpha,   "PropBlades",   1.0f - blur_t * 0.18f);
+        set_node(ext_mesh_, anim, "PropBlurDisc", Mat4::rotate_yxz(0.0f, prop_angle_rad_ * 1.37f, 0.0f));
         set_f(ext_mesh_, alpha,   "PropBlurDisc", blur_t * 0.035f);
 
         // Exterior aviation lights coupled 100% to electrical bus, breakers & switches (all dark when Cold & Dark!)
@@ -3939,7 +3996,7 @@ void AircraftAndHud::quick_start_or_shutdown() {
     }
     const double total_fuel = systems_.get_left_tank_gal() + systems_.get_right_tank_gal();
     if (total_fuel < 0.05 || systems_.get_battery_soc() < 0.06 ||
-        systems_.get_oil_quarts() < 2.3 || damage_ >= 0.85 ||
+        systems_.get_oil_quarts() < (systems_.is_rotax_912() ? 2.1 : 2.3) || damage_ >= 0.85 ||
         systems_.has_overtemp_failure() || systems_.has_oil_starvation_failure()) {
         return; // Cannot quick-start an unserviceable / dead-battery / dry aircraft!
     }
@@ -4187,8 +4244,11 @@ void AircraftAndHud::render_cockpit_interaction(
         cockpit_hotspot_hovered_ = false;
         return;
     }
-    auto pi = ckpt_mesh_.node_index.find("PanelGroup");
-    if (pi == ckpt_mesh_.node_index.end() || static_cast<size_t>(pi->second) >= last_ckpt_world_m_.size()) {
+    const bool rotax = systems_.is_rotax_912();
+    const auto pi = ckpt_mesh_.node_index.find(visual_node_name(ckpt_mesh_, "PanelGroup"));
+    const bool panel_available = pi != ckpt_mesh_.node_index.end() &&
+        static_cast<size_t>(pi->second) < last_ckpt_world_m_.size();
+    if (!rotax && !panel_available) {
         mouse_starter_cranking_ = false;
         cockpit_hotspot_hovered_ = false;
         return;
@@ -4197,7 +4257,9 @@ void AircraftAndHud::render_cockpit_interaction(
     const float wf = static_cast<float>(win_w);
     const float hf = static_cast<float>(win_h);
     const float ui = std::clamp(std::min(wf, hf) / 1080.0f, 0.75f, 1.4f);
-    const Mat4 panel_mvp = last_ckpt_vp_ * last_ckpt_root_ * last_ckpt_world_m_[static_cast<size_t>(pi->second)];
+    const Mat4 panel_mvp = panel_available
+        ? last_ckpt_vp_ * last_ckpt_root_ * last_ckpt_world_m_[static_cast<size_t>(pi->second)]
+        : Mat4::identity();
 
     auto project_mvp = [&](const Mat4 &mvp, const Vec3 &p, float &sx, float &sy) -> bool {
         const float cx = mvp.m[0] * p.x + mvp.m[4] * p.y + mvp.m[8] * p.z + mvp.m[12];
@@ -4212,7 +4274,34 @@ void AircraftAndHud::render_cockpit_interaction(
     };
     auto project_node = [&](const char *node_name, const Vec3 &off, float &sx, float &sy) -> bool {
         auto it = ckpt_mesh_.node_index.find(visual_node_name(ckpt_mesh_, node_name));
-        if (it == ckpt_mesh_.node_index.end() || static_cast<size_t>(it->second) >= last_ckpt_world_m_.size()) return false;
+        if (it == ckpt_mesh_.node_index.end() || static_cast<size_t>(it->second) >= last_ckpt_world_m_.size()) {
+            // Older standalone Sierra packages predate the separate starter
+            // and switch meshes. Keep their cockpit controls usable at the
+            // matching panel coordinates while the pack's GLB is rebuilt.
+            double x = 0.0, y = 0.0, z = 0.0;
+            bool found = true;
+            if (std::strcmp(node_name, "MasterStartSwitch") == 0 || std::strcmp(node_name, "BatteryMaster") == 0) {
+                x = 1.641; y = -0.359; z = 1.148;
+            } else if (std::strcmp(node_name, "IgnitionLeft") == 0) {
+                x = 1.645; y = -0.126; z = 1.145;
+            } else if (std::strcmp(node_name, "IgnitionRight") == 0) {
+                x = 1.645; y = -0.101; z = 1.145;
+            } else if (std::strcmp(node_name, "StarterButton") == 0) {
+                x = 1.641; y = -0.074; z = 1.148;
+            } else if (std::strcmp(node_name, "FuelPumpSwitch") == 0) {
+                x = 1.645; y = -0.270; z = 1.145;
+            } else if (std::strcmp(node_name, "FlapLever") == 0) {
+                x = 1.645; y = -0.309; z = 1.145;
+            } else {
+                found = false;
+            }
+            if (!found) return false;
+            // build_cockpit.py exports aircraft coordinates around PILOT_EYE
+            // and converts them to the simulator's X-right/Y-up/Z-aft frame.
+            const Vec3 local{static_cast<float>(y + 0.245), static_cast<float>(z - 1.65),
+                             static_cast<float>(x - 2.30)};
+            return project_mvp(last_ckpt_vp_ * last_ckpt_root_, local, sx, sy);
+        }
         const Mat4 mvp = last_ckpt_vp_ * last_ckpt_root_ * last_ckpt_world_m_[static_cast<size_t>(it->second)];
         return project_mvp(mvp, off, sx, sy);
     };
@@ -4250,119 +4339,141 @@ void AircraftAndHud::render_cockpit_interaction(
         spots.push_back({id, SpotKind::Node, node, off, r * ui, tip, false});
     };
 
-    // 1. Lower Switch Bar: MAGS, ALT, BAT + 8 Toggles (AVN, PUMP, BCN, LDG, TAXI/INST, NAV, STRB, PITOT/PRIME)
-    std::snprintf(buf, sizeof(buf), "IGNITION MAGS: %s  (Click cycle / Hold crank)", kMagStr[std::clamp(systems_.get_magnetos(), 0, 4)]);
-    add_p("mags", {-0.422f, -0.136f, 0.018f}, 24.0f, buf, true);
-    add_p("alt",  {-0.370f, -0.136f, 0.018f}, 18.0f, systems_.get_master_alternator() ? "ALT MASTER: ON" : "ALT MASTER: OFF");
-    add_p("bat",  {-0.354f, -0.136f, 0.018f}, 18.0f, systems_.get_master_battery() ? "BAT MASTER: ON" : "BAT MASTER: OFF");
-    add_p("avn",  {-0.312f, -0.136f, 0.018f}, 18.0f, systems_.get_avionics_master() ? "AVIONICS MASTER: ON" : "AVIONICS MASTER: OFF");
-    add_p("pump", {-0.280f, -0.136f, 0.018f}, 18.0f, systems_.get_fuel_pump_switch() ? "AUX FUEL PUMP: ON" : "AUX FUEL PUMP: OFF");
-    add_p("bcn",  {-0.248f, -0.136f, 0.018f}, 18.0f, systems_.get_light_switch(0) ? "BEACON LIGHT: ON" : "BEACON LIGHT: OFF");
-    add_p("ldg",  {-0.216f, -0.136f, 0.018f}, 18.0f, systems_.get_light_switch(1) ? "LANDING LIGHT: ON" : "LANDING LIGHT: OFF");
-    add_p("inst", {-0.184f, -0.136f, 0.018f}, 18.0f, systems_.get_light_switch(4) ? "PANEL / TAXI LIGHT: ON" : "PANEL / TAXI LIGHT: OFF");
-    add_p("nav",  {-0.152f, -0.136f, 0.018f}, 18.0f, systems_.get_light_switch(2) ? "NAV LIGHTS: ON" : "NAV LIGHTS: OFF");
-    add_p("strb", {-0.120f, -0.136f, 0.018f}, 18.0f, systems_.get_light_switch(3) ? "STROBE LIGHTS: ON" : "STROBE LIGHTS: OFF");
-    if (!running) {
-        std::snprintf(buf, sizeof(buf), "ENGINE PRIMER (%d strokes)  (Click to prime)", systems_.get_primer_strokes());
-        add_p("pitot_prime", {-0.088f, -0.136f, 0.018f}, 18.0f, buf);
-    } else {
-        add_p("pitot_prime", {-0.088f, -0.136f, 0.018f}, 18.0f, systems_.get_pitot_heat_switch() ? "PITOT HEAT: ON" : "PITOT HEAT: OFF");
-    }
-    static constexpr const char *kWiperStr[4] = {"OFF (PARKED)", "AUTO (RAIN-SENSING)", "LOW", "HIGH"};
-    std::snprintf(buf, sizeof(buf), "WINDSHIELD WIPERS: %s  (Key J)", kWiperStr[std::clamp(st_.wiper_mode, 0, 3)]);
-    add_p("wipers", {-0.056f, -0.136f, 0.018f}, 18.0f, buf);
-
-    // 2. 10 Physical 28V Circuit Breakers on Panel (click pulls/resets real CB!)
     static constexpr int kPanelCbs[10] = {
         nspain::CB_ALT_FIELD, nspain::CB_AVIONICS_BUS_1, nspain::CB_AVIONICS_BUS_2, nspain::CB_FUEL_PUMP, nspain::CB_FLAPS,
         nspain::CB_INST_LIGHTS, nspain::CB_BCN_LIGHT, nspain::CB_LAND_LIGHT, nspain::CB_NAV_LIGHT, nspain::CB_TURN_COORD
     };
-    static constexpr const char *kCbIds[10] = {"cb0","cb1","cb2","cb3","cb4","cb5","cb6","cb7","cb8","cb9"};
-    for (int i = 0; i < 10; ++i) {
-        const float bx = 0.236f + (i % 5) * 0.028f;
-        const float by = -0.138f - (i / 5) * 0.024f;
-        const int cb = kPanelCbs[i];
-        std::snprintf(buf, sizeof(buf), "CB %s: %s (Click pull/reset)",
-                      nspain::PistonAircraftSystems::get_breaker_name(cb),
-                      systems_.is_breaker_pulled(cb) ? "PULLED OUT" : "IN");
-        add_p(kCbIds[i], {bx, by, 0.016f}, 14.0f, buf);
-    }
 
-    // 3. Movable 3D Engine & Flight Controls (node-tracked at each physical handle/knob!)
-    add_n("carb_heat", "CarbHeatKnob", 24.0f, systems_.get_carb_heat() > 0.5 ? "CARB HEAT / ALT AIR: ON" : "CARB HEAT / ALT AIR: OFF", {0.0f, 0.0f, 0.022f});
-    std::snprintf(buf, sizeof(buf), "THROTTLE %.0f%% (Click +10%% / Shift -10%%)", st_.throttle * 100.0);
-    add_n("throttle", "ThrottleKnob", 28.0f, buf, {0.0f, 0.0f, 0.022f});
-    std::snprintf(buf, sizeof(buf), "MIXTURE %.0f%% (Click Rich / Shift Lean)", st_.mixture * 100.0);
-    add_n("mixture", "MixtureKnob", 28.0f, buf, {0.0f, 0.0f, 0.022f});
-    std::snprintf(buf, sizeof(buf), "FLAPS %.0f deg (Click +10 / Shift -10)", systems_.get_flaps_target_deg());
-    add_n("flaps", "FlapLever", 26.0f, buf, {0.0f, 0.0f, 0.052f});
-    std::snprintf(buf, sizeof(buf), "ELEVATOR TRIM %+.2f (Click UP / Shift DN)", st_.trim);
-    add_n("trim", "TrimWheel", 26.0f, buf, {0.0f, 0.0f, 0.020f});
-    add_n("park_brk", "ParkingBrake", 24.0f, st_.parking_brake ? "PARKING BRAKE: SET (Click / X to release)" : "PARKING BRAKE: OFF (Click / Shift+X to set)", {0.0f, 0.0f, 0.008f});
-    std::snprintf(buf, sizeof(buf), "FUEL SELECTOR: %s (Click cycle)", kFuelStr[std::clamp(systems_.get_fuel_selector(), 0, 3)]);
-    add_n("fuel_sel", "FuelSelector", 28.0f, buf, {0.0f, 0.012f, -0.012f});
-    add_n("fuel_shutoff", "FuelShutoff", 24.0f, systems_.get_fuel_shutoff_pulled() ? "FUEL SHUTOFF: PULLED (Click open)" : "FUEL SHUTOFF: OPEN", {0.0f, 0.0f, 0.010f});
+    if (rotax) {
+        add_n("master_start", "MasterStartSwitch", 22.0f, systems_.get_master_battery()
+              ? "MASTER ON (Shift click off)" : "MASTER OFF (Click on)");
+        add_n("ign_l", "IgnitionLeft", 18.0f, systems_.ignition_circuit_on(true) ? "IGNITION A: ON" : "IGNITION A: OFF");
+        add_n("ign_r", "IgnitionRight", 18.0f, systems_.ignition_circuit_on(false) ? "IGNITION B: ON" : "IGNITION B: OFF");
+        add_n("starter", "StarterButton", 20.0f, "STARTER (Hold to crank)");
+        add_n("pump", "FuelPumpSwitch", 18.0f, systems_.get_fuel_pump_switch() ? "ELECTRIC FUEL PUMP: ON" : "ELECTRIC FUEL PUMP: OFF");
+        add_n("fuel_l", "FuelValveLeft", 22.0f, systems_.fuel_valve_open(true) ? "LEFT FUEL VALVE: OPEN" : "LEFT FUEL VALVE: CLOSED");
+        add_n("fuel_r", "FuelValveRight", 22.0f, systems_.fuel_valve_open(false) ? "RIGHT FUEL VALVE: OPEN" : "RIGHT FUEL VALVE: CLOSED");
+        add_n("choke", "ChokeKnob", 20.0f, systems_.get_choke() ? "CHOKE: ON" : "CHOKE: OFF");
+        add_n("throttle", "ThrottleKnob", 24.0f, "THROTTLE (Click increase / Shift decrease)");
+        add_n("throttle", "ThrottleKnobLeft", 24.0f, "THROTTLE (Click increase / Shift decrease)");
+        add_n("carb_heat", "CarbHeatKnob", 20.0f, systems_.get_carb_heat() > 0.5 ? "CARB HEAT: ON" : "CARB HEAT: OFF");
+        add_n("flaps", "FlapLever", 20.0f, "ELECTRIC FLAPS (Click extend / Shift retract)");
+        add_n("trim", "TrimWheel", 20.0f, "STABILATOR TRIM (Click up / Shift down)");
+        add_n("park_brk", "ParkingBrake", 22.0f, st_.parking_brake ? "PARKING BRAKE: SET" : "PARKING BRAKE: OFF");
+    } else {
+        // 1. Lower Switch Bar: MAGS, ALT, BAT + 8 Toggles (AVN, PUMP, BCN, LDG, TAXI/INST, NAV, STRB, PITOT/PRIME)
+        std::snprintf(buf, sizeof(buf), "IGNITION MAGS: %s  (Click cycle / Hold crank)", kMagStr[std::clamp(systems_.get_magnetos(), 0, 4)]);
+        add_p("mags", {-0.422f, -0.136f, 0.018f}, 24.0f, buf, true);
+        add_p("alt",  {-0.370f, -0.136f, 0.018f}, 18.0f, systems_.get_master_alternator() ? "ALT MASTER: ON" : "ALT MASTER: OFF");
+        add_p("bat",  {-0.354f, -0.136f, 0.018f}, 18.0f, systems_.get_master_battery() ? "BAT MASTER: ON" : "BAT MASTER: OFF");
+        add_p("avn",  {-0.312f, -0.136f, 0.018f}, 18.0f, systems_.get_avionics_master() ? "AVIONICS MASTER: ON" : "AVIONICS MASTER: OFF");
+        add_p("pump", {-0.280f, -0.136f, 0.018f}, 18.0f, systems_.get_fuel_pump_switch() ? "AUX FUEL PUMP: ON" : "AUX FUEL PUMP: OFF");
+        add_p("bcn",  {-0.248f, -0.136f, 0.018f}, 18.0f, systems_.get_light_switch(0) ? "BEACON LIGHT: ON" : "BEACON LIGHT: OFF");
+        add_p("ldg",  {-0.216f, -0.136f, 0.018f}, 18.0f, systems_.get_light_switch(1) ? "LANDING LIGHT: ON" : "LANDING LIGHT: OFF");
+        add_p("inst", {-0.184f, -0.136f, 0.018f}, 18.0f, systems_.get_light_switch(4) ? "PANEL / TAXI LIGHT: ON" : "PANEL / TAXI LIGHT: OFF");
+        add_p("nav",  {-0.152f, -0.136f, 0.018f}, 18.0f, systems_.get_light_switch(2) ? "NAV LIGHTS: ON" : "NAV LIGHTS: OFF");
+        add_p("strb", {-0.120f, -0.136f, 0.018f}, 18.0f, systems_.get_light_switch(3) ? "STROBE LIGHTS: ON" : "STROBE LIGHTS: OFF");
+        if (!running) {
+            std::snprintf(buf, sizeof(buf), "ENGINE PRIMER (%d strokes)  (Click to prime)", systems_.get_primer_strokes());
+            add_p("pitot_prime", {-0.088f, -0.136f, 0.018f}, 18.0f, buf);
+        } else {
+            add_p("pitot_prime", {-0.088f, -0.136f, 0.018f}, 18.0f, systems_.get_pitot_heat_switch() ? "PITOT HEAT: ON" : "PITOT HEAT: OFF");
+        }
+        if (!rotax) {
+            static constexpr const char *kWiperStr[4] = {"OFF (PARKED)", "AUTO (RAIN-SENSING)", "LOW", "HIGH"};
+            std::snprintf(buf, sizeof(buf), "WINDSHIELD WIPERS: %s  (Key J)", kWiperStr[std::clamp(st_.wiper_mode, 0, 3)]);
+            add_p("wipers", {-0.056f, -0.136f, 0.018f}, 18.0f, buf);
+        }
 
-    // 4. 3D Gauge Corner Knobs & Davtron M803 QNH sync
-    std::snprintf(buf, sizeof(buf), "KOLLSMAN BARO %.0f hPa (Click +1 / Shift -1)", systems_.get_baro_hpa());
-    add_p("baro_knob", {-0.043f, 0.025f, 0.022f}, 20.0f, buf);
-    std::snprintf(buf, sizeof(buf), "VOR1 OBS %03d deg (Click +10 / Shift -10)", systems_.get_nav_obs_deg(1));
-    add_p("obs_knob", {0.071f, 0.025f, 0.022f}, 20.0f, buf);
-    std::snprintf(buf, sizeof(buf), "HDG BUG %03d deg (Click +10 / Shift -10)", ((int(std::round(st_.ap_hdg_deg)) % 360) + 360) % 360);
-    add_p("hdg_knob", {-0.157f, -0.085f, 0.022f}, 20.0f, buf);
-    std::snprintf(buf, sizeof(buf), "DAVTRON M803 (Click match QNH %.0f / Shift STD 1013)", last_air_.qnh_hpa);
-    add_p("davtron_qnh", {0.652f, 0.082f, 0.012f}, 24.0f, buf);
+        // 2. 10 Physical 28V Circuit Breakers on Panel (click pulls/resets real CB!)
+        static constexpr const char *kCbIds[10] = {"cb0","cb1","cb2","cb3","cb4","cb5","cb6","cb7","cb8","cb9"};
+        for (int i = 0; i < 10; ++i) {
+            const float bx = 0.236f + (i % 5) * 0.028f;
+            const float by = -0.138f - (i / 5) * 0.024f;
+            const int cb = kPanelCbs[i];
+            std::snprintf(buf, sizeof(buf), "CB %s: %s (Click pull/reset)",
+                          nspain::PistonAircraftSystems::get_breaker_name(cb),
+                          systems_.is_breaker_pulled(cb) ? "PULLED OUT" : "IN");
+            add_p(kCbIds[i], {bx, by, 0.016f}, 14.0f, buf);
+        }
 
-    // 5. Center AvionicsStack Live Interactive Displays & Buttons (zero fake buttons!)
-    static constexpr const char *kAudIds[6] = {"aud0","aud1","aud2","aud3","aud4","aud5"};
-    static constexpr const char *kAudNames[6] = {"COM1","COM2","NAV1","MKR","SPKR","ICS"};
-    for (int i = 0; i < 6; ++i) {
-        const float u = (314.0f + i * 120.0f) / 1024.0f;
-        std::snprintf(buf, sizeof(buf), "AUDIO %s: %s (Click toggle)", kAudNames[i],
-                      (st_.audio_sel_mask & (1u << i)) ? "ON" : "OFF");
-        add_p(kAudIds[i], avn_pt(u, 195.0f / 1536.0f), 15.0f, buf);
-    }
-    std::snprintf(buf, sizeof(buf), "COM 1 %.2f/%.2f (Click swap / Shift +25k)", systems_.get_com_active(1), systems_.get_com_standby(1));
-    add_p("com1", avn_pt(0.18f, 0.29f), 26.0f, buf);
-    std::snprintf(buf, sizeof(buf), "NAV 1 %.2f [%s] (Click swap / Shift next VOR)", systems_.get_nav_active(1), systems_.get_nav_ident(1).c_str());
-    add_p("nav1", avn_pt(0.18f, 0.42f), 26.0f, buf);
-    static constexpr const char *kGpsPages[4] = {"MAP", "TAWS TERR", "NRST", "NAV HSI"};
-    std::snprintf(buf, sizeof(buf), st_.gps_page == 2 ? "GNS430 RNG: NEXT NRST ROW" : "GNS430 RNG: %d NM (Click out / Shift in)",
-                  int(kGpsRangesNm[std::clamp(st_.gps_range_idx, 0, 3)]));
-    add_p("gps_rng",  avn_pt(916.0f / 1024.0f, 378.0f / 1536.0f), 16.0f, buf);
-    add_p("gps_dto",  avn_pt(916.0f / 1024.0f, 446.0f / 1536.0f), 16.0f,
-          st_.gps_direct_active ? "GNS430 D-> DIRECT-TO (Click next / CLR cancel)" : "GNS430 D-> DIRECT-TO NEAREST AIRFIELD");
-    std::snprintf(buf, sizeof(buf), "GNS430 MENU: %s (Click next page)", kGpsPages[std::clamp(st_.gps_page, 0, 3)]);
-    add_p("gps_menu", avn_pt(916.0f / 1024.0f, 514.0f / 1536.0f), 16.0f, buf);
-    add_p("gps_clr",  avn_pt(916.0f / 1024.0f, 582.0f / 1536.0f), 16.0f,
-          "GNS430 CLR (Click clear D-> / Shift North-Up/Track-Up)");
-    add_p("gps_ent",  avn_pt(916.0f / 1024.0f, 650.0f / 1536.0f), 16.0f,
-          st_.ap_nav_source ? "GNS430 ENT / CDI: VLOC (Click -> GPS)" : "GNS430 ENT / CDI: GPS (Click -> VLOC)");
-    std::snprintf(buf, sizeof(buf), "COM 2 %.2f/%.2f (Click swap / Shift +50k)", systems_.get_com_active(2), systems_.get_com_standby(2));
-    add_p("com2", avn_pt(0.32f, 0.61f), 24.0f, buf);
-    std::snprintf(buf, sizeof(buf), "NAV 2 %.2f/%.2f (Click swap / Shift +50k)", systems_.get_nav_active(2), systems_.get_nav_standby(2));
-    add_p("nav2", avn_pt(0.69f, 0.61f), 24.0f, buf);
+        // 3. Movable 3D Engine & Flight Controls (node-tracked at each physical handle/knob!)
+        add_n("carb_heat", "CarbHeatKnob", 24.0f, systems_.get_carb_heat() > 0.5 ? "CARB HEAT / ALT AIR: ON" : "CARB HEAT / ALT AIR: OFF", {0.0f, 0.0f, 0.022f});
+        std::snprintf(buf, sizeof(buf), "THROTTLE %.0f%% (Click +10%% / Shift -10%%)", st_.throttle * 100.0);
+        add_n("throttle", "ThrottleKnob", 28.0f, buf, {0.0f, 0.0f, 0.022f});
+        std::snprintf(buf, sizeof(buf), "MIXTURE %.0f%% (Click Rich / Shift Lean)", st_.mixture * 100.0);
+        add_n("mixture", "MixtureKnob", 28.0f, buf, {0.0f, 0.0f, 0.022f});
+        std::snprintf(buf, sizeof(buf), "FLAPS %.0f deg (Click +10 / Shift -10)", systems_.get_flaps_target_deg());
+        add_n("flaps", "FlapLever", 26.0f, buf, {0.0f, 0.0f, 0.052f});
+        std::snprintf(buf, sizeof(buf), "ELEVATOR TRIM %+.2f (Click UP / Shift DN)", st_.trim);
+        add_n("trim", "TrimWheel", 26.0f, buf, {0.0f, 0.0f, 0.020f});
+        add_n("park_brk", "ParkingBrake", 24.0f, st_.parking_brake ? "PARKING BRAKE: SET (Click / X to release)" : "PARKING BRAKE: OFF (Click / Shift+X to set)", {0.0f, 0.0f, 0.008f});
+        std::snprintf(buf, sizeof(buf), "FUEL SELECTOR: %s (Click cycle)", kFuelStr[std::clamp(systems_.get_fuel_selector(), 0, 3)]);
+        add_n("fuel_sel", "FuelSelector", 28.0f, buf, {0.0f, 0.012f, -0.012f});
+        add_n("fuel_shutoff", "FuelShutoff", 24.0f, systems_.get_fuel_shutoff_pulled() ? "FUEL SHUTOFF: PULLED (Click open)" : "FUEL SHUTOFF: OPEN", {0.0f, 0.0f, 0.010f});
 
-    // 2-Axis Autopilot Softkeys & Knobs directly on the 3D radio stack!
-    add_p("ap_btn",  avn_pt(0.196f, 0.824f), 16.0f, st_.ap_master ? "AUTOPILOT: ENGAGED (Click disconnect)" : "AUTOPILOT: STANDBY (Click engage)");
-    add_p("ap_hdg",  avn_pt(0.296f, 0.824f), 16.0f, "AP HDG MODE (Click engage HDG)");
-    add_p("ap_nav",  avn_pt(0.395f, 0.824f), 16.0f, st_.ap_nav_source ? "AP NAV MODE: VOR1" : "AP NAV MODE: GPS");
-    add_p("ap_vs",   avn_pt(0.495f, 0.824f), 16.0f, "AP VS MODE (Click hold Vertical Speed)");
-    add_p("ap_arm",  avn_pt(0.595f, 0.824f), 16.0f, st_.ap_alt_arm ? "AP ALT ARM: ARMED" : "AP ALT ARM: OFF (Click arm capture)");
-    add_p("ap_dn",   avn_pt(0.694f, 0.824f), 16.0f, st_.ap_vs_hold ? "AP VS -50 fpm (Shift -100)" : "AP ALT -100 ft");
-    add_p("ap_up",   avn_pt(0.794f, 0.824f), 16.0f, st_.ap_vs_hold ? "AP VS +50 fpm (Shift +100)" : "AP ALT +100 ft");
-    add_p("ap_hdgk", avn_pt(0.082f, 0.744f), 18.0f, "AP HDG KNOB (Click +10 / Shift -10)");
-    add_p("ap_altk", avn_pt(0.918f, 0.744f), 18.0f, "AP ALT KNOB (Click +250 / Shift -250)");
+        // 4. 3D Gauge Corner Knobs & Davtron M803 QNH sync
+        std::snprintf(buf, sizeof(buf), "KOLLSMAN BARO %.0f hPa (Click +1 / Shift -1)", systems_.get_baro_hpa());
+        add_p("baro_knob", {-0.043f, 0.025f, 0.022f}, 20.0f, buf);
+        std::snprintf(buf, sizeof(buf), "VOR1 OBS %03d deg (Click +10 / Shift -10)", systems_.get_nav_obs_deg(1));
+        add_p("obs_knob", {0.071f, 0.025f, 0.022f}, 20.0f, buf);
+        std::snprintf(buf, sizeof(buf), "HDG BUG %03d deg (Click +10 / Shift -10)", ((int(std::round(st_.ap_hdg_deg)) % 360) + 360) % 360);
+        add_p("hdg_knob", {-0.157f, -0.085f, 0.022f}, 20.0f, buf);
+        std::snprintf(buf, sizeof(buf), "DAVTRON M803 (Click match QNH %.0f / Shift STD 1013)", last_air_.qnh_hpa);
+        add_p("davtron_qnh", {0.652f, 0.082f, 0.012f}, 24.0f, buf);
 
-    std::snprintf(buf, sizeof(buf), "XPDR MODE: %s (Click cycle)", kXpdrStr[std::clamp(systems_.get_xpdr_mode(), 0, 3)]);
-    add_p("xpdr_m", avn_pt(0.24f, 0.895f), 20.0f, buf);
-    std::snprintf(buf, sizeof(buf), "XPDR %04d (Click 7000 VFR)", systems_.get_xpdr_squawk());
-    add_p("xpdr_c", avn_pt(0.49f, 0.895f), 22.0f, buf);
-    add_p("xpdr_i", avn_pt(0.918f, 0.942f), 18.0f, "XPDR IDENT KNOB (Click transmit IDENT)");
-    static constexpr const char *kXpIds[8] = {"xp0","xp1","xp2","xp3","xp4","xp5","xp6","xp7"};
-    for (int d = 0; d < 8; ++d) {
-        std::snprintf(buf, sizeof(buf), "XPDR DIGIT %d (Enter squawk)", d);
-        add_p(kXpIds[d], avn_pt((98.0f + d * 100.0f) / 1024.0f, 1469.0f / 1536.0f), 13.0f, buf);
+        // 5. Center AvionicsStack Live Interactive Displays & Buttons (zero fake buttons!)
+        static constexpr const char *kAudIds[6] = {"aud0","aud1","aud2","aud3","aud4","aud5"};
+        static constexpr const char *kAudNames[6] = {"COM1","COM2","NAV1","MKR","SPKR","ICS"};
+        for (int i = 0; i < 6; ++i) {
+            const float u = (314.0f + i * 120.0f) / 1024.0f;
+            std::snprintf(buf, sizeof(buf), "AUDIO %s: %s (Click toggle)", kAudNames[i],
+                          (st_.audio_sel_mask & (1u << i)) ? "ON" : "OFF");
+            add_p(kAudIds[i], avn_pt(u, 195.0f / 1536.0f), 15.0f, buf);
+        }
+        std::snprintf(buf, sizeof(buf), "COM 1 %.2f/%.2f (Click swap / Shift +25k)", systems_.get_com_active(1), systems_.get_com_standby(1));
+        add_p("com1", avn_pt(0.18f, 0.29f), 26.0f, buf);
+        std::snprintf(buf, sizeof(buf), "NAV 1 %.2f [%s] (Click swap / Shift next VOR)", systems_.get_nav_active(1), systems_.get_nav_ident(1).c_str());
+        add_p("nav1", avn_pt(0.18f, 0.42f), 26.0f, buf);
+        static constexpr const char *kGpsPages[4] = {"MAP", "TAWS TERR", "NRST", "NAV HSI"};
+        std::snprintf(buf, sizeof(buf), st_.gps_page == 2 ? "GNS430 RNG: NEXT NRST ROW" : "GNS430 RNG: %d NM (Click out / Shift in)",
+                      int(kGpsRangesNm[std::clamp(st_.gps_range_idx, 0, 3)]));
+        add_p("gps_rng",  avn_pt(916.0f / 1024.0f, 378.0f / 1536.0f), 16.0f, buf);
+        add_p("gps_dto",  avn_pt(916.0f / 1024.0f, 446.0f / 1536.0f), 16.0f,
+              st_.gps_direct_active ? "GNS430 D-> DIRECT-TO (Click next / CLR cancel)" : "GNS430 D-> DIRECT-TO NEAREST AIRFIELD");
+        std::snprintf(buf, sizeof(buf), "GNS430 MENU: %s (Click next page)", kGpsPages[std::clamp(st_.gps_page, 0, 3)]);
+        add_p("gps_menu", avn_pt(916.0f / 1024.0f, 514.0f / 1536.0f), 16.0f, buf);
+        add_p("gps_clr",  avn_pt(916.0f / 1024.0f, 582.0f / 1536.0f), 16.0f,
+              "GNS430 CLR (Click clear D-> / Shift North-Up/Track-Up)");
+        add_p("gps_ent",  avn_pt(916.0f / 1024.0f, 650.0f / 1536.0f), 16.0f,
+              st_.ap_nav_source ? "GNS430 ENT / CDI: VLOC (Click -> GPS)" : "GNS430 ENT / CDI: GPS (Click -> VLOC)");
+        std::snprintf(buf, sizeof(buf), "COM 2 %.2f/%.2f (Click swap / Shift +50k)", systems_.get_com_active(2), systems_.get_com_standby(2));
+        add_p("com2", avn_pt(0.32f, 0.61f), 24.0f, buf);
+        std::snprintf(buf, sizeof(buf), "NAV 2 %.2f/%.2f (Click swap / Shift +50k)", systems_.get_nav_active(2), systems_.get_nav_standby(2));
+        add_p("nav2", avn_pt(0.69f, 0.61f), 24.0f, buf);
+
+        // 2-Axis Autopilot Softkeys & Knobs directly on the 3D radio stack!
+        add_p("ap_btn",  avn_pt(0.196f, 0.824f), 16.0f, st_.ap_master ? "AUTOPILOT: ENGAGED (Click disconnect)" : "AUTOPILOT: STANDBY (Click engage)");
+        add_p("ap_hdg",  avn_pt(0.296f, 0.824f), 16.0f, "AP HDG MODE (Click engage HDG)");
+        add_p("ap_nav",  avn_pt(0.395f, 0.824f), 16.0f, st_.ap_nav_source ? "AP NAV MODE: VOR1" : "AP NAV MODE: GPS");
+        add_p("ap_vs",   avn_pt(0.495f, 0.824f), 16.0f, "AP VS MODE (Click hold Vertical Speed)");
+        add_p("ap_arm",  avn_pt(0.595f, 0.824f), 16.0f, st_.ap_alt_arm ? "AP ALT ARM: ARMED" : "AP ALT ARM: OFF (Click arm capture)");
+        add_p("ap_dn",   avn_pt(0.694f, 0.824f), 16.0f, st_.ap_vs_hold ? "AP VS -50 fpm (Shift -100)" : "AP ALT -100 ft");
+        add_p("ap_up",   avn_pt(0.794f, 0.824f), 16.0f, st_.ap_vs_hold ? "AP VS +50 fpm (Shift +100)" : "AP ALT +100 ft");
+        add_p("ap_hdgk", avn_pt(0.082f, 0.744f), 18.0f, "AP HDG KNOB (Click +10 / Shift -10)");
+        add_p("ap_altk", avn_pt(0.918f, 0.744f), 18.0f, "AP ALT KNOB (Click +250 / Shift -250)");
+
+        std::snprintf(buf, sizeof(buf), "XPDR MODE: %s (Click cycle)", kXpdrStr[std::clamp(systems_.get_xpdr_mode(), 0, 3)]);
+        add_p("xpdr_m", avn_pt(0.24f, 0.895f), 20.0f, buf);
+        std::snprintf(buf, sizeof(buf), "XPDR %04d (Click 7000 VFR)", systems_.get_xpdr_squawk());
+        add_p("xpdr_c", avn_pt(0.49f, 0.895f), 22.0f, buf);
+        add_p("xpdr_i", avn_pt(0.918f, 0.942f), 18.0f, "XPDR IDENT KNOB (Click transmit IDENT)");
+        static constexpr const char *kXpIds[8] = {"xp0","xp1","xp2","xp3","xp4","xp5","xp6","xp7"};
+        for (int d = 0; d < 8; ++d) {
+            std::snprintf(buf, sizeof(buf), "XPDR DIGIT %d (Enter squawk)", d);
+            add_p(kXpIds[d], avn_pt((98.0f + d * 100.0f) / 1024.0f, 1469.0f / 1536.0f), 13.0f, buf);
+        }
+
     }
 
     const PixelRect pr = win.presentation_rect(win_w, win_h);
@@ -4395,8 +4506,10 @@ void AircraftAndHud::render_cockpit_interaction(
     cockpit_hotspot_hovered_ = (pointer_active && hover_idx >= 0);
 
     // Handle continuous starter crank while holding LMB on 3D MAGS key
-    if (pointer_active && hover_idx >= 0 && std::strcmp(spots[hover_idx].id, "mags") == 0 &&
-        win.mouse_left_down() && !running && systems_.get_magnetos() >= 3) {
+    const bool starter_hit = hover_idx >= 0 &&
+        (rotax ? std::strcmp(spots[hover_idx].id, "starter") == 0
+               : std::strcmp(spots[hover_idx].id, "mags") == 0 && systems_.get_magnetos() >= 3);
+    if (pointer_active && starter_hit && win.mouse_left_down() && !running) {
         mouse_starter_cranking_ = true;
     } else if (!win.mouse_left_down()) {
         mouse_starter_cranking_ = false;
@@ -4413,7 +4526,15 @@ void AircraftAndHud::render_cockpit_interaction(
         if (id == "mags") {
             if (!running && systems_.get_magnetos() == 3) { systems_.set_magnetos(4); mouse_starter_cranking_ = true; }
             else systems_.set_magnetos((systems_.get_magnetos() + 1) % 4);
-        } else if (id == "alt") systems_.set_master_alternator(!systems_.get_master_alternator());
+        } else if (id == "master_start") {
+            if (shift) systems_.set_master_battery(false);
+            else systems_.set_master_battery(true);
+        } else if (id == "ign_l") systems_.set_ignition_circuit(true, !systems_.ignition_circuit_on(true));
+        else if (id == "ign_r") systems_.set_ignition_circuit(false, !systems_.ignition_circuit_on(false));
+        else if (id == "fuel_l") systems_.set_fuel_valve(true, !systems_.fuel_valve_open(true));
+        else if (id == "fuel_r") systems_.set_fuel_valve(false, !systems_.fuel_valve_open(false));
+        else if (id == "choke") systems_.set_choke(!systems_.get_choke());
+        else if (id == "alt") systems_.set_master_alternator(!systems_.get_master_alternator());
         else if (id == "bat") systems_.set_master_battery(!systems_.get_master_battery());
         else if (id == "avn") systems_.set_avionics_master(!systems_.get_avionics_master());
         else if (id == "pump") systems_.set_fuel_pump_switch(!systems_.get_fuel_pump_switch());
@@ -4425,7 +4546,7 @@ void AircraftAndHud::render_cockpit_interaction(
         else if (id == "pitot_prime") {
             if (!running) systems_.actuate_primer();
             else systems_.set_pitot_heat_switch(!systems_.get_pitot_heat_switch());
-        } else if (id == "wipers") {
+        } else if (id == "wipers" && !rotax) {
             st_.wiper_mode = (st_.wiper_mode + 1) % 4;
         } else if (id.size() == 3 && id[0] == 'c' && id[1] == 'b') {
             systems_.toggle_breaker(kPanelCbs[id[2] - '0']);
@@ -4440,7 +4561,11 @@ void AircraftAndHud::render_cockpit_interaction(
             mixture_hw_active_ = false;
         } else if (id == "flaps") {
             const double f = systems_.get_flaps_target_deg();
-            systems_.set_flaps_target_deg(shift ? std::max(0.0, f - 10.0) : ((f >= 29.0) ? 0.0 : f + 10.0));
+            if (rotax) {
+                systems_.set_flaps_target_deg(f + (shift ? -5.0 : 5.0));
+            } else {
+                systems_.set_flaps_target_deg(shift ? std::max(0.0, f - 10.0) : ((f >= 29.0) ? 0.0 : f + 10.0));
+            }
         } else if (id == "trim") st_.trim = std::clamp(st_.trim + (shift ? -0.06 : 0.06), -0.55, 0.55);
         else if (id == "park_brk") set_parking_brake(!st_.parking_brake);
         else if (id == "fuel_sel") systems_.cycle_fuel_selector();

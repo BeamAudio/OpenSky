@@ -1,4 +1,5 @@
 #version 460 core
+layout(binding = 0) uniform sampler2DArray u_height_arr;
 
 layout(binding = 1) uniform sampler2DArray u_ortho_arr;   // 256x256 SRGB8_ALPHA8 (linearized by hardware!)
 layout(binding = 2) uniform sampler2DArray u_norm_arr;    // 65x65 R=nx, G=nz, B=cavity_ao
@@ -14,6 +15,7 @@ layout(binding = 11) uniform sampler2D u_gravel_normal;   // 1024x1024 CC0 Poly 
 layout(binding = 12) uniform sampler2D u_gravel_albedo;   // 1024x1024 CC0 Poly Haven pebbles/soil/asphalt grit (SRGB)
 layout(binding = 13) uniform sampler2D u_refl_env;        // Pre-baked 256x128 RGBA16F IBL reflection map + mip roughness chain!
 layout(binding = 14) uniform sampler2DShadow u_sun_shadow; // F3 real-time 2048x2048 building/landmark/aircraft sun shadow map
+layout(binding = 15) uniform sampler2DArray u_water_states;
 
 uniform float u_cam_alt_m;
 uniform vec3 u_sun_dir;
@@ -34,6 +36,8 @@ uniform vec4 u_grass_zone_bounds; // half length, outer half width, runway half 
 uniform vec4 u_wx_env;            // x=ground_wetness01, y=snow_factor01, z=lightning_flash01, w=storm_int01
 uniform float u_debug_lod;        // >0 overlays quadtree LOD heatmap, morph zones & patch wireframe grid
 uniform int u_sun_shadow_enable = 0;
+uniform int u_water_states_enabled = 0;
+uniform float u_water_rain = 0.0;
 uniform mat4 u_sun_shadow_vp;
 uniform vec4 u_sun_shadow_bounds = vec4(0.0, 0.0, 540.0, 0.0);
 
@@ -94,22 +98,73 @@ vec2 rot27(vec2 p) {
     return vec2(p.x * 0.8910 - p.y * 0.4540, p.x * 0.4540 + p.y * 0.8910);
 }
 
+vec4 baked_wave(vec2 uv, float time, float bank, float mip) {
+    float frame = fract(time / 12.0) * 48.0;
+    float i = floor(frame);
+    vec4 a = textureLod(u_water_states, vec3(uv, bank * 48.0 + i), mip);
+    vec4 b = textureLod(u_water_states, vec3(uv, bank * 48.0 + mod(i + 1.0, 48.0)), mip);
+    vec4 s = mix(a, b, fract(frame));
+    return vec4((s.rg - vec2(0.5)) * 1.30, s.b, (s.a - 0.5) * 6.0);
+}
+
+vec4 directional_wave(vec2 en, float angle, float state, float span, float footprint) {
+    vec2 axis = vec2(cos(angle), sin(angle));
+    mat2 local_to_world = mat2(axis, vec2(-axis.y, axis.x));
+    vec2 uv = transpose(local_to_world) * en / span;
+    float mip = max(0.0, log2(max(1.0, footprint * 128.0 / span)));
+    float lower = floor(state);
+    vec4 a = baked_wave(uv, u_time, lower, mip);
+    vec4 b = baked_wave(uv, u_time, min(3.0, lower + 1.0), mip);
+    vec4 wave = mix(a, b, fract(state));
+    wave.xy = local_to_world * wave.xy;
+    return wave;
+}
+
+float upwind_relief(vec2 en, float distance_m) {
+    // Sample the lower-detail parent so the shelter fades with terrain residency.
+    vec2 uv = v_parent_uv - en * (distance_m / max(1.0, 2.0 * v_node_size));
+    vec2 margin = min(uv, 1.0 - uv);
+    float coverage = smoothstep(0.0, 0.12, min(margin.x, margin.y));
+    vec2 tex_uv = (vec2(1.5) + clamp(uv, 0.0, 1.0) * 64.0) / 67.0;
+    float ridge = textureLod(u_height_arr, vec3(tex_uv, v_parent_slice), 0.0).r - v_elev_m;
+    return smoothstep(4.0, 36.0, ridge) * coverage;
+}
+
 // iGPU-tuned interlocking crown volume + smooth 2-tap LiDAR canopy normal perturbation.
 // Uses the real PNOA orthophoto + existing micro_detail/surf textures (zero extra VRAM, 2-3 taps max!).
 void apply_canopy_volume(inout vec3 albedo, inout vec3 normal, float strength, float canopy_h01,
-                         vec2 aux_uv_c, float page_slice, vec3 view_dir, vec3 sun_dir) {
+                         vec2 aux_uv_c, float page_slice, vec2 aux_uv_p, float parent_slice, float tex_morph,
+                         vec3 view_dir, vec3 sun_dir) {
+    vec2 canopy_dx = dFdx(v_world_en);
+    vec2 canopy_dy = dFdy(v_world_en);
     if (strength <= 0.01) return;
     vec3 crown_n = normal;
-    // 1. Smooth 2-tap forward-difference LiDAR canopy gradient (replaces 4-tap diff & faceted triangle normals)
+    // 1. Smooth 2-tap forward-difference LiDAR canopy gradient (blended smoothly across parent/child transitions)
     float lidar_range = (u_veg_detail >= 3) ? 4500.0 : (u_veg_detail == 2 ? 1600.0 : (u_veg_detail == 1 ? 900.0 : 0.0));
     if (v_dist < lidar_range) {
         float near_grad = 1.0 - smoothstep(lidar_range * 0.45, lidar_range, v_dist);
         float step_u = 1.0 / 129.0;
-        float h_e = textureLod(u_surf_arr, vec3(min(aux_uv_c.x + step_u, 0.996), aux_uv_c.y, page_slice), 0.0).r;
-        float h_n = textureLod(u_surf_arr, vec3(aux_uv_c.x, min(aux_uv_c.y + step_u, 0.996), page_slice), 0.0).r;
         float tex_m = max(v_node_size / 128.0, 2.5);
-        float gx = (h_e - canopy_h01) * 14.0 / tex_m;
-        float gn = (h_n - canopy_h01) * 14.0 / tex_m;
+        float gx = 0.0;
+        float gn = 0.0;
+        if (tex_morph <= 0.01) {
+            float h_e = textureLod(u_surf_arr, vec3(min(aux_uv_c.x + step_u, 0.996), aux_uv_c.y, page_slice), 0.0).r;
+            float h_n = textureLod(u_surf_arr, vec3(aux_uv_c.x, min(aux_uv_c.y + step_u, 0.996), page_slice), 0.0).r;
+            gx = (h_e - canopy_h01) * 14.0 / tex_m;
+            gn = (h_n - canopy_h01) * 14.0 / tex_m;
+        } else if (tex_morph >= 0.99) {
+            float h_e = textureLod(u_surf_arr, vec3(min(aux_uv_p.x + step_u, 0.996), aux_uv_p.y, parent_slice), 0.0).r;
+            float h_n = textureLod(u_surf_arr, vec3(aux_uv_p.x, min(aux_uv_p.y + step_u, 0.996), parent_slice), 0.0).r;
+            gx = (h_e - canopy_h01) * 14.0 / (tex_m * 2.0);
+            gn = (h_n - canopy_h01) * 14.0 / (tex_m * 2.0);
+        } else {
+            float h_ec = textureLod(u_surf_arr, vec3(min(aux_uv_c.x + step_u, 0.996), aux_uv_c.y, page_slice), 0.0).r;
+            float h_nc = textureLod(u_surf_arr, vec3(aux_uv_c.x, min(aux_uv_c.y + step_u, 0.996), page_slice), 0.0).r;
+            float h_ep = textureLod(u_surf_arr, vec3(min(aux_uv_p.x + step_u, 0.996), aux_uv_p.y, parent_slice), 0.0).r;
+            float h_np = textureLod(u_surf_arr, vec3(aux_uv_p.x, min(aux_uv_p.y + step_u, 0.996), parent_slice), 0.0).r;
+            gx = mix((h_ec - canopy_h01) * 14.0 / tex_m, (h_ep - canopy_h01) * 14.0 / (tex_m * 2.0), tex_morph);
+            gn = mix((h_nc - canopy_h01) * 14.0 / tex_m, (h_np - canopy_h01) * 14.0 / (tex_m * 2.0), tex_morph);
+        }
         vec3 lidar_n = normalize(vec3(-gx, 1.0, gn));
         crown_n = normalize(mix(normal, lidar_n, strength * near_grad * 0.72));
     }
@@ -118,7 +173,9 @@ void apply_canopy_volume(inout vec3 albedo, inout vec3 normal, float strength, f
     vec2 dome_g;
     float dome_h;
     float leaf_mask;
-    float dist_fade = 1.0 - smoothstep(2400.0, 8500.0, v_dist);
+    float horizon_range = clamp(sqrt(max(u_cam_alt_m, 100.0) * 12756274.0), 80000.0, 180000.0);
+    float detail_fade_end = (u_veg_detail >= 3) ? horizon_range : 8500.0;
+    float dist_fade = 1.0 - smoothstep(2400.0, detail_fade_end, v_dist);
     float crown_par_range = (u_veg_detail >= 3) ? 3200.0 : (u_veg_detail == 2 ? 1200.0 : (u_veg_detail == 1 ? 650.0 : 0.0));
     if (v_dist < crown_par_range) {
         vec2 uv_near = rot27(v_world_en) * 0.082;
@@ -175,11 +232,21 @@ void apply_canopy_volume(inout vec3 albedo, inout vec3 normal, float strength, f
             }
             albedo = mix(albedo, leafy_col, ground_foliage * 0.94);
         }
-    } else if (v_dist < 14000.0) {
+    } else if (v_dist < ((u_veg_detail >= 3) ? 18000.0 : 14000.0)) {
         vec4 m_far = texture(u_micro_detail, v_world_en * 0.024);
         dome_g = (m_far.rg - vec2(0.5)) * 0.92;
         dome_h = m_far.b;
         leaf_mask = m_far.a;
+    } else if (u_veg_detail >= 3 && v_dist < horizon_range) {
+        // Horizon HLOD: a mip-filtered canopy relief field gives forested slopes
+        // a soft 3D mass at pixel scale while retaining the photographed PNOA hue.
+        float screen_world = max(length(canopy_dx), length(canopy_dy)) * 0.0015;
+        float macro_lod = clamp(log2(max(1.0, screen_world * float(textureSize(u_micro_detail, 0).x))),
+                                0.0, float(textureQueryLevels(u_micro_detail) - 1));
+        vec4 macro_canopy = textureLod(u_micro_detail, v_world_en * 0.0015, macro_lod);
+        dome_g = (macro_canopy.rg - vec2(0.5)) * 0.58;
+        dome_h = macro_canopy.b;
+        leaf_mask = macro_canopy.a;
     } else {
         dome_g = vec2(0.0);
         dome_h = 0.5;
@@ -332,9 +399,11 @@ void main() {
 
     // 1. Organic Noise-Modulated Stochastic CDLOD Parent <-> Child Dissolve (ZERO boxy or jaggy tile inclusions!)
     // New high-res tiles flow naturally across ridges & fields via Perlin-modulated smoothstep!
-    float org_noise = (n_macro * 0.60 + n_meso * 0.40 - 0.50) * 0.28;
-    float arrival_blend = smoothstep(0.0, 1.0, clamp((v_fade_in * 1.28) - (org_noise + 0.14), 0.0, 1.0));
-    float tex_morph = need_morph_noise ? clamp(max(smoothstep(0.0, 1.0, v_morph + org_noise * 0.55), 1.0 - arrival_blend), 0.0, 1.0) : v_morph;
+    float org_n = (n_macro * 0.58 + n_meso * 0.42 - 0.50);
+    // Keep both endpoints exact and let the entire fade contribute to the blend.
+    float arrival_blend = v_fade_in + org_n * v_fade_in * (1.0 - v_fade_in) * 0.65;
+    float morph_soft    = smoothstep(0.0, 1.0, clamp(v_morph * 1.24 + org_n * 0.24 - 0.12, 0.0, 1.0));
+    float tex_morph     = need_morph_noise ? clamp(max(morph_soft, 1.0 - arrival_blend), 0.0, 1.0) : v_morph;
 
     vec2 ortho_c_uv = (vec2(0.5) + v_child_uv * 511.0) / 512.0;
     vec2 ortho_p_uv = (vec2(0.5) + v_parent_uv * 511.0) / 512.0;
@@ -447,23 +516,31 @@ void main() {
         // Preserve authentic PNOA crown hue while applying volumetric LiDAR canopy relief & shading
         float canopy_w_fast = forest_fast * (1.0 - snow_fast);
         fast_albedo = mix(fast_albedo, ortho, canopy_w_fast * 0.85);
-        vec2 aux_c_use = (tex_morph >= 0.5) ? aux_p_uv : aux_c_uv;
-        float slice_use = (tex_morph >= 0.5) ? v_parent_slice : v_page_slice;
-        apply_canopy_volume(fast_albedo, normal_fast, canopy_w_fast, surf.r, aux_c_use, slice_use, view_dir, sdir);
+        apply_canopy_volume(fast_albedo, normal_fast, canopy_w_fast, surf.r,
+                            aux_c_uv, v_page_slice, aux_p_uv, v_parent_slice, tex_morph, view_dir, sdir);
 
         // 1-tap LiDAR canopy contact shadow on adjacent sunlit ground/streets (iGPU friendly, zero shadow map!)
         float canopy_vis_fast = 1.0;
         float par_lim = (u_veg_detail <= 1) ? 800.0 : 1400.0;
         if (v_dist < par_lim && sdir.y > 0.10 && water_mask_fast < 0.15 && surf.r < 0.12) {
             float parallax_m = clamp(6.0 / max(sdir.y, 0.14), 3.0, 40.0);
-            float parent_page = (tex_morph >= 0.5) ? 2.0 : 1.0;
             vec2 sun_en = vec2(sdir.x, -sdir.z);
-            vec2 p_uv_s = aux_c_use + sun_en * (parallax_m / max(v_node_size * parent_page, 1.0)) * (128.0 / 129.0);
-            if (all(greaterThanEqual(p_uv_s, vec2(0.004))) && all(lessThanEqual(p_uv_s, vec2(0.996)))) {
-                float caster = textureLod(u_surf_arr, vec3(p_uv_s, slice_use), 0.0).r;
-                float fade_p = 1.0 - smoothstep(par_lim * 0.62, par_lim, v_dist);
-                canopy_vis_fast = 1.0 - smoothstep(0.08, 0.34, caster) * 0.34 * fade_p;
+            float caster = 0.0;
+            if (tex_morph < 0.99) {
+                vec2 p_uv_c = aux_c_uv + sun_en * (parallax_m / max(v_node_size, 1.0)) * (128.0 / 129.0);
+                if (all(greaterThanEqual(p_uv_c, vec2(0.004))) && all(lessThanEqual(p_uv_c, vec2(0.996)))) {
+                    caster = textureLod(u_surf_arr, vec3(p_uv_c, v_page_slice), 0.0).r;
+                }
             }
+            if (tex_morph > 0.01) {
+                vec2 p_uv_p = aux_p_uv + sun_en * (parallax_m / max(v_node_size * 2.0, 1.0)) * (128.0 / 129.0);
+                if (all(greaterThanEqual(p_uv_p, vec2(0.004))) && all(lessThanEqual(p_uv_p, vec2(0.996)))) {
+                    float c_p = textureLod(u_surf_arr, vec3(p_uv_p, v_parent_slice), 0.0).r;
+                    caster = (tex_morph >= 0.99) ? c_p : mix(caster, c_p, tex_morph);
+                }
+            }
+            float fade_p = 1.0 - smoothstep(par_lim * 0.62, par_lim, v_dist);
+            canopy_vis_fast = 1.0 - smoothstep(0.08, 0.34, caster) * 0.34 * fade_p;
         }
 
         float cloud_shadow_fast = 1.0;
@@ -858,9 +935,8 @@ void main() {
         world_n.z - virt_nrm.y * nrm_str + crag_n_add.z
     ));
     ground_relief(base_col, final_n, green_dom * (1.0 - forest_floor), water_mask, view_dir);
-    vec2 aux_c_u = (tex_morph >= 0.5) ? aux_p_uv : aux_c_uv;
-    float slice_u = (tex_morph >= 0.5) ? v_parent_slice : v_page_slice;
-    apply_canopy_volume(base_col, final_n, forest_floor * (1.0 - snow_mask), surf.r, aux_c_u, slice_u, view_dir, sdir);
+    apply_canopy_volume(base_col, final_n, forest_floor * (1.0 - snow_mask), surf.r,
+                        aux_c_uv, v_page_slice, aux_p_uv, v_parent_slice, tex_morph, view_dir, sdir);
 
     // 7. Pebble Shingle Riverbanks & Glacial Turquoise Embalse de Mediano Water (ZERO ring seams!)
     vec3 water_glint = vec3(0.0);
@@ -870,26 +946,59 @@ void main() {
         sh_c *= mix(1.0, 0.68, smoothstep(0.28, 0.42, water_raw + shore_jitter));
         base_col = mix(base_col, sh_c, wet_bank * (1.0 - water_mask) * 0.86);
     }
+    vec2 wave_dx = dFdx(v_world_en);
+    vec2 wave_dy = dFdy(v_world_en);
+    float wave_footprint = max(length(wave_dx), length(wave_dy));
+    vec2 hydro_delta = vec2(dFdx(surf.b), dFdy(surf.b));
     if (water_mask > 0.01) {
-        // 3-octave wind-advected ripples & wave chop scaled directly by RegionalAtmosphere wind speed!
         float wspd = length(u_wind_en);
-        vec2 wdir = (wspd > 0.25) ? (u_wind_en / wspd) : vec2(0.82, 0.57);
-        float wvel = 0.25 + clamp(wspd * 0.055, 0.0, 0.95);
-        float chop = mix(0.085, 0.28, clamp(wspd / 16.0, 0.0, 1.0));
-        float far_damp = 1.0 - smoothstep(1800.0, 11000.0, v_dist);
-        vec3 wn0 = texture(u_rock_normal, v_world_en * 0.028 - wdir * (u_time * wvel * 0.42)).rgb * 2.0 - 1.0;
-        vec3 wn1 = texture(u_rock_normal, rot27(v_world_en * 0.085) - rot27(wdir) * (u_time * wvel * 0.78)).rgb * 2.0 - 1.0;
-        vec2 w_grad = (wn0.xy * 0.46 + wn1.xy * 0.36) * chop;
-        if (u_quality >= 1 && far_damp > 0.02) {
-            vec3 wn2 = texture(u_rock_normal, v_world_en * 0.28 + vec2(-wdir.y, wdir.x) * (u_time * wvel * 1.15)).rgb * 2.0 - 1.0;
-            w_grad += wn2.xy * (0.22 * far_damp * chop);
+        float sea = 1.0 - smoothstep(4.0, 14.0, v_elev_m);
+        float rain = smoothstep(0.0, 18.0, u_water_rain);
+        float shallow_t = 1.0 - smoothstep(0.42, 0.88, water_raw);
+        float wind_energy = smoothstep(0.5, 17.0, wspd);
+        vec4 wave = vec4(0.0);
+        float state = 0.0;
+        if (u_water_states_enabled == 1) {
+            vec2 wind = (wspd > 0.1) ? u_wind_en / wspd : vec2(1.0, 0.0);
+            float shelter = max(upwind_relief(wind, 95.0), upwind_relief(wind, 210.0) * 0.8);
+            float surface_wind = wspd * mix(1.0, 0.38, shelter) * mix(0.67, 1.0, sea);
+            state = smoothstep(1.0, 5.0, surface_wind) + smoothstep(5.0, 10.0, surface_wind) +
+                    smoothstep(10.0, 17.0, surface_wind);
+            wind_energy = state / 3.0;
+            // Orient swell toward a resolved coast where it breaks. The hydrography
+            // gradient is converted from screen derivatives to east and north.
+            float jacobian = wave_dx.x * wave_dy.y - wave_dx.y * wave_dy.x;
+            if (abs(jacobian) > 0.0001) {
+                vec2 shore = -vec2(hydro_delta.x * wave_dy.y - hydro_delta.y * wave_dx.y,
+                                   wave_dx.x * hydro_delta.y - wave_dy.x * hydro_delta.x) / jacobian;
+                float shore_w = sea * shallow_t * smoothstep(0.001, 0.035, length(shore)) * 0.62;
+                wind = mix(wind, shore / max(0.001, length(shore)), shore_w);
+            }
+            // Crossfade neighboring directions. UVs stay fixed per direction
+            // as the wind changes, avoiding a rotating pattern on the water.
+            const float sector_angle = 0.78539816;
+            float sector = atan(wind.y, wind.x) / sector_angle;
+            float heading = floor(sector) * sector_angle;
+            float span = mix(77.0, 160.0, sea);
+            vec4 a = directional_wave(v_world_en, heading, state, span, wave_footprint);
+            vec4 b = directional_wave(v_world_en, heading + sector_angle, state, span, wave_footprint);
+            wave = mix(a, b, smoothstep(0.0, 1.0, fract(sector)));
+            vec4 cross_wave = directional_wave(v_world_en + vec2(41.7, -96.3), heading + 1.5707963,
+                                               state * 0.78, span * 0.67, wave_footprint);
+            // Fade secondary energy at sector boundaries, where a different
+            // fixed direction is selected for the next pair of samples.
+            wave += cross_wave * (0.25 * sin(3.14159265 * fract(sector)));
+            if (rain > 0.001 && wave_footprint < 0.65) {
+                float rain_mip = max(0.0, log2(max(1.0, wave_footprint * 40.0)));
+                vec2 ripples = baked_wave(v_world_en / 3.2, u_time, 4.0, rain_mip).xy;
+                wave.xy += ripples * rain * (1.0 - smoothstep(0.12, 0.65, wave_footprint));
+            }
         }
-        vec3 wave_n = normalize(vec3(w_grad.x, 1.0, w_grad.y));
+        vec3 wave_n = normalize(vec3(-wave.x, 1.0, wave.y));
         final_n = normalize(mix(final_n, wave_n, water_mask));
 
         float ndv = clamp(dot(final_n, -view_dir), 0.0, 1.0);
         float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
-        float shallow_t = 1.0 - smoothstep(0.42, 0.88, water_raw);
         // True linear Iberian water reflectance: deep olive-emerald Ebro lowlands -> deep glacial alpine teal in Pyrenees!
         vec3 deep_low  = vec3(0.018, 0.045, 0.026);
         vec3 deep_pyre = vec3(0.012, 0.068, 0.074);
@@ -898,9 +1007,17 @@ void main() {
             mix(deep_low, deep_pyre, clamp((v_elev_m - 360.0) / 480.0, 0.0, 1.0)),
             shal_col, shallow_t * 0.72
         );
+        body = mix(body, mix(vec3(0.010, 0.056, 0.077), vec3(0.031, 0.112, 0.114), shallow_t), sea);
+        float overcast = smoothstep(0.18, 0.92, u_cloud_cov);
+        vec3 overcast_body = body * vec3(0.70, 0.80, 0.91);
+        vec3 rain_body = mix(overcast_body * 0.67, vec3(0.053, 0.061, 0.047), shallow_t * 0.65);
+        body = mix(mix(body, overcast_body, overcast), rain_body, rain * 0.82);
+        body *= 1.0 + clamp(wave.w * (0.11 + 0.04 * state), -0.18, 0.21);
         vec3 refl = reflect(view_dir, final_n);
         vec2 ruv = vec2(atan(refl.z, refl.x) * (0.5 / 3.14159265) + 0.5, asin(clamp(refl.y, -1.0, 1.0)) * (1.0 / 3.14159265) + 0.5);
-        vec3 sky_refl = textureLod(u_refl_env, ruv, 0.25 + clamp(wspd * 0.06, 0.0, 0.85)).rgb;
+        float reflection_lod = 0.35 + wind_energy * 0.85 + rain * 0.85 +
+                               0.60 * smoothstep(0.6, 6.0, wave_footprint);
+        vec3 sky_refl = textureLod(u_refl_env, ruv, reflection_lod).rgb;
         vec2 rcld_uv = (v_world_en + refl.xz * (1800.0 / max(0.18, abs(refl.y))) + vec2(u_time * 22.0, u_time * 8.0)) * 0.000118;
         float rcld = smoothstep(0.62 - u_cloud_cov * 0.36, 0.82 - u_cloud_cov * 0.36, texture(u_cloud_noise, rcld_uv).r);
         sky_refl = mix(sky_refl, mix(u_haze_warm, vec3(0.95, 0.94, 0.92), 0.55), rcld * 0.34);
@@ -908,9 +1025,15 @@ void main() {
         sky_refl = mix(sky_refl, mix(vec3(0.015, 0.042, 0.038), u_haze_cool * 0.28, 0.35), mtn_occ * 0.68);
 
         vec3 wcol = mix(body, sky_refl, clamp(fresnel * 0.86, 0.04, 0.94));
-        float sun_spec_core = pow(max(0.0, dot(refl, sdir)), 180.0);
-        float sun_spec_sheen = pow(max(0.0, dot(refl, sdir)), 26.0);
-        float sun_spec = (sun_spec_core * 1.65 + sun_spec_sheen * 0.24) * (1.0 - u_cloud_cov * 0.45) * (1.0 - mtn_occ * 0.75);
+        float shore_band = smoothstep(0.43, 0.61, water_raw) * (1.0 - smoothstep(0.69, 0.91, water_raw));
+        float shore_foam = shore_band * sea * smoothstep(0.16, 0.92, wave.w) * (0.19 + 0.25 * wind_energy);
+        float foam = clamp(wave.z * mix(0.40, 1.0, sea) + shore_foam, 0.0, 0.55);
+        wcol = mix(wcol, mix(vec3(0.56, 0.65, 0.64), vec3(0.26, 0.34, 0.35), max(rain, overcast * 0.6)), foam);
+        float spec_angle = max(0.0, dot(refl, sdir));
+        float sun_spec_core = pow(spec_angle, mix(120.0, 52.0, wind_energy));
+        float sun_spec_sheen = pow(spec_angle, 18.0);
+        float sun_spec = (sun_spec_core * 0.60 + sun_spec_sheen * 0.13) * (1.0 - max(overcast, rain) * 0.84) *
+                         (1.0 - mtn_occ * 0.75) * (1.0 - foam);
         water_glint = u_haze_warm * sun_spec * 1.15 * water_mask;
         base_col = mix(base_col, wcol, water_mask);
     }

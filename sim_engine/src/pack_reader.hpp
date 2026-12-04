@@ -4,6 +4,7 @@
 #include "../../protocol/pack_format.h"
 #include "math3d.hpp"
 #include "platform_io.hpp"
+#include "regional_scenery.hpp"
 
 #include <array>
 #include <atomic>
@@ -152,6 +153,11 @@ public:
         std::string city_path;
         std::string rtt_city_path;
         std::string scenery_path;
+        std::string atlas_albedo_path;
+        std::string atlas_normal_path;
+        std::string atlas_orm_path;
+        std::string style_json_path;
+        RegionStyleData style;
         nspain::PackHeader hdr{};
         FileHandle pack_fd = kInvalidFileHandle;
         double anchor_lat = 42.10, anchor_lon = -0.30;
@@ -230,7 +236,7 @@ public:
                             std::vector<float> &out_height) const;
     std::optional<float> sample_canopy_height(double lat_deg, double lon_deg, int *out_zoom = nullptr) const;
     Vec3 sample_surface(double lat_deg, double lon_deg) const;
-    Vec3 sample_imagery_rgb(double lat_deg, double lon_deg) const;
+    Vec3 sample_imagery_rgb(double lat_deg, double lon_deg, bool prefer_cached_pnoa = false) const;
 
     // Fill a terrain page covering [center_e - half_span .. +half_span, center_n - half_span .. +half_span]
     // Height grid has border gutter (grid_n = 35 for 33x33 vertices); ortho has Kramer-Bruckner shock de-blurring!

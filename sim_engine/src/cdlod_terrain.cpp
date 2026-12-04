@@ -328,7 +328,40 @@ void CdlodTerrain::build_procedural_cloud_and_micro_tex() {
     glTextureParameteri(micro_detail_tex_, GL_TEXTURE_WRAP_T, GL_REPEAT);
 }
 
+GLuint CdlodTerrain::load_water_states() const {
+    // Layout shared with tools/bake_water_states.py and cdlod_terrain.frag.
+    constexpr int size = 128, frames = 48, states = 5, columns = 8;
+    int w = 0, h = 0, channels = 0;
+    unsigned char *pixels = stbi_load(water_states_path_.c_str(), &w, &h, &channels, 4);
+    if (!pixels || w != columns * size || h != frames * states / columns * size) {
+        std::fprintf(stderr, "[WATER] Offline wave atlas missing or invalid: %s\n", water_states_path_.c_str());
+        stbi_image_free(pixels);
+        return 0;
+    }
+
+    GLuint texture = 0;
+    glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &texture);
+    glTextureStorage3D(texture, 8, GL_RGBA8, size, size, frames * states);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, w);
+    for (int layer = 0; layer < frames * states; ++layer) {
+        const int x = layer % columns * size;
+        const int y = layer / columns * size;
+        glTextureSubImage3D(texture, 0, 0, 0, layer, size, size, 1, GL_RGBA,
+                            GL_UNSIGNED_BYTE, pixels + (y * w + x) * 4);
+    }
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    stbi_image_free(pixels);
+    glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTextureParameteri(texture, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTextureParameteri(texture, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glGenerateTextureMipmap(texture);
+    std::printf("[WATER] Loaded four offline sea states and rain ripples (48 frames per state)\n");
+    return texture;
+}
+
 bool CdlodTerrain::init(const std::string &asset_root, const std::string &shader_root) {
+    water_states_path_ = asset_root + "/pbr/water_wave_states.png";
     prog_ = compile_program_files(shader_root + "/cdlod_terrain.vert", shader_root + "/cdlod_terrain.frag");
     if (!prog_) return false;
     u_.vp              = glGetUniformLocation(prog_, "u_vp");
@@ -343,6 +376,8 @@ bool CdlodTerrain::init(const std::string &asset_root, const std::string &shader
     u_.detail_strength = glGetUniformLocation(prog_, "u_detail_strength");
     u_.wind_en         = glGetUniformLocation(prog_, "u_wind_en");
     u_.quality         = glGetUniformLocation(prog_, "u_quality");
+    u_.water_states_enabled = glGetUniformLocation(prog_, "u_water_states_enabled");
+    u_.water_rain = glGetUniformLocation(prog_, "u_water_rain");
     u_.veg_detail      = glGetUniformLocation(prog_, "u_veg_detail");
     u_.season          = glGetUniformLocation(prog_, "u_season");
     u_.snowline_m      = glGetUniformLocation(prog_, "u_snowline_m");
@@ -423,6 +458,8 @@ void CdlodTerrain::shutdown() {
     if (ebo_) { glDeleteBuffers(1, &ebo_); ebo_ = 0; }
     for (GLuint &b : inst_ssbo_) { if (b) { glDeleteBuffers(1, &b); b = 0; } }
     auto del_tex = [](GLuint &t) { if (t) { glDeleteTextures(1, &t); t = 0; } };
+    del_tex(water_states_tex_);
+    water_states_load_attempted_ = false;
     del_tex(sat_array_tex_);
     del_tex(rock_albedo_tex_);
     del_tex(rock_normal_tex_);
@@ -519,7 +556,8 @@ void CdlodTerrain::select_node(
     double dist_cam = std::hypot(horiz_d, std::max(0.0, cam_agl) * 0.45);
     const int max_prefetch_lod = visible_here ? max_desired_lod : std::min(max_desired_lod, 5);
     const bool room_for_children = draw_limit - static_cast<int>(visible_.size()) >= 4;
-    bool want_split_render = visible_here && room_for_children &&
+    const bool parent_settled = (fade >= 0.98f || fade < 0.0f);
+    bool want_split_render = visible_here && room_for_children && parent_settled &&
         (k.lod < max_desired_lod) && (dist_cam < lod_ranges_[k.lod + 1]);
     bool want_split_prefetch = (is_prefetch_only || room_for_children) &&
         (k.lod < max_prefetch_lod) && (pred_d < lod_ranges_[k.lod + 1] * 1.10);
@@ -606,9 +644,9 @@ void CdlodTerrain::select_node(
     inst.min_e_rel = static_cast<float>(ce - hs - cam_e);
     inst.min_n_rel = static_cast<float>(cn - hs - cam_n);
     inst.size_m = static_cast<float>(size);
-    // Wide smooth geomorph zone (0.56..0.98) -> buttery continuous vertex & texture transitions!
+    // Wide smooth geomorph zone (0.48..0.98) -> buttery continuous vertex & texture transitions!
     inst.morph_end = lod_ranges_[k.lod] * 0.98f;
-    inst.morph_start = lod_ranges_[k.lod] * 0.56f;
+    inst.morph_start = lod_ranges_[k.lod] * 0.48f;
     inst.page_slice = static_cast<float>(my_slice);
     inst.parent_slice = static_cast<float>(parent_slice >= 0 ? parent_slice : my_slice);
     inst.fade_in = (parent_slice >= 0) ? fade : 1.0f;
@@ -647,7 +685,7 @@ void CdlodTerrain::update_and_render(
     int veg_detail,
     float lod_scale,
     float debug_lod_alpha,
-    GLuint sun_sh_tex, const Mat4 *sun_sh_vp, Vec4 sun_sh_bounds
+    GLuint sun_sh_tex, const Mat4 *sun_sh_vp, Vec4 sun_sh_bounds, float water_rain_mm_hr
 ) {
     visible_.clear();
     stats_ = {};
@@ -706,6 +744,18 @@ void CdlodTerrain::update_and_render(
     glUniform1f(u_.time, time_sec);
     const int eff_t = (terrain_detail < 0) ? quality : std::clamp(terrain_detail, 0, 3);
     const int eff_v = (veg_detail < 0) ? quality : std::clamp(veg_detail, 0, 3);
+    const bool ultra_water = quality == 2 && eff_t >= 3;
+    if (ultra_water && !water_states_load_attempted_) {
+        water_states_load_attempted_ = true;
+        water_states_tex_ = load_water_states();
+    } else if (quality == 0 && water_states_tex_ != 0) {
+        glDeleteTextures(1, &water_states_tex_);
+        water_states_tex_ = 0;
+        water_states_load_attempted_ = false;
+    }
+    glUniform1i(u_.water_states_enabled, ultra_water && water_states_tex_ != 0);
+    if (ultra_water) glUniform1f(u_.water_rain, water_rain_mm_hr);
+    if (ultra_water && water_states_tex_) glBindTextureUnit(15, water_states_tex_);
     glUniform1f(u_.detail_strength, eff_t == 0 ? 0.94f : (terrain_detail >= 3 ? 1.10f : 1.0f));
     glUniform2f(u_.wind_en, wind_en_mps.x, wind_en_mps.y);
     glUniform1i(u_.quality, eff_t);
@@ -718,7 +768,7 @@ void CdlodTerrain::update_and_render(
         if (eff_v <= 0) glUniform4f(u_.veg_fade, 1000.0f, 1450.0f, 500.0f, 780.0f);
         else if (eff_v == 1) glUniform4f(u_.veg_fade, 1450.0f, 2100.0f, 650.0f, 980.0f);
         else if (eff_v == 2) glUniform4f(u_.veg_fade, 1800.0f, 2500.0f, 820.0f, 1220.0f);
-        else glUniform4f(u_.veg_fade, 2200.0f, 3000.0f, 1050.0f, 1550.0f);
+        else glUniform4f(u_.veg_fade, 3800.0f, 5000.0f, 1600.0f, 2200.0f);
     }
     const bool use_rt_sh = (quality >= 2 && sun_sh_tex != 0 && sun_sh_vp != nullptr && sun_sh_bounds.w > 0.5f);
     if (u_.sun_sh_enable >= 0) glUniform1i(u_.sun_sh_enable, use_rt_sh ? 1 : 0);

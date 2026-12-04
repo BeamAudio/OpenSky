@@ -197,6 +197,41 @@ struct TemporaryProfile {
     }
 };
 
+bool aircraft_catalog_check() {
+    TemporaryProfile isolated;
+    if (isolated.directory.empty()) return false;
+    const auto installed = isolated.directory / "installed";
+    const auto user = isolated.directory / "user";
+    auto stage = [](const std::filesystem::path &root, const char *directory, const std::string &manifest) {
+        const auto package = root / directory;
+        std::error_code ec;
+        std::filesystem::create_directories(package, ec);
+        if (ec) return false;
+        // The catalog validates paths and metadata before opening the models.
+        return bool(std::ofstream(package / "aircraft.ini") << manifest) &&
+               bool(std::ofstream(package / "exterior.glb") << "catalog fixture") &&
+               bool(std::ofstream(package / "cockpit.glb") << "catalog fixture") &&
+               bool(std::ofstream(package / (std::string(directory) + ".xml")) << "catalog fixture");
+    };
+    const std::string common = "format=opensky-aircraft\nname=Catalog fixture\nflight_model_dir=.\n"
+                               "exterior_model=exterior.glb\ncockpit_model=cockpit.glb\n";
+    const std::string v2_geometry = "left_tank_capacity_gal=13.2\nright_tank_capacity_gal=13.2\n"
+        "oil_capacity_quarts=3.2\nmax_flaps_deg=38\nmax_flap_speed_kt=67\nparking_height_m=1.14\n"
+        "nose_gear_forward_m=1.31\nmain_gear_aft_m=0.31\nmain_gear_half_track_m=0.925\n";
+    if (!stage(installed, "legacy", common + "version=1\nid=legacy\nsystems_profile=c172s\n") ||
+        !stage(user, "legacy-duplicate", common + "version=1\nid=Legacy\nsystems_profile=c172s\n") ||
+        !stage(user, "valid-rotax", common + "version=2\nid=p2002_sierra\nsystems_profile=rotax_912_uls_v1\n" + v2_geometry) ||
+        !stage(user, "invalid-version", common + "version=1\nid=invalid-version\nsystems_profile=rotax_912_uls_v1\n") ||
+        !stage(user, "missing-geometry", common + "version=2\nid=missing-geometry\nsystems_profile=rotax_912_uls_v1\n")) return false;
+    const auto result = discover_aircraft_packages({installed, user});
+    if (result.packages.size() != 2 || result.warnings.size() != 3) return false;
+    const auto &legacy = result.packages.front();
+    const auto &rotax = result.packages.back();
+    return legacy.id == "legacy" && legacy.systems_profile == "single_piston_v1" &&
+           rotax.id == "p2002_sierra" && rotax.uses_rotax_912() && rotax.bus_voltage == 14.0 &&
+           rotax.max_flap_speed_kt == 67.0 && std::abs(rotax.parking.main_half_track_m - 0.925) < 1e-8;
+}
+
 bool profile_checks(PackReader &pack) {
     TemporaryProfile isolated;
     if (isolated.directory.empty()) return false;
@@ -277,6 +312,34 @@ bool profile_checks(PackReader &pack) {
         std::abs(saved.care_.left_fuel_gal - expected.care_.left_fuel_gal) > tol ||
         saved.logbook_.size() != 1 || saved.logbook_.front().dep_id != home->id ||
         saved.logbook_.front().arr_id != destination->id) return false;
+
+    // A package must never consume the flight log or overwrite the save of a different airplane.
+    AircraftPackage addon;
+    addon.id = "p2002_sierra";
+    addon.left_tank_capacity_gal = 13.2;
+    const auto addon_path = isolated.directory / "aircraft-profiles" / "pack-p2002_sierra" / "fleet.ini";
+    AircraftSession independent;
+    independent.init(pack, addon_path, addon, path);
+    if (!independent.profile().logbook_.empty() || independent.profile().parked_id_ != home->id) return false;
+    independent.save_profile();
+    FleetProfile persisted_addon, persisted_factory;
+    if (read_fleet_profile(addon_path, persisted_addon) != ProfileLoad::Loaded ||
+        persisted_addon.aircraft_id_ != addon.id ||
+        read_fleet_profile(path, persisted_factory) != ProfileLoad::Loaded ||
+        persisted_factory.parked_id_ != destination->id ||
+        persisted_factory.logbook_.size() != saved.logbook_.size()) return false;
+    std::string migration_error;
+    const auto old_addon_file = isolated.directory / "legacy-addon.ini";
+    persisted_addon.parked_id_ = destination->id;
+    persisted_addon.care_.left_fuel_gal = 7.0;
+    if (!write_fleet_profile(old_addon_file, persisted_addon, migration_error)) return false;
+    AircraftSession migrated;
+    const auto migrated_path = isolated.directory / "migrated.ini";
+    migrated.init(pack, migrated_path, addon, old_addon_file);
+    if (migrated.profile().parked_id_ != destination->id || migrated.profile().care_.left_fuel_gal != 7.0) return false;
+    migrated.save_profile();
+    if (read_fleet_profile(migrated_path, persisted_addon) != ProfileLoad::Loaded ||
+        persisted_addon.parked_id_ != destination->id) return false;
 
     const auto corrupt = isolated.directory / "broken.ini";
     const std::string truncated = "2\n\"LECI\"\n17 16 0.12 13\n0\n7.4\n";
@@ -796,6 +859,7 @@ int run_runtime_checks(PackReader &pack, bool gpu, bool full_outlook) {
     if (!large_step_capture_check(pack)) { std::fprintf(stderr, "[RUNTIME] 900 s demo capture check failed\n"); return 1; }
     if (!WeatherRuntimeCheck::run(pack)) { std::fprintf(stderr, "[RUNTIME] Multi-day, timestep, or R1 adaptivity check failed\n"); return 1; }
     if (!iberian_forcing_checks()) { std::fprintf(stderr, "[RUNTIME] Iberian boundary forcing check failed\n"); return 1; }
+    if (!aircraft_catalog_check()) { std::fprintf(stderr, "[RUNTIME] Aircraft catalog check failed\n"); return 1; }
     if (!profile_checks(pack)) { std::fprintf(stderr, "[RUNTIME] Fleet profile or parking check failed\n"); return 1; }
     if (!replay_and_assist_checks()) { std::fprintf(stderr, "[RUNTIME] Route replay or flight assist check failed\n"); return 1; }
     if (!collision_and_damage_checks(pack)) { std::fprintf(stderr, "[RUNTIME] Object collision or damage check failed\n"); return 1; }

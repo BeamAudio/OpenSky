@@ -1,6 +1,6 @@
 # Modding OpenSky
 
-OpenSky mods are installed content folders. The runtime currently supports two content types: aircraft packages and regional scenery packs. Both can be built without editing the C++ source, but the aircraft systems API is not scriptable yet.
+OpenSky mods are installed content folders. The runtime currently supports two content types: aircraft packages and regional scenery packs. Aircraft packages select a native systems profile and ship their flight model, 3D assets, and configuration.
 
 Keep generated packs, downloaded data, caches and temporary bakes outside tracked source. Include attribution and redistribution rights for all content in a mod.
 
@@ -11,7 +11,8 @@ Keep generated packs, downloaded data, caches and temporary bakes outside tracke
 The simulator scans these locations:
 
 - `game/aircraft/<id>/` for content shipped with the game or a developer checkout.
-- `~/.config/opensky-vfr/aircraft/<id>/` for a user-installed package on Linux.
+- `~/.config/opensky-vfr/aircraft/<id>/` on Linux.
+- `%APPDATA%\opensky-vfr\aircraft\<id>\` on Windows.
 
 List packages and start one explicitly:
 
@@ -20,7 +21,7 @@ List packages and start one explicitly:
 ./run_sim.sh --aircraft sample-aircraft
 ```
 
-Interactive selection is saved in the user's fleet profile. If a saved package is missing, select the factory aircraft with `--aircraft c172s`.
+Use `run_sim.bat --list-aircraft` and `run_sim.bat --aircraft sample-aircraft` on Windows. The catalog can be listed before installing terrain. Each add-on has its own interactive save under `aircraft-profiles/pack-<id>/` in the configuration directory. The factory 172S can still read its existing `fleet.ini`. An add-on takes its previous shared save as an initial state only when that file belongs to the add-on.
 
 ### Package layout
 
@@ -67,19 +68,23 @@ Keep only supported manifest keys. The package loader rejects absolute paths, pa
 
 ### Models and cockpit nodes
 
-Export exterior and cockpit models as GLB with textures embedded. The runtime animates recognized canonical nodes for control surfaces, flaps, doors and aircraft parts. Map a canonical role to your GLTF node with `node.exterior_<CanonicalName>` or `node.cockpit_<CanonicalName>` in the manifest. Unmapped model nodes remain static. The shared systems profile still owns core instruments and systems behavior.
+Export exterior and cockpit models as GLB with textures embedded. The runtime animates recognized canonical nodes for control surfaces, flaps, doors and aircraft parts. Map a canonical role to your GLTF node with `node.exterior_<CanonicalName>` or `node.cockpit_<CanonicalName>` in the manifest. Unmapped model nodes remain static. The selected systems profile supplies the instrument signals and control behavior.
 
-Test the manifest and package loader with `--list-aircraft`, then launch the aircraft with a fresh or isolated profile. Check that the startup model loads, control nodes animate, the engine can be started, and the package can taxi, take off, land and park. Do not test with your only saved profile if the package ID differs; saves retain the selected aircraft ID.
+Test the manifest and package loader with `--list-aircraft`, then launch the aircraft with a fresh or isolated profile. Check that the startup model loads, control nodes animate, the engine can be started, and the package can taxi, take off, land and park. Use a separate test ID to keep development flights out of your release aircraft's save.
 
-### Aircraft system scripting status
+### Native aircraft systems profiles
 
-Format 1 packages do **not** run aircraft-specific scripts. Uploading a 3D model and Lua/JavaScript files will not make a new system profile work. The supported package uses the shared `single_piston_v1` behavior and one piston engine. Twins, turboprops, jets, retractable-gear procedures and package-specific electrical/avionics logic are outside this format.
+Format 1 uses the legacy `single_piston_v1` profile. The loader also accepts it in format 2. Format 2 adds `rotax_912_uls_v1`, for the carbureted 912 ULS with a fixed-pitch propeller and the 18 A internal-generator installation. Avionics behavior and flight dynamics still depend on the pack's own model and equipment. A format 2 pack needs a simulator build that lists it with `--list-aircraft`.
 
-The planned modding direction is a small embedded script API with read-only flight/system snapshots and bounded outputs. Lua is a candidate because it is familiar and lightweight. A safe API, execution budget, persistence rules and runtime error handling must be implemented and reviewed before scripts are accepted. Until then, do not add `systems.lua` or `cockpit.lua` to a format 1 package expecting them to run.
+A Rotax pack must specify `left_tank_capacity_gal`, `right_tank_capacity_gal`, `oil_capacity_quarts`, `max_flaps_deg`, and `max_flap_speed_kt` in indicated knots. It also must specify `parking_height_m` (height of the aircraft origin above level ground), `nose_gear_forward_m`, `main_gear_aft_m`, and `main_gear_half_track_m`. Use `bus_voltage = 14` for the charging bus and set the propeller reduction ratio in the JSBSim propeller XML.
+
+The Rotax profile provides cockpit roles for `MasterStartSwitch`, `IgnitionLeft`, `IgnitionRight`, `FuelPumpSwitch`, `FuelValveLeft`, `FuelValveRight`, `ChokeKnob`, `ThrottleKnob`, `ThrottleKnobLeft`, `FlapLever`, `TrimWheel`, and `ParkingBrake`. Use the combined master/starter role or independent `BatteryMaster` and `StarterButton` nodes as fitted. The propeller animation uses propeller RPM and the tachometer uses engine RPM. The engine's thermal response and electrical load estimates need comparison with data from the modeled installation.
+
+The manifest selects native profiles. It runs no add-on scripts.
 
 ## Regional content
 
-The full game release is intended to contain both Aragón and Catalunya as baseline scenery. Compatible user regions remain add-ons and do not replace that baseline.
+The core game release includes Aragón as baseline scenery. Catalunya and other regional scenery packs install independently as regional add-on packs and do not replace that baseline.
 
 Build a region using the World Editor or `builder/build_region.py`. Run the editor from the repository root:
 
@@ -103,8 +108,7 @@ Publish the complete package folder, installation instructions, license/attribut
 
 ## Current limits
 
-- Aircraft packages use `single_piston_v1`; they are not a general aircraft-systems scripting environment.
 - The runtime requires a JSBSim-compatible flight model and the minimum aircraft hardware listed above.
 - Region packs must match the versioned shared protocol; the builder and C++ reader are separate programs.
-- Mods may replace or add content, but they cannot change the player-owned aircraft, saved-base or no-relocation rules without changing the game source.
-- The active supported native runtime is Linux/X11/GLX. Windows 11 package support is not available yet.
+- Each selected aircraft uses the same saved-base and no-relocation rules.
+- The native runtime supports Linux/X11 and Windows. See the [installation instructions](../README.md#installation).

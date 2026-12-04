@@ -195,7 +195,8 @@ bool AsyncTerrainStreamer::init(const PackReader *pack, int worker_count, OrthoF
         staging_[i].state.store(StageState::FREE, std::memory_order_relaxed);
     }
 
-    fade_epoch_sec_ = PlatformWindow::now_sec();
+    transition_time_ = 0.0;
+    last_frame_wall_sec_ = PlatformWindow::now_sec();
     stop_.store(false);
     int nw = (worker_count > 0) ? std::clamp(worker_count, 1, 10) : 3;
     for (int i = 0; i < nw; i++) {
@@ -540,12 +541,15 @@ void AsyncTerrainStreamer::refine_online_pages(double now_sec) {
         // Refresh arriving PNOA tiles without letting rebuilt resident
         // pages occupy the workers needed for new terrain ahead.
         const bool loading_terrain = missing_pages >= 16;
-        const int max_refreshes = loading_terrain ? 1 : 12;
+        const int max_refreshes = loading_terrain ? 1 : 4;
         if (loading_terrain) next_imagery_refine_sec_ = now_sec + 0.45;
         int queued = 0;
         for (const auto &request : candidates) {
             if (inflight_active_.contains(request.key)) continue;
-            queue_request(pending_reqs_, pending_req_heap_, request.key, request.priority);
+            uint64_t h = (request.key ^ (request.key >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            h = (h ^ (h >> 27)) * 0x94d049bb133111ebULL;
+            const float jitter = 0.88f + static_cast<float>((h >> 32) & 0xFFFFu) * (0.24f / 65535.0f);
+            queue_request(pending_reqs_, pending_req_heap_, request.key, request.priority * jitter);
             pending_req_frame_[request.key] = cur_frame_;
             if (++queued == max_refreshes) break;
         }
@@ -719,7 +723,12 @@ void AsyncTerrainStreamer::cancel_async_transition() {
     pending_key_to_slot_.clear();
 }
 
-void AsyncTerrainStreamer::begin_frame(uint64_t frame_idx) {
+void AsyncTerrainStreamer::begin_frame(uint64_t frame_idx, bool fixed_capture) {
+    const double now = PlatformWindow::now_sec();
+    // Keep visual transitions running while paused. A long render stall must
+    // not consume a page's entire fade between two displayed frames.
+    transition_time_ += fixed_capture ? 1.0 / 60.0 : std::clamp(now - last_frame_wall_sec_, 0.0, 1.0 / 30.0);
+    last_frame_wall_sec_ = now;
     cur_frame_ = frame_idx;
     uploads_this_frame_ = 0;
 
@@ -798,13 +807,23 @@ int AsyncTerrainStreamer::find_resident(uint64_t key, float now_sec, float *out_
         if (slots_[idx].first_drawn_time_sec < -5.0f) {
             *out_fade = 1.0f;
         } else {
-            const float wall_t = static_cast<float>(PlatformWindow::now_sec() - fade_epoch_sec_);
+            const float wall_t = static_cast<float>(transition_time_);
             if (slots_[idx].first_drawn_time_sec < 0.0f && touch_lru) {
                 slots_[idx].first_drawn_time_sec = wall_t;
             }
             const float ref_t = (slots_[idx].first_drawn_time_sec >= 0.0f) ? slots_[idx].first_drawn_time_sec : wall_t;
             float t = std::clamp((wall_t - ref_t) / std::max(0.05f, slots_[idx].fade_dur_sec), 0.0f, 1.0f);
-            *out_fade = t * t * (3.0f - 2.0f * t);
+            float smooth_t = t * t * (3.0f - 2.0f * t);
+            if (slots_[idx].imagery_fade_only) {
+                if (t >= 1.0f) {
+                    slots_[idx].imagery_fade_only = false;
+                    *out_fade = 1.0f;
+                } else {
+                    *out_fade = -std::max(0.002f, smooth_t);
+                }
+            } else {
+                *out_fade = smooth_t;
+            }
         }
     }
     return idx;
@@ -912,9 +931,10 @@ int AsyncTerrainStreamer::allocate_cache_slice(
     slots_[victim].last_used_frame = cur_frame_;
     slots_[victim].ready_time_sec = instant_fade ? -10.0f : now_sec;
     slots_[victim].first_drawn_time_sec = instant_fade ? -10.0f : -1.0f;
-    slots_[victim].fade_dur_sec = 0.42f + static_cast<float>(fh) * (0.26f / 65535.0f);
+    slots_[victim].fade_dur_sec = 0.68f + static_cast<float>(fh) * (0.44f / 65535.0f);
     slots_[victim].last_importance = 0.0f;
     slots_[victim].pinned = (qk.lod <= 2);
+    slots_[victim].imagery_fade_only = false;
     slots_[victim].imagery = {};
     target_map[key] = victim;
     return victim;
@@ -942,7 +962,7 @@ void AsyncTerrainStreamer::pump_gpu_uploads(float now_sec, int max_uploads, doub
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     const uint64_t act_gen = active_gen_.load(std::memory_order_acquire);
     const uint64_t pend_gen = pending_gen_.load(std::memory_order_acquire);
-    const float wall_fade_t = (now_sec < 0.0f) ? -10.0f : static_cast<float>(t0 - fade_epoch_sec_);
+    const float wall_fade_t = (now_sec < 0.0f) ? -10.0f : static_cast<float>(transition_time_);
 
     int ready_slots[NUM_STAGING]{};
     int ready_count = 0;
@@ -972,8 +992,12 @@ void AsyncTerrainStreamer::pump_gpu_uploads(float now_sec, int max_uploads, doub
         const bool is_pending = (pend_gen != 0 && sgen == pend_gen);
 
         uint64_t key = staging_[i].key;
+        auto &target_map = is_pending ? pending_key_to_slot_ : key_to_slot_;
+        auto prev_it = target_map.find(key);
+        const bool already_resident = (prev_it != target_map.end());
+        const int old_zoom = already_resident ? slots_[prev_it->second].imagery.target_zoom : 0;
         int slice = allocate_cache_slice(
-            key, wall_fade_t, sgen, is_pending ? pending_key_to_slot_ : key_to_slot_, is_pending);
+            key, wall_fade_t, sgen, target_map, is_pending);
 
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, staging_[i].pbo);
         glTextureSubImage3D(height_arr_, 0, 0, 0, slice, HEIGHT_N, HEIGHT_N, 1, GL_RED, GL_FLOAT, reinterpret_cast<const void *>(layout_.height));
@@ -994,6 +1018,12 @@ void AsyncTerrainStreamer::pump_gpu_uploads(float now_sec, int max_uploads, doub
 
         slots_[slice].imagery = staging_[i].imagery;
         slots_[slice].last_imagery_upload_sec = t0;
+        if (already_resident && !is_pending && old_zoom <= 15 && staging_[i].imagery.target_zoom >= 16) {
+            uint32_t fh = static_cast<uint32_t>((key * 2654435761ULL) >> 16) & 0xFFFFu;
+            slots_[slice].first_drawn_time_sec = -1.0f;
+            slots_[slice].fade_dur_sec = 0.58f + static_cast<float>(fh) * (0.34f / 65535.0f);
+            slots_[slice].imagery_fade_only = true;
+        }
         staging_[i].fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         staging_[i].state.store(StageState::UPLOADING, std::memory_order_release);
 

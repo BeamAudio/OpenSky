@@ -243,7 +243,14 @@ void FlightModel::apply_controls() {
         ? (kIdleThrottleStop + (1.0 - kIdleThrottleStop) * raw_throttle)
         : raw_throttle;
     fcs->SetThrottleCmd(0, eff_throttle * std::clamp(engine_.power_multiplier, 0.0, 1.0));
-    fcs->SetMixtureCmd(0, std::clamp(controls_.mixture, 0.0, 1.0));
+    double mixture = controls_.mixture;
+    if (engine_.pressure_compensated_mixture) {
+        // Match FGPiston's pressure correction to preserve the commanded
+        // equivalence ratio through climbs and changes in QNH.
+        constexpr double standard_pressure_psf = 2116.2166;
+        mixture *= impl_->exec.GetAtmosphere()->GetPressure() / standard_pressure_psf;
+    }
+    fcs->SetMixtureCmd(0, std::clamp(mixture, 0.0, 1.0));
     fcs->SetDfCmd(std::clamp(controls_.flaps, 0.0, 1.0));
     fcs->SetLBrake(std::clamp(controls_.brake_left, 0.0, 1.0));
     fcs->SetRBrake(std::clamp(controls_.brake_right, 0.0, 1.0));
@@ -277,7 +284,12 @@ void FlightModel::apply_engine() {
     propulsion->GetTank(1)->SetContents(engine_.right_fuel_gal * 6.0);
     const bool permit = engine_.running && !engine_.fuel_starved && engine_.magnetos != 0;
     impl_->piston->SetStarved(engine_.fuel_starved);
-    if (permit && !impl_->piston->GetRunning()) propulsion->InitRunning(0);
+    if (permit && !impl_->piston->GetRunning()) {
+        impl_->piston->SetRunning(true);
+        const double idle_rpm = std::clamp(engine_.idle_rpm, 400.0, 2500.0);
+        const double prop_rpm = 1.2 * idle_rpm / std::max(0.1, impl_->prop->GetGearRatio());
+        impl_->prop->SetRPM(prop_rpm);
+    }
     if (!permit && !engine_.starter) impl_->piston->SetRunning(false);
     propulsion->SetMagnetos(engine_.magnetos == 4 ? 3 : engine_.magnetos);
     propulsion->SetStarter(engine_.starter);
@@ -315,9 +327,21 @@ bool FlightModel::initialize(double lat_deg, double lon_deg, double altitude_m, 
             ic->SetVcalibratedKtsIC(std::max(5.0, cas_kt));
             ic->SetClimbRateFpmIC(0);
         }
+        if (!exec.RunIC()) return false;
+        // JSBSim's initial-condition pass resets the propulsion and FCS state.
+        // Apply the package's live state after it so an airborne spawn actually
+        // starts with its requested engine, ignition, throttle, and surfaces.
         apply_engine();
         apply_controls();
-        return exec.RunIC();
+        if (!on_ground && engine_.running && !engine_.fuel_starved && engine_.magnetos != 0) {
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                if (!exec.Run()) return false;
+                if (impl_->piston->GetRunning()) break;
+                apply_engine();
+                apply_controls();
+            }
+        }
+        return true;
     };
 
     try {
@@ -458,6 +482,7 @@ void FlightModel::read_state() {
     state_.density_alt_ft = atmo->GetDensityAltitude();
     state_.weight_lb = exec.GetMassBalance()->GetWeight();
     state_.rpm = impl_->prop->GetRPM();
+    state_.engine_rpm = impl_->prop->GetEngineRPM();
     state_.thrust_n = impl_->piston->GetThrust() * lbf_to_n;
     state_.shaft_hp = impl_->piston->GetPowerAvailable() / ft_lbf_per_sec_per_hp;
     state_.fuel_flow_gph = impl_->piston->GetFuelFlowRateGPH();

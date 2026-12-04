@@ -470,8 +470,10 @@ int main(int argc, char **argv) {
     bool cloud_stability_qa = false;
     bool cockpit_qa = false;
     bool promo_only = false;
+    bool scenic_stills = false;
     bool promo_video = false;
     std::string promo_clip;
+    int promo_seconds = 0;
     bool weather_model_video = false;
     std::string weather_map_timelapse_dir;
     std::string weather_map_export_dir;
@@ -480,6 +482,7 @@ int main(int argc, char **argv) {
     bool regional_weather_timelapse = false;
     bool paired_weather_timelapse = false;
     bool portrait_promo = false;
+    bool lossless_promo_frames = false;
     int weather_video_seconds = 30;
     std::string weather_video_location = "pyrenees";
     bool season_qa = false;
@@ -526,6 +529,7 @@ int main(int argc, char **argv) {
         else if (a == "--outlook-check") runtime_check = outlook_check = true;
         else if (a == "--bench-only") bench_only = true;
         else if (a == "--promo-only") promo_only = true;
+        else if (a == "--scenic-stills") scenic_stills = true;
         else if (a == "--promo-video") promo_video = true;
         else if (a == "--promo-clip" && i + 1 < argc) promo_clip = argv[++i];
         else if (a == "--weather-map-timelapse" && i + 1 < argc) weather_map_timelapse_dir = argv[++i];
@@ -569,7 +573,15 @@ int main(int argc, char **argv) {
                 return 2;
             }
         }
+        else if (a == "--promo-seconds" && i + 1 < argc) {
+            promo_seconds = std::atoi(argv[++i]);
+            if (promo_seconds < 10 || promo_seconds > 120) {
+                std::fprintf(stderr, "[PROMO] --promo-seconds expects 10 through 120\n");
+                return 2;
+            }
+        }
         else if (a == "--portrait-promo") portrait_promo = true;
+        else if (a == "--lossless-promo-frames") lossless_promo_frames = true;
         else if (a == "--debug-overlays") debug_overlays = true;
         else if (a == "--weather-model-debug") weather_model_debug = true;
         else if (a == "--no-audio") no_audio = true;
@@ -652,7 +664,7 @@ int main(int argc, char **argv) {
             }
         }
     }
-    if (promo_video || !promo_clip.empty() || weather_model_video) promo_only = true;
+    if (promo_video || scenic_stills || !promo_clip.empty() || weather_model_video) promo_only = true;
     if (promo_only && autotest_dir.empty()) {
         std::fprintf(stderr, "[PROMO-QA] --promo-only and --promo-video require --autotest <output-directory>\n");
         return 2;
@@ -712,6 +724,19 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "[PROFILE] Unable to open output directory %s\n", trace_dir.c_str());
         return 1;
     }
+    const auto aircraft_roots = std::vector<std::filesystem::path>{
+        std::filesystem::path(root) / "game/aircraft",
+        graphics_settings_path().parent_path() / "aircraft"
+    };
+    auto aircraft_catalog = discover_aircraft_packages(aircraft_roots);
+    for (const auto &warning : aircraft_catalog.warnings)
+        std::fprintf(stderr, "[AIRCRAFT] Skipping package: %s\n", warning.c_str());
+    if (list_aircraft) {
+        for (const auto &item : aircraft_catalog.packages)
+            std::printf("%s\t%s\t%s\n", item.id.c_str(), item.name.c_str(), item.systems_profile.c_str());
+        return aircraft_catalog.packages.empty() ? 1 : 0;
+    }
+
     PackReader pack;
     if (!pack.load_packs_dirs(packs_dirs, only_region ? req_region : "", req_region)) {
         if (interactive_run) {
@@ -753,7 +778,11 @@ int main(int argc, char **argv) {
     GraphicsSettings graphics_settings = load_graphics_settings();
     if (graphics_profile_override >= 0) apply_graphics_profile(graphics_settings, graphics_profile_override);
     if (promo_only) {
-        if (promo_clip == "engine_load_balancing") {
+        if (scenic_stills) {
+            apply_graphics_profile(graphics_settings, 2);
+            graphics_settings.terrain_lod_percent = 450;
+            graphics_profile_override = 2;
+        } else if (promo_clip == "engine_load_balancing") {
             // Start in Ultra (F3) to expose heavy urban GPU load before switching live to High (F2) & Balanced (F1)!
             apply_graphics_profile(graphics_settings, 2);
             graphics_settings.fps_limit = 60;
@@ -768,29 +797,21 @@ int main(int argc, char **argv) {
         }
     }
     if (windshield_fx_override >= 0) graphics_settings.windshield_fx_quality = windshield_fx_override;
-    const auto profile_file = interactive_run
+    const auto legacy_profile_file = interactive_run
         ? graphics_settings_path().parent_path() / "fleet.ini" : std::filesystem::path{};
-    const auto aircraft_roots = std::vector<std::filesystem::path>{
-        std::filesystem::path(root) / "game/aircraft",
-        graphics_settings_path().parent_path() / "aircraft"
+    FleetProfile legacy_profile;
+    const auto legacy_status = read_fleet_profile(legacy_profile_file, legacy_profile);
+    const auto find_aircraft = [&](const std::string &id) {
+        return std::find_if(aircraft_catalog.packages.begin(), aircraft_catalog.packages.end(),
+            [&](const AircraftPackage &item) { return item.id == id; });
     };
-    auto aircraft_catalog = discover_aircraft_packages(aircraft_roots);
-    for (const auto &warning : aircraft_catalog.warnings)
-        std::fprintf(stderr, "[AIRCRAFT] Skipping package: %s\n", warning.c_str());
-    if (list_aircraft) {
-        for (const auto &item : aircraft_catalog.packages)
-            std::printf("%s\t%s\t%s\n", item.id.c_str(), item.name.c_str(), item.systems_profile.c_str());
-        return aircraft_catalog.packages.empty() ? 1 : 0;
-    }
     std::string selected_aircraft_id = req_aircraft;
-    if (selected_aircraft_id.empty() && !profile_file.empty()) {
-        FleetProfile saved_profile;
-        if (read_fleet_profile(profile_file, saved_profile) == ProfileLoad::Loaded)
-            selected_aircraft_id = saved_profile.aircraft_id_;
+    if (selected_aircraft_id.empty() && legacy_status == ProfileLoad::Loaded &&
+        find_aircraft(legacy_profile.aircraft_id_) != aircraft_catalog.packages.end()) {
+        selected_aircraft_id = legacy_profile.aircraft_id_;
     }
     if (selected_aircraft_id.empty()) selected_aircraft_id = "c172s";
-    const auto selected_aircraft = std::find_if(aircraft_catalog.packages.begin(), aircraft_catalog.packages.end(),
-        [&](const AircraftPackage &item) { return item.id == selected_aircraft_id; });
+    const auto selected_aircraft = find_aircraft(selected_aircraft_id);
     if (selected_aircraft == aircraft_catalog.packages.end()) {
         std::string msg = "Aircraft package '" + selected_aircraft_id + "' is not installed. Expected under game/aircraft or " +
                           graphics_settings_path().parent_path().string() + "/aircraft.";
@@ -799,6 +820,10 @@ int main(int argc, char **argv) {
         return 1;
     }
     const AircraftPackage aircraft_package = *selected_aircraft;
+    const bool preserve_factory_path = aircraft_package.id == "c172s" &&
+        (legacy_status != ProfileLoad::Loaded || legacy_profile.aircraft_id_ == "c172s");
+    const auto profile_file = legacy_profile_file.empty() || preserve_factory_path ? legacy_profile_file
+        : legacy_profile_file.parent_path() / "aircraft-profiles" / ("pack-" + aircraft_package.id) / "fleet.ini";
     if ((promo_only || !promo_clip.empty()) && !ortho_explicit) {
         init_online = OnlineOrthoProvider::PNOA;
         graphics_settings.terrain_streaming = true;
@@ -845,8 +870,8 @@ int main(int argc, char **argv) {
 
     const bool iberia_map_capture = promo_clip == "weather_iberia_map_035";
     const bool landscape_ui_promo = promo_clip == "world_menu_ui" || iberia_map_capture;
-    const int output_w = !topdown_dir.empty() ? 1024 : (portrait_promo && !landscape_ui_promo ? 1080 : GAME_OUTPUT_W);
-    const int output_h = !topdown_dir.empty() ? 1024 : (portrait_promo && !landscape_ui_promo ? 1920 : GAME_OUTPUT_H);
+    const int output_w = scenic_stills ? 3840 : (!topdown_dir.empty() ? 1024 : (portrait_promo && !landscape_ui_promo ? 1080 : GAME_OUTPUT_W));
+    const int output_h = scenic_stills ? 2160 : (!topdown_dir.empty() ? 1024 : (portrait_promo && !landscape_ui_promo ? 1920 : GAME_OUTPUT_H));
     const auto display_mode = profile_windowed ? DisplayMode::Windowed : static_cast<DisplayMode>(graphics_settings.display_mode);
     if (!win.create(profile_windowed ? "OpenSky Performance Preview" : "OpenSky VFR Simulator", output_w, output_h,
                     display_mode, !(promo_only || offscreen), profile_windowed)) {
@@ -980,7 +1005,7 @@ int main(int argc, char **argv) {
     // An empty path gives scripted runs an in-memory profile with no read/write access.
     if ((interactive || !airport_qa_dir.empty() || !world_qa_png.empty() || !weather_map_timelapse_dir.empty() || !promo_clip.empty()) &&
         !frontend.init(pack, root + "/sim_engine/shaders", root + "/game/assets", profile_file,
-                       aircraft_package)) return 1;
+                       aircraft_package, legacy_profile_file)) return 1;
     auto show_loading = [&](const char *title, const char *stage, float progress01) {
         if (!interactive) return;
         frontend.draw_loading_screen(ac_hud, win.width(), win.height(), title, stage, progress01);
@@ -1116,6 +1141,9 @@ int main(int argc, char **argv) {
     profiler.startup_stage("terrain_coarse_prewarm");
 
     double sim_time = 0.0;
+    double last_scenery_wind_time = -1.0;
+    Vec2 scenery_wind_en{};
+    float scenery_rain_mm_hr = 0.0f;
     uint64_t frame_idx = 1;
     struct AsyncPrepareResult {
         std::shared_ptr<const PackReader::WorldFrame> frame;
@@ -1344,6 +1372,7 @@ int main(int argc, char **argv) {
     float promo_cdlod_debug_alpha = 0.0f;
     std::vector<QuadKey> promo_resident_keys;
 
+    bool scenic_preparing = false;
     auto render_one_frame = [&](bool draw_hud, int max_new_tree_cells = 1, const std::string &save_png = "", float fov_deg = 50.0f, bool replay_hud = false, bool weather_model_overlay = false) {
         frame_idx++;
         profiler.start_frame(frame_idx, quality);
@@ -1353,7 +1382,7 @@ int main(int argc, char **argv) {
         const bool adaptive = quality == 0 && (render_settings.fps_limit == 60 || (quick_profile && !fixed_profile)) &&
                               (interactive_run || promo_clip == "engine_load_balancing" || (quick_profile && !fixed_profile));
         const double pkg_temp_c = adaptive ? FlightProfiler::sample_package_temp_c() : -1.0;
-        const int eff_pixel_pct = frame_budget.start(adaptive, render_settings.pixel_percent,
+        const int eff_pixel_pct = frame_budget.start(adaptive, scenic_preparing ? 45 : render_settings.pixel_percent,
                                                      PlatformWindow::now_sec(), frame_idx,
                                                      last_cpu_work_ms, last_queued_jobs, pkg_temp_c);
         const FlightBudgetDecision &budget_dec = frame_budget.decision();
@@ -1400,7 +1429,21 @@ int main(int argc, char **argv) {
         profiler.cpu_end(FlightProfiler::Prepare, prepare_start);
         const LocalAirSample &air_now = ac_hud.last_air();
         const Vec2 local_wind_en{static_cast<float>(air_now.wind_east_mps), static_cast<float>(air_now.wind_north_mps)};
-        streamer.begin_frame(frame_idx);
+        const auto surface_air = quality == 2 ? reg_atmo.sample_published_at(lat, lon, cam_ground + 10.0) : std::nullopt;
+        const auto &scenery_air = surface_air ? *surface_air : air_now;
+        const Vec2 scenery_wind_target{static_cast<float>(scenery_air.wind_east_mps), static_cast<float>(scenery_air.wind_north_mps)};
+        const float scenery_rain_target = static_cast<float>(scenery_air.precipitation_mm_hr) * (1.0f - scenery_air.snow_factor);
+        const double wind_dt = sim_time - last_scenery_wind_time;
+        if (last_scenery_wind_time < 0.0 || wind_dt < 0.0) {
+            scenery_wind_en = scenery_wind_target;
+            scenery_rain_mm_hr = scenery_rain_target;
+        } else {
+            const float blend = static_cast<float>(-std::expm1(-wind_dt / 1.2));
+            scenery_wind_en = scenery_wind_en + (scenery_wind_target - scenery_wind_en) * blend;
+            scenery_rain_mm_hr = std::lerp(scenery_rain_mm_hr, scenery_rain_target, blend);
+        }
+        last_scenery_wind_time = sim_time;
+        streamer.begin_frame(frame_idx, promo_only);
         streamer.refine_online_pages(PlatformWindow::now_sec());
         // Frame-time-budgeted upload cap; drains PBO staging smoothly without frame stalls.
         const int res_n = streamer.resident_pages();
@@ -1566,11 +1609,11 @@ int main(int argc, char **argv) {
             sky_clouds.atmo().sun_dir,
             sky_clouds.atmo().haze_cool, sky_clouds.atmo().haze_warm,
             sky_clouds.atmo().haze_density, sky_clouds.atmo().cloud_cov,
-            static_cast<float>(sim_time), local_wind_en, sky_clouds.refl_env_tex(), quality,
+            static_cast<float>(sim_time), scenery_wind_en, sky_clouds.refl_env_tex(), quality,
             reg_atmo.weather().season, reg_atmo.weather().snowline_m,
             render_settings.terrain_lod_percent, grass_zone, terrain_wx_env,
             eff_terrain_q, eff_veg_q, budget_dec.terrain_lod_scale, promo_cdlod_debug_alpha,
-            objects.sun_shadow_tex(), &objects.sun_shadow_vp(), objects.sun_shadow_bounds()
+            objects.sun_shadow_tex(), &objects.sun_shadow_vp(), objects.sun_shadow_bounds(), scenery_rain_mm_hr
         );
         profiler.end(FlightProfiler::Terrain);
         const double t_p2 = PlatformWindow::now_sec();
@@ -1595,8 +1638,9 @@ int main(int argc, char **argv) {
                 vegetation.update_around(pack, lat, lon, static_cast<float>(cam_agl), eff_veg_q, cam_fwd.x, -cam_fwd.z);
                 vegetation.draw(
                     vp, Vec3{static_cast<float>(cam_e), static_cast<float>(cam_alt), static_cast<float>(cam_n)},
-                    sky_clouds.atmo(), static_cast<float>(cam_agl), static_cast<float>(sim_time),
-                    local_wind_en, reg_atmo.weather().season, reg_atmo.weather().snowline_m, eff_veg_q,
+                    sky_clouds.atmo(), static_cast<float>(cam_agl),
+                    static_cast<float>(std::fmod(sim_time * 1.1, 2.0 * PI_D)),
+                    streamer.transition_time(), scenery_wind_en, reg_atmo.weather().season, reg_atmo.weather().snowline_m, eff_veg_q,
                     budget_dec.veg_density_scale, objects.mtn_gi_tex(), objects.mtn_gi_bounds(),
                     quality == 2 ? objects.dem_tex() : 0, objects.dem_bounds(),
                     &frustum
@@ -1982,6 +2026,21 @@ int main(int argc, char **argv) {
         } else if (req_region == "es_catalonia_pyrenees") {
             route("taull_low", 42.52120, 0.84910, 170.0, 245.0);
             route("la_seu_valley", 42.3411, 1.4301, 290.0, 72.0);
+        } else if (req_region == "es_navarra_euskadi") {
+            route("bilbao_guggenheim", 43.2687, -2.9340, 220.0, 285.0);
+            route("pamplona_core", 42.8197, -1.6413, 200.0, 310.0);
+        } else if (req_region == "es_picos_europa") {
+            route("santander_bay", 43.4692, -3.7662, 220.0, 245.0);
+            route("picos_covadonga", 43.3085, -5.0538, 280.0, 210.0);
+        } else if (req_region == "es_galicia") {
+            route("vigo_ria", 42.2400, -8.7200, 240.0, 20.0);
+            route("santiago_core", 42.8806, -8.5446, 200.0, 340.0);
+        } else if (req_region == "es_castilla_y_leon") {
+            route("segovia_alcazar", 40.9500, -4.1250, 220.0, 280.0);
+            route("burgos_cathedral", 42.3408, -3.7044, 220.0, 260.0);
+        } else if (req_region == "es_aragon_south") {
+            route("teruel_mudejar", 40.3430, -1.1074, 210.0, 300.0);
+            route("albarracin_valley", 40.4068, -1.4427, 220.0, 260.0);
         } else {
             route("pyrenees", 42.53131, 0.47676, 120.0, 160.0);
             route("zaragoza", 41.6420, -0.8920, 260.0, 28.0);
@@ -2571,8 +2630,14 @@ int main(int argc, char **argv) {
                 nspain::meters_per_degree(lat, metres_lat, metres_lon);
                 const double azimuth = (hdg - look_yaw) * DEG2RAD_D;
                 const double forward_m = std::max(220.0, agl * 2.0);
-                pack.set_online_camera(lat + std::cos(azimuth) * forward_m / metres_lat,
-                                       lon + std::sin(azimuth) * forward_m / metres_lon);
+                const double focus_lat = lat + std::cos(azimuth) * forward_m / metres_lat;
+                const double focus_lon = lon + std::sin(azimuth) * forward_m / metres_lon;
+                pack.set_online_camera(focus_lat, focus_lon);
+                if (scenic_stills) {
+                    pack.prefetch_online_box(focus_lat, focus_lon, 4200.0, 14);
+                    pack.prefetch_online_box(focus_lat, focus_lon, 2300.0, 16);
+                    pack.prefetch_online_box(focus_lat, focus_lon, 1100.0, 18);
+                }
             }
             ac_hud.reset_flight(lat, lon, gnd + agl, hdg, ias_kt, false);
             // Ordinary QA shots share one region anchor. Promo shots move
@@ -2598,13 +2663,15 @@ int main(int argc, char **argv) {
             const int warm_frames = cockpit_qa ? 5 : (promo_only ? 20 : 14);
             const double warm_started = PlatformWindow::now_sec();
             const bool wants_z20 = pack.online_provider() == OnlineOrthoProvider::PNOA && agl <= 1150.0;
-            const double promo_wait_sec = wants_z20 ? 35.0 : 7.0;
+            const double promo_wait_sec = scenic_stills ? 115.0 : (wants_z20 ? 35.0 : 7.0);
             bool imagery_ready = false;
+            scenic_preparing = scenic_stills;
             for (int w = 0; !win.should_close() && (promo_only || w < warm_frames); w++) {
                 win.poll_events();
                 step_flight(1.0 / 60.0);
                 capture_frame(1.0 / 60.0, draw_hud, 128, "", 50.0f, weather_model_overlay);
                 if (cockpit_qa) streamer.flush_pending_sync(4, 0.12);
+                else if (scenic_stills) streamer.flush_pending_sync(48, 0.12);
                 else if (promo_only) streamer.flush_pending_sync(16, 0.035);
                 else streamer.flush_pending_sync(24, 0.25);
                 if (promo_only) {
@@ -2613,11 +2680,18 @@ int main(int argc, char **argv) {
                     imagery_ready = !wants_z20 ||
                         (target_tiles > 0 && ready.z20_tiles_ready * 100 >= target_tiles * 98);
                     const double elapsed = PlatformWindow::now_sec() - warm_started;
+                    if (scenic_stills) {
+                        const auto detail = terrain.last_stats();
+                        const int fine_nodes = detail.visible_by_lod[7] + detail.visible_by_lod[8] +
+                                               detail.visible_by_lod[9];
+                        imagery_ready = fine_nodes >= 14 && detail.max_active_lod >= 8;
+                    }
                     if (elapsed >= promo_wait_sec ||
                         (w + 1 >= warm_frames && elapsed >= 5.0 && imagery_ready &&
-                         terrain.last_stats().max_active_lod >= (wants_z20 ? 9 : 7))) break;
+                         (scenic_stills || terrain.last_stats().max_active_lod >= (wants_z20 ? 9 : 7)))) break;
                 }
             }
+            scenic_preparing = false;
             if (win.should_close()) return;
             if (promo_only) profiler.set_scene(fname);
             const std::string p = save_capture ? autotest_dir + "/" + fname : std::string{};
@@ -2681,6 +2755,31 @@ int main(int argc, char **argv) {
                     render_one_frame(false, 1, autotest_dir + filename);
                 }
             }
+            profiler.finish();
+            return win.should_close() ? 1 : 0;
+        }
+
+        if (scenic_stills) {
+            season_override = 2;
+            reg_atmo.set_season(2);
+            reg_atmo.set_manual_weather_override(true);
+            reg_atmo.set_regime(WindRegime::PYRENEAN_THERMAL);
+            tod_slot = 7;
+            wx_advance = 0.22f;
+            snap("ultra-benasque.png", 42.5892, 0.5193, 560.0, 20.0, -2.0, 1,
+                 0.0, -6.0f, -8.0f, 7.0, 0.0, false);
+            tod_slot = 5;
+            wx_advance = 0.20f;
+            snap("ultra-la-seu-durgell.png", 42.3370, 1.4240, 520.0, 76.0, -2.0, 1,
+                 0.0, 6.0f, -11.0f, -6.0, 0.0, false);
+            tod_slot = 6;
+            wx_advance = 0.25f;
+            snap("ultra-picos-de-europa.png", 43.2260, -4.8420, 650.0, 142.0, -2.0, 1,
+                 0.0, 8.0f, -7.0f, -10.0, 0.0, false);
+            tod_slot = 8;
+            wx_advance = 0.24f;
+            snap("ultra-ria-de-vigo.png", 42.2202, -8.7840, 570.0, 323.0, -2.0, 1,
+                 0.0, 12.0f, -9.0f, 6.0, 0.0, false);
             profiler.finish();
             return win.should_close() ? 1 : 0;
         }
@@ -2943,7 +3042,8 @@ int main(int argc, char **argv) {
 
                 auto next_frame_path = [&] {
                     char fp[512];
-                    std::snprintf(fp, sizeof(fp), "%s/frame_%05d.ppm", frames_dir.string().c_str(), video_frame++);
+                    std::snprintf(fp, sizeof(fp), "%s/frame_%05d.%s", frames_dir.string().c_str(), video_frame++,
+                                  lossless_promo_frames ? "png" : "ppm");
                     return std::string(fp);
                 };
                 auto save_sim_frame = [&](bool draw_hud_flag = false, bool wx_overlay = false) {
@@ -2976,6 +3076,7 @@ int main(int argc, char **argv) {
                 reg_atmo.set_manual_weather_override(cloud_manual_capture ||
                     (promo_clip != "engine_weather_cloud_terrain" &&
                      promo_clip != "regional_scenery_035" && promo_clip != "release_036" &&
+                     promo_clip != "release_037" && promo_clip != "northern_spain_10" &&
                      !catalan_scenery_capture && !weather_release_capture));
 
                 if (weather_overhead_capture) {
@@ -3360,6 +3461,117 @@ int main(int argc, char **argv) {
                             push_audio(false);
                         }
                         std::printf("[PROMO-036] %s | %s used=%d | total=%d frames\n",
+                                    shot.name, pack.online_provider_name(), pack.online_tiles_used(), video_frame);
+                    }
+                } else if (promo_clip == "release_037" || promo_clip == "northern_spain_10") {
+                    struct Shot037 {
+                        const char *name;
+                        double lat, lon, heading, agl;
+                        float chase_dist, yaw0, yaw1, pitch0, pitch1;
+                        int frames;
+                    };
+                    static constexpr Shot037 kShots037[] = {
+                        {"Zaragoza — Ebro River", 41.65690, -0.87870,  35.0, 500.0, 11.5f,  20.0f, -18.0f, -18.0f, -18.0f, 3000},
+                    };
+                    static constexpr Shot037 kShotsNSpain[] = {
+                        {"Santander — Cantabria",         43.46917, -3.76621, 245.0, 500.0, 11.0f,  24.0f, -22.0f, -16.0f, -22.0f, 3000},
+                    };
+                    const bool is_nspain = (promo_clip == "northern_spain_10");
+                    const Shot037 *shots = is_nspain ? kShotsNSpain : kShots037;
+                    const size_t n_shots = is_nspain ? std::size(kShotsNSpain) : std::size(kShots037);
+                    // This promo showcases live regional weather. Remove the
+                    // autotest time-of-day defaults and keep the July 2026
+                    // simulation clock and dynamic atmosphere in control.
+                    season_override = -1; tod_slot = -1; wx_advance = 0.28f;
+                    reg_atmo.set_manual_weather_override(false);
+                    reg_atmo.set_season(-1);
+                    reg_atmo.set_slot(-1.0f);
+                    show_diagnostics = false;
+                    auto &st = ac_hud.state();
+                    for (size_t si = 0; si < n_shots; ++si) {
+                        Shot037 timed_shot = shots[si];
+                        if (promo_seconds > 0) {
+                            const int start = (si * promo_seconds * kVideoFps) / n_shots;
+                            const int end = ((si + 1) * promo_seconds * kVideoFps) / n_shots;
+                            timed_shot.frames = end - start;
+                        }
+                        const Shot037 &shot = timed_shot;
+                        if (!pack.find_region_at(shot.lat, shot.lon)) {
+                            std::fprintf(stderr, "[PROMO-037] No installed pack for %s (%.4f, %.4f)\n",
+                                         shot.name, shot.lat, shot.lon);
+                            return 1;
+                        }
+                        profiler.set_scene(std::string(shot.name) + " warmup");
+                        warm_scene(shot.lat, shot.lon, shot.agl, shot.heading, 450.0, true);
+                        const double altitude = pack.sample_elevation(shot.lat, shot.lon) + shot.agl;
+                        auto stage_shot = [&] {
+                            ac_hud.systems().reset_to_running_default();
+                            ac_hud.reset_flight(shot.lat, shot.lon, altitude, shot.heading, 78.0, false);
+                            st.paused = false;
+                            st.view_mode = 1;
+                            st.chase_dist_m = shot.chase_dist;
+                            st.look_pitch_deg = shot.pitch0;
+                            st.look_yaw_deg = shot.yaw0;
+                            sky_clouds.reset_temporal_history();
+                        };
+                        auto advance_shot = [&](int f) {
+                            const float u = f / float(shot.frames - 1);
+                            const float sm = u * u * (3.0f - 2.0f * u);
+                            st.look_yaw_deg = std::lerp(shot.yaw0, shot.yaw1, sm);
+                            st.look_pitch_deg = std::lerp(shot.pitch0, shot.pitch1, sm);
+                            step_physics_frame(0.0, 0.02, 0.56, 0.0);
+                        };
+                        stage_shot();
+                        for (int f = 0; f < shot.frames && !win.should_close(); ++f) {
+                            win.poll_events();
+                            advance_shot(f);
+                            if (f % 3 == 0 || f == shot.frames - 1)
+                                capture_frame(3.0 * kFrameDt, false, 96);
+                        }
+                        stage_shot();
+                        streamer.flush_pending_sync(96, 0.25);
+                        int quiet_frames = 0;
+                        StreamStats stream = streamer.stats();
+                        constexpr int fade_frames = 48;
+                        constexpr int max_settle_frames = 240;
+                        for (int f = 0; f < max_settle_frames && quiet_frames < fade_frames && !win.should_close(); ++f) {
+                            win.poll_events();
+                            capture_frame(kFrameDt, false, 96);
+                            streamer.flush_pending_sync(24, 0.04);
+                            const StreamStats current = streamer.stats();
+                            if (current.queued_jobs == 0 && current.total_uploads == stream.total_uploads)
+                                ++quiet_frames;
+                            else
+                                quiet_frames = 0;
+                            stream = current;
+                        }
+                        std::printf("[PROMO-037] %s | resident=%d queued=%d quiet=%d/%d lod=%d\n",
+                                    shot.name, stream.resident_pages, stream.queued_jobs, quiet_frames,
+                                    fade_frames, terrain.last_stats().max_active_lod);
+                        std::fflush(stdout);
+                        profiler.set_scene(shot.name);
+                        const double capture_start_sim_s = sim_time;
+                        for (int f = 0; f < shot.frames && !win.should_close(); ++f) {
+                            win.poll_events();
+                            advance_shot(f);
+                            const bool inside = aircraft_package.id == "p2002_sierra" &&
+                                f >= shot.frames * 3 / 10 && f < shot.frames * 6 / 10;
+                            const int shot_view = inside ? 0 : 1;
+                            if (st.view_mode != shot_view) {
+                                st.view_mode = shot_view;
+                                sky_clouds.reset_temporal_history();
+                            }
+                            if (inside) {
+                                st.look_yaw_deg = 0.0f;
+                                st.look_pitch_deg = -4.0f;
+                            }
+                            save_sim_frame();
+                            push_audio(inside);
+                        }
+                        std::printf("[PROMO-WX-WINDOW] location=%s source=%s start_sim_s=%.3f end_sim_s=%.3f frames=%d\n",
+                                    shot.name, weather_source_label(reg_atmo.model_source()),
+                                    capture_start_sim_s, sim_time, shot.frames);
+                        std::printf("[PROMO-037] %s | %s used=%d | total=%d frames\n",
                                     shot.name, pack.online_provider_name(), pack.online_tiles_used(), video_frame);
                     }
                 } else if (promo_clip == "galicia_coast") {

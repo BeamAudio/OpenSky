@@ -163,13 +163,8 @@ WorldObjects::~WorldObjects() {
     shutdown();
 }
 
-GLuint WorldObjects::load_tex2d(const std::string &path, bool srgb, bool repeat) {
-    int w = 0, h = 0, ch = 0;
-    unsigned char *pix = stbi_load(path.c_str(), &w, &h, &ch, 4);
-    if (!pix || w <= 0 || h <= 0) {
-        if (pix) stbi_image_free(pix);
-        return 0;
-    }
+GLuint WorldObjects::upload_rgba_tex2d(const uint8_t *pix, int w, int h, bool srgb, bool repeat) {
+    if (!pix || w <= 0 || h <= 0) return 0;
     int levels = 1;
     for (int m = std::max(w, h); m > 1; m >>= 1) levels++;
     GLuint tex = 0;
@@ -184,6 +179,17 @@ GLuint WorldObjects::load_tex2d(const std::string &path, bool srgb, bool repeat)
     glTextureParameteri(tex, GL_TEXTURE_WRAP_S, wrap);
     glTextureParameteri(tex, GL_TEXTURE_WRAP_T, wrap);
     glTextureParameterf(tex, GL_TEXTURE_MAX_ANISOTROPY, 4.0f);
+    return tex;
+}
+
+GLuint WorldObjects::load_tex2d(const std::string &path, bool srgb, bool repeat) {
+    int w = 0, h = 0, ch = 0;
+    unsigned char *pix = stbi_load(path.c_str(), &w, &h, &ch, 4);
+    if (!pix || w <= 0 || h <= 0) {
+        if (pix) stbi_image_free(pix);
+        return 0;
+    }
+    GLuint tex = upload_rgba_tex2d(pix, w, h, srgb, repeat);
     stbi_image_free(pix);
     return tex;
 }
@@ -267,7 +273,7 @@ constexpr float kCityCellM = 500.0f;
 constexpr float kDistantCityRadiusM = 10500.0f;
 constexpr size_t kDistantBuildingsPerCell = 72;
 
-bool overlaps_landmark(const BuildingRec &building, double metres_lon, double metres_lat) {
+bool overlaps_landmark(const PackReader &pack, const BuildingRec &building, double metres_lon, double metres_lat) {
     struct ExclZone { double lat, lon, rad_m; };
     static constexpr ExclZone kHeroExcl[] = {
         {41.6569, -0.8787,  68.0},
@@ -283,11 +289,23 @@ bool overlaps_landmark(const BuildingRec &building, double metres_lon, double me
         {41.88868, 3.18414, 18.0},
         {40.64498, 0.68695, 16.0},
     };
-    return std::any_of(std::begin(kHeroExcl), std::end(kHeroExcl), [&](const ExclZone &zone) {
+    const bool hit_builtin = std::any_of(std::begin(kHeroExcl), std::end(kHeroExcl), [&](const ExclZone &zone) {
         const double de = (building.lon - zone.lon) * metres_lon;
         const double dn = (building.lat - zone.lat) * metres_lat;
         return de * de + dn * dn < zone.rad_m * zone.rad_m;
     });
+    if (hit_builtin) return true;
+    for (const auto &reg : pack.regions()) {
+        if (!reg.style.loaded) continue;
+        for (const auto &lm : reg.style.landmarks) {
+            const double de = (building.lon - lm.lon) * metres_lon;
+            const double dn = (building.lat - lm.lat) * metres_lat;
+            if (de * de + dn * dn < static_cast<double>(lm.excl_radius_m) * static_cast<double>(lm.excl_radius_m)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 }
 
@@ -311,6 +329,12 @@ std::optional<WorldObjects::CityRegionData> WorldObjects::read_city_region(
         const double dn = dc.cn - cam_ln;
         const double d2 = de * de + dn * dn;
         if (d2 <= r2_max && dc.vert_count > 0 && dc.index_count > 0) {
+            const double ch_lat = cr.anchor_lat + dc.cn / cr.m_lat;
+            const double ch_lon = cr.anchor_lon + dc.ce / cr.m_lon;
+            if (const auto *owner = pack.find_region_at(ch_lat, ch_lon);
+                owner && owner->region_id != cr.region_id && !owner->city_path.empty()) {
+                continue;
+            }
             cands.push_back({i, d2, std::max(0.0, std::sqrt(d2) - dc.rad)});
         }
     }
@@ -372,6 +396,13 @@ std::optional<WorldObjects::CityRegionData> WorldObjects::read_city_region(
     data.macro_grid.reserve(512);
 
     const bool catalan = is_catalan_scenery_pack(cr.region_id);
+    const PackReader::LoadedRegion *style_reg = nullptr;
+    for (const auto &reg : pack.regions()) {
+        if (reg.region_id == cr.region_id && reg.style.loaded) {
+            style_reg = &reg;
+            break;
+        }
+    }
     size_t v_cur = 0, i_cur = 0;
     for (const Run &run : runs) {
         const auto &first_dc = cr.disk_chunks[run.first_ch];
@@ -391,10 +422,16 @@ std::optional<WorldObjects::CityRegionData> WorldObjects::read_city_region(
             const uint32_t local_first_idx = static_cast<uint32_t>(i_cur + (dc.first_index - first_dc.first_index));
             const int32_t local_base_v = static_cast<int32_t>(v_cur + (dc.base_vertex - first_dc.base_vertex));
             const uint32_t out_i = static_cast<uint32_t>(data.chunks.size());
-            const auto scenery = catalan ? catalan_scenery(cr.anchor_lat + dc.cn / cr.m_lat,
-                                                         cr.anchor_lon + dc.ce / cr.m_lon) : CatalanScenery::Default;
+            const double clat = cr.anchor_lat + dc.cn / cr.m_lat;
+            const double clon = cr.anchor_lon + dc.ce / cr.m_lon;
+            uint8_t scenery_u8 = 0;
+            if (style_reg) {
+                scenery_u8 = style_reg->style.resolve_scenery(clat, clon, dc.cy);
+            } else if (catalan) {
+                scenery_u8 = static_cast<uint8_t>(catalan_scenery(clat, clon));
+            }
             data.chunks.push_back({dc.is_urban, local_first_idx, dc.index_count, local_base_v,
-                                   dc.ce, dc.cy, dc.cn, dc.rad, static_cast<uint8_t>(scenery)});
+                                   dc.ce, dc.cy, dc.cn, dc.rad, scenery_u8});
             int32_t mx = static_cast<int32_t>(std::floor(dc.ce / 4000.0f));
             int32_t my = static_cast<int32_t>(std::floor(dc.cn / 4000.0f));
             data.macro_grid[pack_tc(mx, my)].push_back(out_i);
@@ -405,6 +442,23 @@ std::optional<WorldObjects::CityRegionData> WorldObjects::read_city_region(
 
     if (cr.primary_city && data.complete_radius_m < kDistantCityRadiusM)
         gather_distant_city(pack, cr, cam_le, cam_ln, data);
+    if (!cr.atlas_attempted && !cr.atlas_albedo_path.empty() && !data.vertices.empty()) {
+        auto decode_atlas = [](const std::string &path, CityRegionData::DecodedTex &dst) {
+            if (path.empty()) return;
+            int w = 0, h = 0, ch = 0;
+            unsigned char *pix = stbi_load(path.c_str(), &w, &h, &ch, 4);
+            if (pix && w > 0 && h > 0) {
+                dst.w = w;
+                dst.h = h;
+                dst.rgba.assign(pix, pix + static_cast<size_t>(w) * h * 4);
+            }
+            if (pix) stbi_image_free(pix);
+        };
+        decode_atlas(cr.atlas_albedo_path, data.atlas_alb_img);
+        decode_atlas(cr.atlas_normal_path, data.atlas_nrm_img);
+        decode_atlas(cr.atlas_orm_path, data.atlas_orm_img);
+        data.atlas_decoded = !data.atlas_alb_img.rgba.empty();
+    }
     return data;
 }
 
@@ -432,7 +486,7 @@ void WorldObjects::gather_distant_city(const PackReader &pack, const CityRegionG
         const auto cx = static_cast<int32_t>(std::floor(e / kCityCellM));
         const auto cy = static_cast<int32_t>(std::floor(n / kCityCellM));
         const int64_t key = pack_tc(cx, cy);
-        if (!cr.dense_cells.contains(key) || overlaps_landmark(b, cr.m_lon, cr.m_lat)) continue;
+        if (!cr.dense_cells.contains(key) || overlaps_landmark(pack, b, cr.m_lon, cr.m_lat)) continue;
         const float rank = std::min(b.width_m, 85.0f) * std::min(b.depth_m, 85.0f) * std::sqrt(b.height_m);
         cells[key].push_back({i, rank});
     }
@@ -464,11 +518,22 @@ void WorldObjects::gather_distant_city(const PackReader &pack, const CityRegionG
 
 void WorldObjects::publish_city_region(CityRegionGpu &cr, CityRegionData &&data,
                                        double le, double ln, GLuint vbo, GLuint ebo) {
-    unload_city_region_gpu(cr);
+    unload_city_region_gpu(cr, /*keep_atlas=*/true);
     cr.stream_le = le;
     cr.stream_ln = ln;
     cr.complete_radius_m = data.complete_radius_m;
     cr.gpu_streamed = true;
+    if (!cr.atlas_attempted && data.atlas_decoded) {
+        cr.atlas_attempted = true;
+        cr.atlas_alb = upload_rgba_tex2d(data.atlas_alb_img.rgba.data(), data.atlas_alb_img.w, data.atlas_alb_img.h, true);
+        if (!data.atlas_nrm_img.rgba.empty())
+            cr.atlas_nrm = upload_rgba_tex2d(data.atlas_nrm_img.rgba.data(), data.atlas_nrm_img.w, data.atlas_nrm_img.h, false);
+        if (!data.atlas_orm_img.rgba.empty())
+            cr.atlas_orm = upload_rgba_tex2d(data.atlas_orm_img.rgba.data(), data.atlas_orm_img.w, data.atlas_orm_img.h, false);
+        if (cr.atlas_alb) {
+            std::printf("[CITY-ATLAS] Loaded pack-bundled PBR atlas for %s\n", cr.region_id.c_str());
+        }
+    }
     if (data.vertices.empty()) return;
     if (!data.distant_buildings.empty()) {
         glCreateBuffers(1, &cr.distant_buffer);
@@ -496,11 +561,17 @@ void WorldObjects::publish_city_region(CityRegionGpu &cr, CityRegionData &&data,
                 (data.vertices.size() + data.indices.size() * sizeof(uint32_t)) / (1024.0 * 1024.0), cr.complete_radius_m);
 }
 
-void WorldObjects::unload_city_region_gpu(CityRegionGpu &cr) {
+void WorldObjects::unload_city_region_gpu(CityRegionGpu &cr, bool keep_atlas) {
     if (cr.vao) { glDeleteVertexArrays(1, &cr.vao); cr.vao = 0; }
     if (cr.vbo) { glDeleteBuffers(1, &cr.vbo); cr.vbo = 0; }
     if (cr.ebo) { glDeleteBuffers(1, &cr.ebo); cr.ebo = 0; }
     if (cr.distant_buffer) { glDeleteBuffers(1, &cr.distant_buffer); cr.distant_buffer = 0; }
+    if (!keep_atlas) {
+        if (cr.atlas_alb) { glDeleteTextures(1, &cr.atlas_alb); cr.atlas_alb = 0; }
+        if (cr.atlas_nrm) { glDeleteTextures(1, &cr.atlas_nrm); cr.atlas_nrm = 0; }
+        if (cr.atlas_orm) { glDeleteTextures(1, &cr.atlas_orm); cr.atlas_orm = 0; }
+        cr.atlas_attempted = false;
+    }
     cr.distant_cells.clear();
     cr.chunks.clear();
     cr.macro_grid.clear();
@@ -636,6 +707,10 @@ bool WorldObjects::load_baked_cities(const std::string &pack_dir) {
             cr.lat_max = reg.hdr.lat_max; cr.lon_max = reg.hdr.lon_max;
             cr.anchor_lat = reg.anchor_lat; cr.anchor_lon = reg.anchor_lon;
             cr.m_lat = reg.m_lat; cr.m_lon = reg.m_lon;
+            cr.atlas_albedo_path = reg.atlas_albedo_path;
+            cr.atlas_normal_path = reg.atlas_normal_path;
+            cr.atlas_orm_path = reg.atlas_orm_path;
+            cr.has_custom_style = reg.style.loaded;
             city_regions_.push_back(std::move(cr));
         }
     }
@@ -1235,7 +1310,7 @@ std::vector<WorldObjects::BldgGpu> WorldObjects::build_buildings_cpu(const PackR
                 }
             }
             if (covered_by_city && !b.airport_feature) continue;
-            if (overlaps_landmark(b, frame.metres_lon, frame.metres_lat)) continue;
+            if (overlaps_landmark(*pack_, b, frame.metres_lon, frame.metres_lat)) continue;
             float east_m  = static_cast<float>((b.lon - frame.anchor_lon) * frame.metres_lon);
             float north_m = static_cast<float>((b.lat - frame.anchor_lat) * frame.metres_lat);
             float bw = std::min(b.width_m, b.archetype == 4 ? 72.0f : 56.0f);
@@ -1864,6 +1939,31 @@ std::vector<float> WorldObjects::build_landmarks_cpu(const PackReader::WorldFram
         b.add_cyl(6.5f, 15.0f, -4.5f, 2.7f, 0.2f, 3.2f, 4, clay, 0.76f, 0.0f, 0.25f);
     }
 
+    // 6c. DATA-DRIVEN REGIONAL PACK HERO LANDMARKS (from <region_id>_style.json!)
+    for (const auto &reg : pack_->regions()) {
+        if (!reg.style.loaded) continue;
+        for (const auto &lm : reg.style.landmarks) {
+            LmBuilder b(lv, pack_, frame, lm.lat, lm.lon, lm.yaw_deg, static_cast<double>(lm.y_offset));
+            for (const auto &pt : lm.parts) {
+                const Vec3 col{pt.r, pt.g, pt.b};
+                switch (pt.kind) {
+                case RegionLandmarkPart::Box:
+                    b.add_box(pt.cx, pt.y0, pt.cz, pt.p0, pt.p1, pt.p2, col, pt.rough, pt.metal, pt.emiss);
+                    break;
+                case RegionLandmarkPart::Cyl:
+                    b.add_cyl(pt.cx, pt.y0, pt.cz, pt.p0, pt.p1, pt.p2, pt.segs, col, pt.rough, pt.metal, pt.emiss);
+                    break;
+                case RegionLandmarkPart::Dome:
+                    b.add_dome(pt.cx, pt.y0, pt.cz, pt.p0, pt.p1, pt.p2, pt.rings, pt.segs, col, pt.rough, pt.metal, pt.emiss);
+                    break;
+                case RegionLandmarkPart::GableRoof:
+                    b.add_gable_roof(pt.cx, pt.y0, pt.cz, pt.p0, pt.p1, pt.p2, col, Vec3{pt.wr, pt.wg, pt.wb}, pt.rough, pt.metal, pt.emiss);
+                    break;
+                }
+            }
+        }
+    }
+
     // 7. UNIVERSAL AIRPORT GROUND PROPS (OSM fences/walls/hedges, grass runway markers, 3D windsocks across all regions!)
     const Vec3 fence_steel{0.26f, 0.28f, 0.30f};
     const Vec3 fence_wire{0.18f, 0.20f, 0.22f};
@@ -2213,9 +2313,11 @@ WorldObjects::PreparedRoads WorldObjects::build_roads_cpu(
         return static_cast<float>(h + kLiftM[kind]);
     };
 
-    auto catalan_road_style = [&](double lat, double lon) -> int {
+    auto regional_road_style = [&](double lat, double lon, float elev) -> int {
         const auto *reg = pack_ptr->find_region_at(lat, lon);
-        if (!reg || !is_catalan_scenery_pack(reg->region_id)) return 0;
+        if (!reg) return 0;
+        if (reg->style.loaded) return reg->style.resolve_road_style(lat, lon, elev);
+        if (!is_catalan_scenery_pack(reg->region_id)) return 0;
         switch (catalan_scenery(lat, lon)) {
             case CatalanScenery::Pyrenees: return 1;
             case CatalanScenery::Emporda: return 2;
@@ -2239,7 +2341,7 @@ WorldObjects::PreparedRoads WorldObjects::build_roads_cpu(
         if (rr.count < 2 || rr.offset + rr.count > all_pts.size()) continue;
         uint8_t k = std::min<uint8_t>(rr.kind, 3);
         const RoadPt &p_mid = all_pts[rr.offset + rr.count / 2];
-        const int road_style = (k == 0) ? 0 : catalan_road_style(p_mid.lat_e6 * 1e-6, p_mid.lon_e6 * 1e-6);
+        const int road_style = (k == 0) ? 0 : regional_road_style(p_mid.lat_e6 * 1e-6, p_mid.lon_e6 * 1e-6, p_mid.ground_m);
         const float kind_enc = static_cast<float>(k) + static_cast<float>(road_style) * 10.0f;
         float hw = kHalfW[k];
         if (road_style != 0 && road_style != 4 && k >= 2) hw *= 0.72f;
@@ -2558,6 +2660,11 @@ void WorldObjects::set_anisotropy(int max_aniso) {
     for (GLuint t : {bldg_alb_, bldg_nrm_, bldg_orm_, cat_bldg_alb_, cat_bldg_nrm_, cat_bldg_orm_, interior_tex_, asph_tex_, grav_tex_, asph_nrm_, grav_nrm_}) {
         if (t) glTextureParameterf(t, GL_TEXTURE_MAX_ANISOTROPY, a);
     }
+    for (const CityRegionGpu &cr : city_regions_) {
+        for (GLuint t : {cr.atlas_alb, cr.atlas_nrm, cr.atlas_orm}) {
+            if (t) glTextureParameterf(t, GL_TEXTURE_MAX_ANISOTROPY, a);
+        }
+    }
 }
 
 void WorldObjects::render_sun_shadow_map(
@@ -2834,8 +2941,21 @@ void WorldObjects::update_and_render(
         glUniform1f(u_lm_hd_, atmo.haze_density);
         glUniform1f(u_lm_alt_, static_cast<float>(cam_alt_m));
         if (u_lm_mb_ >= 0) glUniform4f(u_lm_mb_, mtn_min_e, mtn_min_n, mtn_inv_e, mtn_inv_n);
-        glBindTextureUnit(0, cat_bldg_alb_ ? cat_bldg_alb_ : bldg_alb_);
-        glBindTextureUnit(1, cat_bldg_nrm_ ? cat_bldg_nrm_ : bldg_nrm_);
+        GLuint lm_alb = cat_bldg_alb_ ? cat_bldg_alb_ : bldg_alb_;
+        GLuint lm_nrm = cat_bldg_nrm_ ? cat_bldg_nrm_ : bldg_nrm_;
+        if (const auto *cam_reg = pack_->find_region_at(
+                pack_->anchor_lat() + cam_north_m / pack_->anchor_m_lat(),
+                pack_->anchor_lon() + cam_east_m / pack_->anchor_m_lon())) {
+            for (const CityRegionGpu &cr : city_regions_) {
+                if (cr.region_id == cam_reg->region_id && cr.atlas_alb != 0) {
+                    lm_alb = cr.atlas_alb;
+                    if (cr.atlas_nrm != 0) lm_nrm = cr.atlas_nrm;
+                    break;
+                }
+            }
+        }
+        glBindTextureUnit(0, lm_alb);
+        glBindTextureUnit(1, lm_nrm);
         if (mtn_gi_tex_) glBindTextureUnit(4, mtn_gi_tex_);
         glBindTextureUnit(5, env_t);
         const bool lm_rt_sh = (quality >= 2 && sun_sh_enabled_ && sun_sh_tex_ != 0);
@@ -2982,7 +3102,7 @@ void WorldObjects::update_and_render(
         ensure_city_regions_for_camera(cam_east_m, cam_north_m, false, quality == 0 ? 256 * 1024 : 512 * 1024);
         static constexpr float kCityMaxD[5] = {10500.0f, 15000.0f, 17500.0f, 22500.0f, 28000.0f};
         static constexpr float kCityNear[5] = {  820.0f,   900.0f,  1350.0f,  2200.0f,  3500.0f};
-        const bool balanced_city = quality == 0 && wq == 0;
+        const bool balanced_city = (quality == 0 && wq <= 1);
         const float detail = balanced_city ? std::clamp(city_detail_headroom, 0.0f, 1.0f) : 0.0f;
         const auto *camera_region = balanced_city
             ? pack_->find_region_at(pack_->anchor_lat() + cam_north_m / pack_->anchor_m_lat(),
@@ -3001,7 +3121,7 @@ void WorldObjects::update_and_render(
             std::vector<GLint> bases;
         };
         thread_local std::vector<VisChunk> near_ch, far_ch;
-        thread_local std::array<CityBatch, static_cast<size_t>(CatalanScenery::Poblenou) + 1> city_batches;
+        thread_local std::array<CityBatch, 10> city_batches;
 
         for (const CityRegionGpu &cr : city_regions_) {
             if (!cr.vao || cr.chunks.empty()) continue;
@@ -3097,7 +3217,9 @@ void WorldObjects::update_and_render(
             }
             glBindVertexArray(cr.vao);
             Vec4 style{};
-            if (cr.region_id == "es_navarra_euskadi") {
+            if (cr.has_custom_style) {
+                style = {0.0f, 0.0f, 1.0f, 0.0f};
+            } else if (cr.region_id == "es_navarra_euskadi") {
                 style = {static_cast<float>((kBasqueWest - pack_->anchor_lon()) * pack_->anchor_m_lon()),
                          static_cast<float>((kBasqueEast - pack_->anchor_lon()) * pack_->anchor_m_lon()),
                          static_cast<float>((kBasqueSouth - pack_->anchor_lat()) * pack_->anchor_m_lat()), 1.0f};
@@ -3111,7 +3233,8 @@ void WorldObjects::update_and_render(
                 }
                 for (const VisChunk &vc : list) {
                     const CityChunkInfo &ch = cr.chunks[vc.idx];
-                    auto &batch = city_batches[ch.scenery_style];
+                    const size_t z_idx = std::min<size_t>(ch.scenery_style, city_batches.size() - 1);
+                    auto &batch = city_batches[z_idx];
                     batch.counts.push_back(static_cast<GLsizei>(ch.index_count));
                     batch.indices.push_back(reinterpret_cast<const void *>(static_cast<uintptr_t>(ch.first_index) * sizeof(uint32_t)));
                     batch.bases.push_back(ch.base_vertex);
@@ -3128,8 +3251,13 @@ void WorldObjects::update_and_render(
                 }
             };
 
+            const bool has_pack_atlas = (cr.atlas_alb != 0);
+            const bool use_reg_atlas = has_pack_atlas || is_catalan_scenery_pack(cr.region_id);
+            const GLuint reg_alb = has_pack_atlas ? cr.atlas_alb : (use_reg_atlas ? cat_bldg_alb_ : bldg_alb_);
+            const GLuint reg_nrm = (has_pack_atlas && cr.atlas_nrm) ? cr.atlas_nrm : (use_reg_atlas ? cat_bldg_nrm_ : bldg_nrm_);
+            const GLuint reg_orm = (has_pack_atlas && cr.atlas_orm) ? cr.atlas_orm : (use_reg_atlas ? cat_bldg_orm_ : bldg_orm_);
+
             if (!near_ch.empty()) {
-                const bool use_cat_atlas = is_catalan_scenery_pack(cr.region_id);
                 glUseProgram(city_prog_);
                 glUniformMatrix4fv(u_city_vp_, 1, GL_FALSE, vp.m);
                 glUniform3f(u_city_cam_, static_cast<float>(cam_east_m), static_cast<float>(cam_alt_m), static_cast<float>(cam_north_m));
@@ -3142,7 +3270,7 @@ void WorldObjects::update_and_render(
                 glUniform4f(u_city_mb_, mtn_min_e, mtn_min_n, mtn_inv_e, mtn_inv_n);
                 glUniform2f(u_city_roff_, cr.off_e, cr.off_n);
                 glUniform2f(u_city_rscl_, cr.scl_e, cr.scl_n);
-                glUniform1i(u_city_atlas_mode_, use_cat_atlas ? 1 : 0);
+                glUniform1i(u_city_atlas_mode_, use_reg_atlas ? 1 : 0);
                 glUniform1i(u_city_detail_tier_, wq);
                 if (u_city_wet_ >= 0) glUniform1f(u_city_wet_, ground_wetness);
                 const bool city_rt_sh = (quality >= 2 && sun_sh_enabled_ && sun_sh_tex_ != 0);
@@ -3152,9 +3280,9 @@ void WorldObjects::update_and_render(
                     if (u_city_sh_b_ >= 0) glUniform4f(u_city_sh_b_, sun_sh_bounds_.x, sun_sh_bounds_.y, sun_sh_bounds_.z, sun_sh_bounds_.w);
                     glBindTextureUnit(6, sun_sh_tex_);
                 }
-                glBindTextureUnit(0, use_cat_atlas ? cat_bldg_alb_ : bldg_alb_);
-                glBindTextureUnit(1, use_cat_atlas ? cat_bldg_nrm_ : bldg_nrm_);
-                glBindTextureUnit(2, use_cat_atlas ? cat_bldg_orm_ : bldg_orm_);
+                glBindTextureUnit(0, reg_alb);
+                glBindTextureUnit(1, reg_nrm);
+                glBindTextureUnit(2, reg_orm);
                 glBindTextureUnit(3, interior_tex_);
                 glBindTextureUnit(4, mtn_gi_tex_);
                 glBindTextureUnit(5, env_t);
@@ -3176,10 +3304,9 @@ void WorldObjects::update_and_render(
                 glUniform4f(u_cfar_mb_, mtn_min_e, mtn_min_n, mtn_inv_e, mtn_inv_n);
                 glUniform2f(u_cfar_roff_, cr.off_e, cr.off_n);
                 glUniform2f(u_cfar_rscl_, cr.scl_e, cr.scl_n);
-                const bool use_cat_atlas = is_catalan_scenery_pack(cr.region_id);
-                glUniform1i(u_cfar_atlas_mode_, use_cat_atlas ? 1 : 0);
+                glUniform1i(u_cfar_atlas_mode_, use_reg_atlas ? 1 : 0);
                 glUniform1f(u_cfar_material_end_, balanced_city ? 2050.0f + 650.0f * detail : 0.0f);
-                if (balanced_city) glBindTextureUnit(0, use_cat_atlas ? cat_bldg_alb_ : bldg_alb_);
+                if (balanced_city) glBindTextureUnit(0, reg_alb);
                 glBindTextureUnit(4, mtn_gi_tex_);
                 draw_chunk_batch(far_ch, u_cfar_style_);
             }
@@ -3247,10 +3374,9 @@ void WorldObjects::update_and_render(
                     glUniform1i(u_bl1_city_, 1);
                     glUniform2f(u_bl1_city_offset_, cr.off_e, cr.off_n);
                     glUniform2f(u_bl1_city_scale_, cr.scl_e, cr.scl_n);
-                    const bool use_cat_atlas = is_catalan_scenery_pack(cr.region_id);
-                    glUniform1i(u_bl1_atlas_mode_, use_cat_atlas ? 1 : 0);
+                    glUniform1i(u_bl1_atlas_mode_, use_reg_atlas ? 1 : 0);
                     glUniform1f(u_bl1_material_end_, 5200.0f + 800.0f * detail);
-                    glBindTextureUnit(0, use_cat_atlas ? cat_bldg_alb_ : bldg_alb_);
+                    glBindTextureUnit(0, reg_alb);
                     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, cr.distant_buffer);
                     if (distant_draws.size() > MAX_DISTANT_CITY_CMDS) distant_draws.resize(MAX_DISTANT_CITY_CMDS);
                     distant_city_ring_ = (distant_city_ring_ + 1) % 3;

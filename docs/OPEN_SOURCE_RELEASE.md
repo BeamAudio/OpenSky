@@ -8,13 +8,9 @@ The cockpit and the architecture/vegetation models are generated from checked-in
 
 ## Player-facing game release
 
-**Not ready as a complete desktop release.** This does not block publishing the source repository.
-
-- The source checkout does not contain the generated Aragón and Catalunya region packs. A clean clone therefore needs region data built or installed before the game can show its baseline world.
-- Linux/X11/GLX is the only supported runtime. Windows 11 has no native backend yet.
-- No Debian/Ubuntu installer or Windows installer has been generated and checked from a clean install.
-- The release build still needs reproducible first-launch, offline, region discovery, save upgrade and uninstall/reinstall verification.
-- Do not advertise a performance target until the exact packaged build has mean FPS and p95 frame time evidence on the named hardware.
+- The source checkout does not contain generated region packs (`packs/` is gitignored). A clean clone therefore needs region data built or installed before launching interactively.
+- Both native Linux/X11/GLX and native Windows/WGL builds are supported; Windows x64 archives (`tools/package_windows.py`) and Debian/Ubuntu `.deb` packages (`tools/package_deb.py`) are published separately from optional aircraft and regional terrain releases.
+- Every release requires automated checks (`--runtime-check`, unit tests, `builder/test_pack.py`), live AMD Radeon Renoir `Balanced` (`F1`) `>= 60 FPS` profiling, and a `1080×1920` 60 fps `F3` Ultra promo video.
 
 ## Runtime services and data
 

@@ -677,12 +677,17 @@ void AircraftAndHud::render_debug_overlays(float w, float h, float top, const Re
         std::snprintf(line, sizeof(line), "WIND %03.0f/%.0f KT   |   RAIN %.1f mm/h   |   CLD %.0f%%",
                       last_air_.from_dir_deg(), last_air_.speed_kt(), last_air_.precipitation_mm_hr, last_air_.local_cloud_frac * 100.0f);
         text_at(px + 20.0f * scale, top_y + 60.0f * scale, line, white, 25.0f * scale);
-        std::snprintf(line, sizeof(line), st_.view_mode == 0
-            ? "AIRFLOW %.0f KT  |  XWIND %+.1f m/s  |  WIPERS %s"
-            : "8 LOGARITHMIC WEATHER LEVELS  |  UPDRAFT %+.1f m/s",
-            st_.view_mode == 0 ? rain_airspeed_mps_ * 1.94384f : static_cast<float>(last_air_.wind_up_mps),
-            rain_cross_mps_,
-            st_.wiper_mode >= 2 ? "ACTIVE" : "AUTO");
+        if (st_.view_mode == 0 && systems_.is_rotax_912()) {
+            std::snprintf(line, sizeof(line), "AIRFLOW %.0f KT  |  XWIND %+.1f m/s  |  RAIN FILM: ACTIVE",
+                          rain_airspeed_mps_ * 1.94384f, rain_cross_mps_);
+        } else {
+            std::snprintf(line, sizeof(line), st_.view_mode == 0
+                ? "AIRFLOW %.0f KT  |  XWIND %+.1f m/s  |  WIPERS %s"
+                : "8 LOGARITHMIC WEATHER LEVELS  |  UPDRAFT %+.1f m/s",
+                st_.view_mode == 0 ? rain_airspeed_mps_ * 1.94384f : static_cast<float>(last_air_.wind_up_mps),
+                rain_cross_mps_,
+                st_.wiper_mode >= 2 ? "ACTIVE" : "AUTO");
+        }
         text_at(px + 20.0f * scale, top_y + 104.0f * scale, line, green, 23.0f * scale);
 
         const float bot_y = h - 320.0f * scale;
@@ -714,10 +719,15 @@ void AircraftAndHud::render_debug_overlays(float w, float h, float top, const Re
             text_at(rx, bot_y + 110.0f * scale, line, green, 24.0f * scale);
             draw_bar(rx, bot_y + 142.0f * scale, rw, 22.0f * scale, rain_propwash01_, green);
 
-            static constexpr const char *kWm[4] = {"OFF", "AUTO", "LOW", "HIGH"};
-            std::snprintf(line, sizeof(line), "WIPERS: %s (%.0f%%)", kWm[std::clamp(st_.wiper_mode, 0, 3)], wiper_pos_ * 100.0f);
-            text_at(rx, bot_y + 192.0f * scale, line, white, 24.0f * scale);
-            draw_bar(rx, bot_y + 224.0f * scale, rw, 22.0f * scale, wiper_pos_, violet);
+            if (systems_.is_rotax_912()) {
+                std::snprintf(line, sizeof(line), "GLASS WATER FILM: SIMULATED");
+                text_at(rx, bot_y + 192.0f * scale, line, white, 24.0f * scale);
+            } else {
+                static constexpr const char *kWm[4] = {"OFF", "AUTO", "LOW", "HIGH"};
+                std::snprintf(line, sizeof(line), "WIPERS: %s (%.0f%%)", kWm[std::clamp(st_.wiper_mode, 0, 3)], wiper_pos_ * 100.0f);
+                text_at(rx, bot_y + 192.0f * scale, line, white, 24.0f * scale);
+                draw_bar(rx, bot_y + 224.0f * scale, rw, 22.0f * scale, wiper_pos_, violet);
+            }
         }
         return;
     }

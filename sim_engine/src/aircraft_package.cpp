@@ -96,15 +96,21 @@ bool load_one(const std::filesystem::path &directory, AircraftPackage &out, std:
         "cockpit_eye_height_m", "max_flaps_deg", "left_tank_capacity_gal",
         "right_tank_capacity_gal", "oil_capacity_quarts", "bus_voltage"
     };
-    for (const auto &[key, _] : values) if (!fixed_keys.contains(key) && key.rfind("node.", 0) != 0) {
+    static const std::unordered_set<std::string> format_2_keys = {
+        "max_flap_speed_kt", "parking_height_m", "nose_gear_forward_m", "main_gear_aft_m", "main_gear_half_track_m"
+    };
+    const auto version = values.find("version");
+    const bool version_2 = version != values.end() && version->second == "2";
+    for (const auto &[key, _] : values) if (!fixed_keys.contains(key) &&
+        !(version_2 && format_2_keys.contains(key)) && key.rfind("node.", 0) != 0) {
         error = "unsupported manifest key '" + key + "'"; return false;
     }
     auto get = [&](const char *key) -> std::string {
         const auto it = values.find(key);
         return it == values.end() ? std::string{} : it->second;
     };
-    if (get("format") != "opensky-aircraft" || get("version") != "1") {
-        error = "format must be opensky-aircraft version 1"; return false;
+    if (get("format") != "opensky-aircraft" || (get("version") != "1" && !version_2)) {
+        error = "format must be opensky-aircraft version 1 or 2"; return false;
     }
     out.id = get("id");
     out.name = get("name");
@@ -114,12 +120,20 @@ bool load_one(const std::filesystem::path &directory, AircraftPackage &out, std:
     out.systems_profile = get("systems_profile");
     if (!valid_id(out.id) || out.name.empty() || out.name.size() > 100 || out.manufacturer.size() > 100 ||
         out.model.size() > 100 || out.registration.size() > 24) { error = "invalid id or display metadata"; return false; }
-    // This profile supplies the game's standard single-piston, two-tank systems.
-    // Keep c172s as a manifest alias for early package prototypes.
-    if (out.systems_profile != "single_piston_v1" && out.systems_profile != "c172s") {
-        error = "unsupported systems_profile (v1 supports single_piston_v1)"; return false;
+    if (out.systems_profile == "c172s") out.systems_profile = "single_piston_v1";
+    if (out.systems_profile != "single_piston_v1" && !(version_2 && out.uses_rotax_912())) {
+        error = "unsupported systems_profile for this manifest version"; return false;
     }
-    out.systems_profile = "single_piston_v1";
+    if (out.uses_rotax_912()) {
+        out.bus_voltage = 14.0;
+        for (const char *key : {"left_tank_capacity_gal", "right_tank_capacity_gal", "oil_capacity_quarts",
+                                "max_flaps_deg", "max_flap_speed_kt", "parking_height_m",
+                                "nose_gear_forward_m", "main_gear_aft_m", "main_gear_half_track_m"}) {
+            if (!values.contains(key)) {
+                error = std::string("rotax_912_uls_v1 requires ") + key; return false;
+            }
+        }
+    }
     out.root = root;
     const std::string model_dir = get("flight_model_dir");
     if (model_dir.empty() || model_dir == "-") { error = "flight_model_dir is required"; return false; }
@@ -162,10 +176,18 @@ bool load_one(const std::filesystem::path &directory, AircraftPackage &out, std:
     if (!optional_number("max_flaps_deg", 1.0, 60.0, out.max_flaps_deg) ||
         !optional_number("left_tank_capacity_gal", 1.0, 150.0, out.left_tank_capacity_gal) ||
         !optional_number("right_tank_capacity_gal", 1.0, 150.0, out.right_tank_capacity_gal) ||
-        !optional_number("oil_capacity_quarts", 1.0, 40.0, out.oil_capacity_quarts)) return false;
+        !optional_number("oil_capacity_quarts", 1.0, 40.0, out.oil_capacity_quarts) ||
+        !optional_number("max_flap_speed_kt", 20.0, 250.0, out.max_flap_speed_kt) ||
+        !optional_number("parking_height_m", 0.15, 5.0, out.parking.height_m) ||
+        !optional_number("nose_gear_forward_m", 0.1, 10.0, out.parking.nose_forward_m) ||
+        !optional_number("main_gear_aft_m", 0.0, 10.0, out.parking.main_aft_m) ||
+        !optional_number("main_gear_half_track_m", 0.1, 10.0, out.parking.main_half_track_m)) return false;
     if (const auto volts = get("bus_voltage"); !volts.empty()) {
         if (!parse_number(volts, numeric) || (std::abs(numeric - 14.0) > 0.01 && std::abs(numeric - 28.0) > 0.01)) {
             error = "bus_voltage must be 14 or 28"; return false;
+        }
+        if (out.uses_rotax_912() && std::abs(numeric - 14.0) > 0.01) {
+            error = "rotax_912_uls_v1 requires a 14 V charging bus"; return false;
         }
         out.bus_voltage = numeric;
     }
@@ -197,7 +219,10 @@ AircraftPackageResult discover_aircraft_packages(const std::vector<std::filesyst
                 result.warnings.push_back(it->path().string() + ": " + error);
                 continue;
             }
-            if (!ids.insert(package.id).second) {
+            std::string folded_id = package.id;
+        std::transform(folded_id.begin(), folded_id.end(), folded_id.begin(),
+                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (!ids.insert(folded_id).second) {
                 result.warnings.push_back(it->path().string() + ": duplicate aircraft id '" + package.id + "' (earlier package wins)");
                 continue;
             }

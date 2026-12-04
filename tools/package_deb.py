@@ -49,6 +49,23 @@ def region_file_tuple(region_id: str) -> tuple[str, ...]:
     )
 
 
+def auto_region_companions(region_id: str) -> tuple[str, ...]:
+    return (
+        f"{region_id}_atlas_albedo.jpg",
+        f"{region_id}_atlas_normal.jpg",
+        f"{region_id}_atlas_orm.png",
+        f"{region_id}_style.json",
+    )
+
+
+OPTIONAL_COMPANIONS: dict[str, tuple[str, ...]] = {
+    "opensky-vfr-catalonia-coast": (
+        "es_catalonia_coast_rtt_cities.nscity",
+        "es_catalonia_coast_rtt_footprints.nsscn",
+    ),
+}
+
+
 OPTIONAL_ADDONS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     (
         "opensky-vfr-catalonia-coast",
@@ -298,8 +315,17 @@ def copy_app_base(stage: Path, packs_dir: Path) -> None:
     shutil.copy2(ROOT / "packaging/linux/opensky-vfr.svg", icon)
 
 
-def copy_region_addon(stage: Path, pkg_name: str, packs_dir: Path, filenames: tuple[str, ...]) -> None:
+def copy_region_addon(
+    stage: Path,
+    pkg_name: str,
+    packs_dir: Path,
+    filenames: tuple[str, ...],
+    optional_files: tuple[str, ...] = (),
+) -> None:
     copy_pack_files(packs_dir, stage / APP_ROOT / "packs", filenames)
+    present_optional = [f for f in optional_files if (packs_dir / f).is_file()]
+    if present_optional:
+        copy_pack_files(packs_dir, stage / APP_ROOT / "packs", tuple(present_optional))
     doc = stage / "usr/share/doc" / pkg_name
     doc.mkdir(parents=True)
     copy_license_bundle(doc, pkg_name, is_base=False)
@@ -367,18 +393,23 @@ def package_addon(
     temp_dir: Path,
     output_dir: Path,
     threads: int,
+    optional_files: tuple[str, ...] = (),
+    pack_version: str | None = None,
+    min_sim_version: str | None = None,
 ) -> list[Path]:
+    pkg_ver = pack_version or version
+    min_sim = min_sim_version or version
     stage = temp_dir / pkg_name
-    copy_region_addon(stage, pkg_name, packs_dir, files)
-    out_deb = output_dir / f"{pkg_name}_{version}_all.deb"
+    copy_region_addon(stage, pkg_name, packs_dir, files, optional_files)
+    out_deb = output_dir / f"{pkg_name}_{pkg_ver}_all.deb"
     built = build_deb_package(
         stage,
         f"Package: {pkg_name}\n"
-        f"Version: {version}\n"
+        f"Version: {pkg_ver}\n"
         "Section: games\n"
         "Priority: optional\n"
         "Architecture: all\n"
-        f"Depends: opensky-vfr (>= {version})\n"
+        f"Depends: opensky-vfr (>= {min_sim})\n"
         f"Maintainer: {maintainer}\n"
         f"Description: {summary}\n"
         f" {details}\n",
@@ -397,17 +428,17 @@ def package_addon(
         raise SystemExit(f"{out_deb.name} exceeds 2 GiB release asset cap and has no _cities.nscity split")
 
     results: list[Path] = []
-    for sub_name, sub_files, sub_deps, sub_desc in (
-        (pkg_name, base_files, f"opensky-vfr (>= {version})", f"{summary}\n {details}"),
-        (f"{pkg_name}-cities", city_files, f"{pkg_name} (>= {version})", f"Pre-baked 3D city polygons for {pkg_name}\n Companion city pack."),
+    for sub_name, sub_files, sub_opt, sub_deps, sub_desc in (
+        (pkg_name, base_files, optional_files, f"opensky-vfr (>= {min_sim})", f"{summary}\n {details}"),
+        (f"{pkg_name}-cities", city_files, (), f"{pkg_name} (>= {pkg_ver})", f"Pre-baked 3D city polygons for {pkg_name}\n Companion city pack."),
     ):
         sub_stage = temp_dir / sub_name
-        copy_region_addon(sub_stage, sub_name, packs_dir, sub_files)
-        sub_out = output_dir / f"{sub_name}_{version}_all.deb"
+        copy_region_addon(sub_stage, sub_name, packs_dir, sub_files, sub_opt)
+        sub_out = output_dir / f"{sub_name}_{pkg_ver}_all.deb"
         sub_built = build_deb_package(
             sub_stage,
             f"Package: {sub_name}\n"
-            f"Version: {version}\n"
+            f"Version: {pkg_ver}\n"
             "Section: games\n"
             "Priority: optional\n"
             "Architecture: all\n"
@@ -450,6 +481,16 @@ def main() -> int:
         default="",
         help="optional comma-separated list of add-on package names to build (default: all present in --packs-dir)",
     )
+    parser.add_argument(
+        "--pack-version",
+        default=None,
+        help="independent terrain-pack Debian version (defaults to --version)",
+    )
+    parser.add_argument(
+        "--addons-only",
+        action="store_true",
+        help="package only the selected regional add-on .deb files without building the base simulator .deb",
+    )
     args = parser.parse_args()
 
     if not args.content_approved:
@@ -478,16 +519,19 @@ def main() -> int:
     packs_dir = args.packs_dir.resolve()
     if not packs_dir.is_dir():
         parser.error(f"regional pack directory does not exist: {packs_dir}")
-    missing = [name for name in ARAGON_FILES if not (packs_dir / name).is_file()]
-    if missing:
-        parser.error("required baseline region data is missing: " + ", ".join(missing))
+    if not args.addons_only:
+        missing = [name for name in ARAGON_FILES if not (packs_dir / name).is_file()]
+        if missing:
+            parser.error("required baseline region data is missing: " + ", ".join(missing))
 
-    threads = os.cpu_count() or 2
-    cmake_bin = resolve_cmake()
-    run(["make", "-C", "sim_engine", "clean"])
-    run(["make", "-C", "sim_engine", f"-j{threads}", f"CMAKE={cmake_bin}", "PORTABLE=1", "PLAYER_PACKAGE=1"])
-    if not (ROOT / "sim_engine/OpenSky").is_file() or not (ROOT / "game/bin/libJSBSim.so.1").is_file():
-        parser.error("missing sim_engine/OpenSky or game/bin/libJSBSim.so.1")
+        threads = os.cpu_count() or 2
+        cmake_bin = resolve_cmake()
+        run(["make", "-C", "sim_engine", "clean"])
+        run(["make", "-C", "sim_engine", f"-j{threads}", f"CMAKE={cmake_bin}", "PORTABLE=1", "PLAYER_PACKAGE=1"])
+        if not (ROOT / "sim_engine/OpenSky").is_file() or not (ROOT / "game/bin/libJSBSim.so.1").is_file():
+            parser.error("missing sim_engine/OpenSky or game/bin/libJSBSim.so.1")
+    else:
+        threads = os.cpu_count() or 2
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     output_dir = args.output_dir.resolve()
@@ -495,47 +539,51 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix=".deb-stage-", dir=output_dir) as tmp:
         temp_dir = Path(tmp)
-        depends = resolve_runtime_depends(
-            ROOT / "sim_engine/OpenSky",
-            ROOT / "game/bin/libJSBSim.so.1",
-            temp_dir,
-        )
-
         addon_filter = {name.strip() for name in args.addons.split(",") if name.strip()}
         enabled_addons = [
             addon for addon in OPTIONAL_ADDONS
             if (not addon_filter or addon[0] in addon_filter)
             and all((packs_dir / fn).is_file() for fn in addon[2])
         ]
-        recommends = ", ".join(f"{addon[0]} (= {args.version})" for addon in enabled_addons)
-        rec_line = f"Recommends: {recommends}\n" if recommends else ""
 
-        app_stage = temp_dir / "opensky-vfr"
-        copy_app_base(app_stage, packs_dir)
-        base_out = output_dir / f"opensky-vfr_{args.version}_amd64.deb"
-        base_deb = build_deb_package(
-            app_stage,
-            "Package: opensky-vfr\n"
-            f"Version: {args.version}\n"
-            "Section: games\n"
-            "Priority: optional\n"
-            "Architecture: amd64\n"
-            f"Depends: {depends}\n"
-            f"{rec_line}"
-            f"Maintainer: {args.maintainer}\n"
-            "Description: OpenSky VFR flight exploration simulator\n"
-            " Explore the Pyrenees and Northern Spain in the OpenSky 172S trainer. Includes Aragón baseline scenery.\n"
-            " Launch it from the Games menu or with opensky-vfr.\n",
-            temp_dir,
-            base_out,
-            threads,
-        )
-        shutil.rmtree(app_stage)
-        if base_deb is None:
-            raise SystemExit(f"{base_out.name} exceeds 2 GiB GitHub release asset cap")
-        outputs.append(base_deb)
+        if not args.addons_only:
+            depends = resolve_runtime_depends(
+                ROOT / "sim_engine/OpenSky",
+                ROOT / "game/bin/libJSBSim.so.1",
+                temp_dir,
+            )
+            addon_ver = args.pack_version or args.version
+            recommends = ", ".join(f"{addon[0]} (>= {addon_ver})" for addon in enabled_addons)
+            rec_line = f"Recommends: {recommends}\n" if recommends else ""
+
+            app_stage = temp_dir / "opensky-vfr"
+            copy_app_base(app_stage, packs_dir)
+            base_out = output_dir / f"opensky-vfr_{args.version}_amd64.deb"
+            base_deb = build_deb_package(
+                app_stage,
+                "Package: opensky-vfr\n"
+                f"Version: {args.version}\n"
+                "Section: games\n"
+                "Priority: optional\n"
+                "Architecture: amd64\n"
+                f"Depends: {depends}\n"
+                f"{rec_line}"
+                f"Maintainer: {args.maintainer}\n"
+                "Description: OpenSky VFR flight exploration simulator\n"
+                " Explore the Pyrenees and Northern Spain in the OpenSky 172S trainer. Includes Aragón baseline scenery.\n"
+                " Launch it from the Games menu or with opensky-vfr.\n",
+                temp_dir,
+                base_out,
+                threads,
+            )
+            shutil.rmtree(app_stage)
+            if base_deb is None:
+                raise SystemExit(f"{base_out.name} exceeds 2 GiB GitHub release asset cap")
+            outputs.append(base_deb)
 
         for pkg_name, summary, files, details in enabled_addons:
+            region_id = files[0].removesuffix(".nspack")
+            opt_files = OPTIONAL_COMPANIONS.get(pkg_name, ()) + auto_region_companions(region_id)
             outputs.extend(
                 package_addon(
                     pkg_name,
@@ -548,6 +596,9 @@ def main() -> int:
                     temp_dir,
                     output_dir,
                     threads,
+                    optional_files=opt_files,
+                    pack_version=args.pack_version,
+                    min_sim_version=args.version,
                 )
             )
 

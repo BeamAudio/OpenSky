@@ -49,12 +49,15 @@ struct C172EnvStep {
     double precip_mm = 0.0;
 };
 
+enum class PistonSystemsProfile { SinglePistonV1, Rotax912UlsV1 };
+
 struct PistonSystemsConfig {
     double left_tank_capacity_gal = 26.5;
     double right_tank_capacity_gal = 26.5;
     double oil_capacity_quarts = 8.0;
     double max_flaps_deg = 30.0;
     double bus_voltage = 28.0;
+    PistonSystemsProfile profile = PistonSystemsProfile::SinglePistonV1;
 };
 
 class PistonAircraftSystems {
@@ -64,6 +67,15 @@ public:
 
     void configure(const PistonSystemsConfig &config);
     const PistonSystemsConfig &configuration() const { return config_; }
+    bool is_rotax_912() const { return config_.profile == PistonSystemsProfile::Rotax912UlsV1; }
+    double mixture_command(double manual) const;
+    void set_choke(bool on) { choke_ = is_rotax_912() && on; }
+    bool get_choke() const { return choke_; }
+    void set_ignition_circuit(bool left, bool on);
+    bool ignition_circuit_on(bool left) const;
+    void set_starter_switch(bool on);
+    void set_fuel_valve(bool left, bool open);
+    bool fuel_valve_open(bool left) const;
 
     void reset_to_running_default();
     void reset_cold_and_dark();
@@ -113,7 +125,7 @@ public:
     void set_carb_heat(double v) { carb_heat_ = (v < 0.0) ? 0.0 : ((v > 1.0) ? 1.0 : v); }
     double get_carb_heat() const { return carb_heat_; }
 
-    void set_magnetos(int pos) { magnetos_ = (pos < 0) ? 0 : ((pos > 4) ? 4 : pos); }
+    void set_magnetos(int pos);
     int get_magnetos() const { return magnetos_; }
 
     void set_light_switch(int light_idx, bool on);
@@ -162,6 +174,7 @@ public:
     bool is_pitot_cover_on() const { return pitot_cover_on_; }
     void set_pitot_cover(bool on) { pitot_cover_on_ = on; }
     double get_cht_f() const { return cht_f_; }
+    double get_coolant_temp_f() const { return coolant_temp_f_; }
     double get_egt_f() const { return egt_f_; }
     double get_oil_temp_f() const { return oil_temp_f_; }
     double get_oil_press_psi() const { return oil_press_psi_; }
@@ -219,10 +232,14 @@ public:
     bool is_avionics_bus_powered(int bus_idx) const;
 
 private:
+    void update_rotax_thermals(const C172EnvStep &in, double ambient_f, double dt);
+
     // Switches
     bool master_battery_ = true;
     bool master_alternator_ = true;
     bool avionics_master_ = true;
+    bool starter_switch_ = false;
+    bool choke_ = false;
     bool fuel_pump_switch_ = false;
     bool pitot_heat_switch_ = false;
     double carb_heat_ = 0.0;
@@ -263,6 +280,7 @@ private:
 
     // Engine thermodynamics & health
     double cht_f_ = 365.0;
+    double coolant_temp_f_ = 185.0;
     double egt_f_ = 1340.0;
     double oil_temp_f_ = 185.0;
     double oil_press_psi_ = 74.0;

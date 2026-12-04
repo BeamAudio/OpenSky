@@ -1,48 +1,32 @@
-# OpenSky VFR
+# OpenSky: The Open Flight Simulator
 
-OpenSky is an open-source, free-roam VFR flying sandbox. Fly the OpenSky 172S single-piston trainer from Castejón de Sos (`ES-0205`), explore the Pyrenees and Northern Spain, and make each new airfield your temporary base by landing and parking there.
+OpenSky is a free, open-source flight simulator for Windows and Linux. It is designed around visual flight rules (VFR) and also supports flying by instruments with simulated cockpit and navigation systems.
 
-The game is built around unhurried exploration rather than missions or ownership progression. The World map is for browsing and planning: selecting an airport or drawing a route never relocates the aircraft. A successful parking action saves the new base. The save keeps the aircraft's location, heading, condition, fuel and logbook; leaving before parking keeps the previous base.
+[Download OpenSky](https://github.com/BeamAudio/OpenSky/releases/latest) · [Build on Linux](#linux-build-from-source) · [Flight gallery](https://beamaudio.github.io/OpenSky/#videos) · [Release journal](https://beamaudio.github.io/OpenSky/releases/)
+
+- **Physics-based weather simulation.** The regional model simulates how wind and moisture interact with terrain to shape clouds, turbulence, and precipitation. Weather is generated in-game without a live weather feed.
+- **Real-time terrain streaming.** Terrain, aerial imagery, and scenery load as you fly, with finer detail near the aircraft.
+- **General aviation.** Fly with JSBSim flight dynamics, simulated cockpit systems, and a persistent logbook.
+
+The World map lets you browse airfields and plan a route. Land, taxi clear of the runway, and park to save your next departure point. The save keeps the aircraft's location, heading, condition, fuel, and logbook.
+
+## F3 Ultra gallery
+
+Full 3840×2160 OpenSky captures from the development build. Open the frame for the native image.
+
+[![The OpenSky 172S approaching the limestone ridges of the Picos de Europa in F3 Ultra](https://beamaudio.github.io/OpenSky/assets/images/ultra-picos-de-europa.webp)](https://beamaudio.github.io/OpenSky/assets/images/ultra-picos-de-europa.webp)
+
+[See Benasque, La Seu d’Urgell, Picos de Europa and the Ría de Vigo](https://beamaudio.github.io/OpenSky/#gallery) · [Watch the published recordings](https://beamaudio.github.io/OpenSky/#videos) · [See the original Sierra renders](https://beamaudio.github.io/OpenSky/#sierra)
+
+The P2002 Sierra remains in development. Its standalone aircraft release and new gameplay footage follow systems and flight model validation.
 
 ## Project status
 
 - **Supported development runtime:** C++20, OpenGL 4.6, Linux/X11/GLX.
 - **Aircraft simulation:** upstream JSBSim, dynamically linked under LGPL; the game advances it at 120 Hz independently of rendering.
-- **Release scenery baseline:** Aragón and Catalunya are included together in the standard game.
-- **Windows 10 / 11:** native WGL builds support Windows input and audio. See [Windows (native build)](#windows-native-build).
+- **Release scenery baseline:** The Windows download includes Aragón. Catalunya and other regions are available as separate scenery add-ons.
+- **Windows 10 / 11:** use the [prebuilt Windows x64 release](https://github.com/BeamAudio/OpenSky/releases/latest) or [build natively](#windows-native-build).
 - **Open-source release:** see the [release checklist](docs/OPEN_SOURCE_RELEASE.md) and [third-party notices](THIRD_PARTY_LICENSES.md).
-
-## Screenshots
-
-Captured in OpenSky at 1920×1080 with Ultra quality and a 200% terrain LOD radius. Aerial imagery © Instituto Geográfico Nacional de España (PNOA).
-
-| Castejón de Sos — cockpit | Castejón de Sos — chase view |
-|---|---|
-| ![OpenSky 172S cockpit above Castejón de Sos](docs/images/promo_cockpit_castejon.png) | ![OpenSky 172S over the Castejón de Sos valley](docs/images/promo_chase_castejon.png) |
-
-| Barcelona coast — cockpit | Barcelona coast — chase view |
-|---|---|
-| ![Cockpit view along Barcelona's coast](docs/images/promo_cockpit_barcelona_beaches.png) | ![Chase view above Barcelona and its harbor](docs/images/promo_chase_barcelona_beaches.png) |
-
-| Costa Brava, Begur — cockpit | Costa Brava, Begur — chase view |
-|---|---|
-| ![View of the Costa Brava from the 172S cockpit](docs/images/promo_cockpit_costa_brava.png) | ![172S banking above the cliffs and coves near Begur](docs/images/promo_chase_costa_brava.png) |
-
-| Catalan Pyrenees — cockpit | Catalan Pyrenees — chase view |
-|---|---|
-| ![Cockpit view toward the Catalan Pyrenees](docs/images/promo_cockpit_catalan_pyrenees.png) | ![Chase view across the Catalan Pyrenees](docs/images/promo_chase_catalan_pyrenees.png) |
-
-| Mediano reservoir — cockpit | Mediano reservoir — chase view |
-|---|---|
-| ![Cockpit view over Mediano reservoir in Aragón](docs/images/promo_cockpit_mediano.png) | ![172S above Mediano reservoir in Aragón](docs/images/promo_chase_mediano.png) |
-
-### Weather in flight
-
-These scenes use preset inputs to the regional weather model. The first view shows 3D wind flow at multiple heights in a published snapshot. Marker size shows cloud fraction and blue marks precipitation. Volumetric clouds use the same weather state. The cockpit view shows precipitation reaching the windshield.
-
-| 3D weather-model layers over the Pyrenees | Model-driven rain near Castejón de Sos |
-|---|---|
-| ![3D wind vectors across four published weather-model layers over the Pyrenees](docs/images/promo_weather_clouds.png) | ![Rain on the 172S windshield near Castejón de Sos](docs/images/promo_weather_rain.png) |
 
 ### Engine showcase videos (`1080×1920` vertical @ 60 FPS)
 
@@ -67,7 +51,6 @@ All six 1080×1920 vertical regional promos below were captured at **60 fps** us
 - [Basque Country departure (`LEBB` Bilbao — rolling takeoff, climbout & 2-axis autopilot engage)](docs/videos/general-promo/opensky-promo-basque-bilbao-takeoff.mp4)
 - [Castilla y León & Teruel (`VLL` / `TER` — live OLED `VOR1` tracking, `ALT ARM` capture & golden-hour chase)](docs/videos/general-promo/opensky-promo-castilla-aragon-autopilot.mp4)
 - [Full ownership loop (`ES-0205` -> `LECI` — 3D walkaround, highlighted cold-start sequence, takeoff & landing)](docs/videos/general-promo/opensky-promo-ownership-loop.mp4)
-- [Main menu & World UI (baked terrain relief, live GPU wind streamlines, route planner, logbook & credits)](docs/videos/general-promo/opensky-promo-world-menu-ui.mp4)
 
 Additional clips:
 
@@ -83,7 +66,7 @@ Scenery imagery in these captures: © Instituto Geográfico Nacional de España 
 
 ### Linux (Ubuntu / Debian `.deb` packages)
 
-Prebuilt `.deb` installers are published on [GitHub Releases](https://github.com/BeamAudio/OpenSky/releases) (`opensky-vfr` main simulator + individual regional pack `.deb`s for Aragón, Catalunya, and Northern Spain).
+Check [GitHub Releases](https://github.com/BeamAudio/OpenSky/releases) for prebuilt `.deb` installers. If the release has no Linux packages, use the [Linux source build instructions](#linux-build-from-source). When `.deb` packages are available:
 
 1. Download `opensky-vfr_<version>_amd64.deb` (includes the simulator, JSBSim, and Aragón baseline) plus any desired regional `.deb` add-ons:
    - `opensky-vfr-catalonia-coast` — Barcelona, Girona, Tarragona & Costa Brava
@@ -145,7 +128,7 @@ Prebuilt `.deb` installers are published on [GitHub Releases](https://github.com
 
 ### Windows (prebuilt `.zip` release)
 
-Prebuilt Windows x64 archives are published on [GitHub Releases](https://github.com/BeamAudio/OpenSky/releases):
+Get the prebuilt Windows x64 archive from the [latest OpenSky release](https://github.com/BeamAudio/OpenSky/releases/latest):
 
 1. Download and extract `OpenSky-<version>-win64.zip` (includes `OpenSky.exe`, `libJSBSim.dll`, runtime DLLs, shaders, C172S aircraft, and Aragón Pyrenees baseline scenery).
 2. To add Catalonia (or any other regional `.zip` add-on such as `OpenSky-<version>-win64-catalonia-coast.zip` and `OpenSky-<version>-win64-catalonia-pyrenees.zip`), extract the add-on `.zip` directly into your `OpenSky-<version>-win64` folder so its `packs/` files merge into `packs/` (or copy the files inside `packs/` into `%LOCALAPPDATA%\opensky-vfr\packs\`).

@@ -114,6 +114,132 @@ bool extract_json_num(const std::string &obj, const char *key, double &out) {
     return true;
 }
 
+std::vector<std::string> extract_json_array_objects(const std::string &json, const char *key) {
+    std::vector<std::string> objs;
+    std::string pat = std::string("\"") + key + "\"";
+    size_t pos = json.find(pat);
+    if (pos == std::string::npos) return objs;
+    size_t arr0 = json.find('[', pos + pat.size());
+    if (arr0 == std::string::npos) return objs;
+    int arr_depth = 0;
+    size_t i = arr0;
+    while (i < json.size()) {
+        char c = json[i];
+        if (c == '"') {
+            ++i;
+            while (i < json.size()) {
+                if (json[i] == '\\') { i += 2; continue; }
+                if (json[i] == '"') { ++i; break; }
+                ++i;
+            }
+            continue;
+        }
+        if (c == '[') ++arr_depth;
+        else if (c == ']') { if (--arr_depth <= 0) break; }
+        else if (c == '{' && arr_depth == 1) {
+            size_t o0 = i;
+            int obj_depth = 0;
+            while (i < json.size()) {
+                char oc = json[i];
+                if (oc == '"') {
+                    ++i;
+                    while (i < json.size()) {
+                        if (json[i] == '\\') { i += 2; continue; }
+                        if (json[i] == '"') { ++i; break; }
+                        ++i;
+                    }
+                    continue;
+                }
+                if (oc == '{') ++obj_depth;
+                else if (oc == '}' && --obj_depth == 0) {
+                    objs.push_back(json.substr(o0, i - o0 + 1));
+                    ++i;
+                    break;
+                }
+                ++i;
+            }
+            continue;
+        }
+        ++i;
+    }
+    return objs;
+}
+
+bool parse_region_style_json(const std::string &path, RegionStyleData &out) {
+    std::ifstream ifs(path);
+    if (!ifs) return false;
+    std::string json((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    if (json.empty()) return false;
+
+    double v = 0.0;
+    if (extract_json_num(json, "default_zone", v)) out.default_zone = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(v + 0.5), 0, 8));
+    if (extract_json_num(json, "default_road_style", v)) out.default_road_style = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(v + 0.5), 0, 5));
+
+    for (const std::string &zo : extract_json_array_objects(json, "zones")) {
+        RegionStyleZone z{};
+        if (!extract_json_num(zo, "south", z.area.south) || !extract_json_num(zo, "west", z.area.west) ||
+            !extract_json_num(zo, "north", z.area.north) || !extract_json_num(zo, "east", z.area.east)) continue;
+        if (extract_json_num(zo, "min_elev", v)) z.min_elev = static_cast<float>(v);
+        if (extract_json_num(zo, "max_elev", v)) z.max_elev = static_cast<float>(v);
+        if (extract_json_num(zo, "scenery_style", v)) z.scenery_style = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(v + 0.5), 0, 8));
+        if (extract_json_num(zo, "road_style", v)) z.road_style = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(v + 0.5), 0, 5));
+        out.zones.push_back(z);
+    }
+
+    for (const std::string &vo : extract_json_array_objects(json, "vegetation_zones")) {
+        RegionVegZone vz{};
+        if (!extract_json_num(vo, "south", vz.area.south) || !extract_json_num(vo, "west", vz.area.west) ||
+            !extract_json_num(vo, "north", vz.area.north) || !extract_json_num(vo, "east", vz.area.east)) continue;
+        if (extract_json_num(vo, "min_elev", v)) vz.min_elev = static_cast<float>(v);
+        if (extract_json_num(vo, "max_elev", v)) vz.max_elev = static_cast<float>(v);
+        if (extract_json_num(vo, "sp0", v)) vz.sp0 = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(v + 0.5), 0, 13));
+        if (extract_json_num(vo, "sp1", v)) vz.sp1 = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(v + 0.5), 0, 13));
+        if (extract_json_num(vo, "sp2", v)) vz.sp2 = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(v + 0.5), 0, 13));
+        if (extract_json_num(vo, "w0", v)) vz.w0 = static_cast<float>(v);
+        if (extract_json_num(vo, "w1", v)) vz.w1 = static_cast<float>(v);
+        out.veg_zones.push_back(vz);
+    }
+
+    for (const std::string &lo : extract_json_array_objects(json, "landmarks")) {
+        RegionLandmark lm{};
+        extract_json_str(lo, "name", lm.name);
+        if (!extract_json_num(lo, "lat", lm.lat) || !extract_json_num(lo, "lon", lm.lon)) continue;
+        if (extract_json_num(lo, "yaw_deg", v)) lm.yaw_deg = static_cast<float>(v);
+        if (extract_json_num(lo, "y_offset", v)) lm.y_offset = static_cast<float>(v);
+        if (extract_json_num(lo, "excl_radius_m", v)) lm.excl_radius_m = static_cast<float>(v);
+        for (const std::string &po : extract_json_array_objects(lo, "parts")) {
+            RegionLandmarkPart pt{};
+            std::string kstr;
+            extract_json_str(po, "kind", kstr);
+            if (kstr == "cyl") pt.kind = RegionLandmarkPart::Cyl;
+            else if (kstr == "dome") pt.kind = RegionLandmarkPart::Dome;
+            else if (kstr == "gable_roof") pt.kind = RegionLandmarkPart::GableRoof;
+            else pt.kind = RegionLandmarkPart::Box;
+            if (extract_json_num(po, "cx", v)) pt.cx = static_cast<float>(v);
+            if (extract_json_num(po, "y0", v)) pt.y0 = static_cast<float>(v);
+            if (extract_json_num(po, "cz", v)) pt.cz = static_cast<float>(v);
+            if (extract_json_num(po, "p0", v)) pt.p0 = static_cast<float>(v);
+            if (extract_json_num(po, "p1", v)) pt.p1 = static_cast<float>(v);
+            if (extract_json_num(po, "p2", v)) pt.p2 = static_cast<float>(v);
+            if (extract_json_num(po, "r", v)) pt.r = static_cast<float>(v);
+            if (extract_json_num(po, "g", v)) pt.g = static_cast<float>(v);
+            if (extract_json_num(po, "b", v)) pt.b = static_cast<float>(v);
+            if (extract_json_num(po, "rough", v)) pt.rough = static_cast<float>(v);
+            if (extract_json_num(po, "metal", v)) pt.metal = static_cast<float>(v);
+            if (extract_json_num(po, "emiss", v)) pt.emiss = static_cast<float>(v);
+            if (extract_json_num(po, "wr", v)) pt.wr = static_cast<float>(v);
+            if (extract_json_num(po, "wg", v)) pt.wg = static_cast<float>(v);
+            if (extract_json_num(po, "wb", v)) pt.wb = static_cast<float>(v);
+            if (extract_json_num(po, "rings", v)) pt.rings = static_cast<int>(v + 0.5);
+            if (extract_json_num(po, "segs", v)) pt.segs = static_cast<int>(v + 0.5);
+            lm.parts.push_back(pt);
+        }
+        if (!lm.parts.empty()) out.landmarks.push_back(std::move(lm));
+    }
+    out.loaded = true;
+    return true;
+}
+
 // Queue ranking only needs regional distances. Compute the local Mercator
 // scale once so scanning the bounded queue under its mutex stays cheap.
 struct OnlineTileFocus {
@@ -627,6 +753,16 @@ bool PackReader::append_pack_internal(const std::string &nspack_path) {
     };
     reg.city_path = find_companion("_cities.nscity");
     reg.scenery_path = find_companion("_scenery.nsscn");
+    reg.atlas_albedo_path = find_companion("_atlas_albedo.jpg");
+    reg.atlas_normal_path = find_companion("_atlas_normal.jpg");
+    reg.atlas_orm_path = find_companion("_atlas_orm.png");
+    reg.style_json_path = find_companion("_style.json");
+    if (!reg.style_json_path.empty() && parse_region_style_json(reg.style_json_path, reg.style)) {
+        const bool has_atl = !reg.atlas_albedo_path.empty() && !reg.atlas_normal_path.empty() && !reg.atlas_orm_path.empty();
+        std::printf("[PACK-STYLE] %s: %zu zones, %zu veg zones, %zu landmarks | atlas=%s\n",
+                    reg.region_id.c_str(), reg.style.zones.size(), reg.style.veg_zones.size(),
+                    reg.style.landmarks.size(), has_atl ? "yes" : "no");
+    }
     const std::string rtt_city = find_companion("_rtt_cities.nscity");
     const std::string rtt_scenery = find_companion("_rtt_footprints.nsscn");
 
@@ -1514,6 +1650,14 @@ bool PackReader::is_excluded_for_vegetation(const WorldFrame &frame, double lat_
         const double dn = (lat_deg - lm.lat) * frame.metres_lat;
         if (de * de + dn * dn < lm.rad_m * lm.rad_m) return true;
     }
+    for (const auto &reg : regions_) {
+        for (const auto &lm : reg.style.landmarks) {
+            if (std::abs(lat_deg - lm.lat) > 0.003 || std::abs(lon_deg - lm.lon) > 0.0035) continue;
+            const double de = (lon_deg - lm.lon) * frame.metres_lon;
+            const double dn = (lat_deg - lm.lat) * frame.metres_lat;
+            if (de * de + dn * dn < static_cast<double>(lm.excl_radius_m) * lm.excl_radius_m) return true;
+        }
+    }
     return false;
 }
 
@@ -1949,22 +2093,43 @@ Vec3 PackReader::sample_surface(double lat_deg, double lon_deg) const {
     return {0.0f, 0.0f, 0.0f};
 }
 
-Vec3 PackReader::sample_imagery_rgb(double lat_deg, double lon_deg) const {
-    double clat = std::clamp(lat_deg, header_.lat_min, header_.lat_max);
-    double clon = std::clamp(lon_deg, header_.lon_min, header_.lon_max);
-    for (int z : img_zooms_desc_) {
-        nspain::MercatorTilePos tp = nspain::latlon_to_tile(clat, clon, z);
-        auto tile = get_rgb_tile(nspain::LAYER_IMAGERY, z, tp.tx, tp.ty);
-        if (!tile) continue;
-        int px = std::clamp(static_cast<int>(tp.fx * (tile->width - 1)), 0, tile->width - 1);
-        int py = std::clamp(static_cast<int>(tp.fy * (tile->height - 1)), 0, tile->height - 1);
-        size_t si = (static_cast<size_t>(py) * tile->width + px) * 3;
-        // Convert sRGB ortho sample to linear RGB to match terrain shader space.
-        auto to_lin = [](uint8_t v) {
-            float s = v * (1.0f / 255.0f);
-            return s * s;
+Vec3 PackReader::sample_imagery_rgb(double lat_deg, double lon_deg, bool prefer_cached_pnoa) const {
+    const double clat = std::clamp(lat_deg, header_.lat_min, header_.lat_max);
+    const double clon = std::clamp(lon_deg, header_.lon_min, header_.lon_max);
+    const auto sample = [](const DecodedRgbTile &tile, const nspain::MercatorTilePos &tp) {
+        static const auto linear = [] {
+            std::array<float, 256> values{};
+            for (size_t i = 0; i < values.size(); ++i) {
+                const float s = static_cast<float>(i) / 255.0f;
+                values[i] = s <= 0.04045f ? s / 12.92f : std::pow((s + 0.055f) / 1.055f, 2.4f);
+            }
+            return values;
+        }();
+        const double px = std::clamp(tp.fx, 0.0, 1.0) * (tile.width - 1);
+        const double py = std::clamp(tp.fy, 0.0, 1.0) * (tile.height - 1);
+        const int x0 = static_cast<int>(px), y0 = static_cast<int>(py);
+        const int x1 = std::min(x0 + 1, tile.width - 1), y1 = std::min(y0 + 1, tile.height - 1);
+        const auto pixel = [&](int x, int y) {
+            const size_t i = (static_cast<size_t>(y) * tile.width + x) * 3;
+            return Vec3{linear[tile.rgb[i]], linear[tile.rgb[i + 1]], linear[tile.rgb[i + 2]]};
         };
-        return {to_lin(tile->rgb[si]), to_lin(tile->rgb[si + 1]), to_lin(tile->rgb[si + 2])};
+        const float tx = static_cast<float>(px - x0), ty = static_cast<float>(py - y0);
+        const Vec3 north = pixel(x0, y0) * (1.0f - tx) + pixel(x1, y0) * tx;
+        const Vec3 south = pixel(x0, y1) * (1.0f - tx) + pixel(x1, y1) * tx;
+        return north * (1.0f - ty) + south * ty;
+    };
+    if (prefer_cached_pnoa && online_provider() == OnlineOrthoProvider::PNOA) {
+        constexpr auto layer = static_cast<uint8_t>(10 + static_cast<int>(OnlineOrthoProvider::PNOA));
+        // Use the terrain streamer's decoded imagery. Never queue a download from a tree sample.
+        for (const int z : {18, 17, 15, 14}) {
+            const auto tp = nspain::latlon_to_tile(clat, clon, z);
+            const auto key = nspain::make_tile_key(layer, static_cast<uint8_t>(z), tp.tx, tp.ty);
+            if (const auto tile = online_cache_.get(key)) return sample(*tile, tp);
+        }
+    }
+    for (const int z : img_zooms_desc_) {
+        const auto tp = nspain::latlon_to_tile(clat, clon, z);
+        if (const auto tile = get_rgb_tile(nspain::LAYER_IMAGERY, z, tp.tx, tp.ty)) return sample(*tile, tp);
     }
     return {0.16f, 0.22f, 0.11f};
 }

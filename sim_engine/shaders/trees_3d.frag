@@ -48,7 +48,6 @@ void main() {
         vec4 lsample = texture(u_leaf_albedo, v_uv);
         if (lsample.a < 0.42) discard;
         int sp = int(floor(v_meta.w));
-        bool conifer = sp == 1 || sp == 6 || sp == 7 || sp == 8;
         bool deciduous = sp == 2 || sp == 4 || sp == 5 || sp == 10 || sp == 11 || sp == 13;
 
         vec3 ln = texture(u_leaf_normal, v_uv).rgb * 2.0 - 1.0;
@@ -57,10 +56,10 @@ void main() {
         vec3 B = cross(n_world, T);
         n_world = normalize(n_world + (T * ln.x + B * ln.y) * 0.70);
 
-        float leaf_luma = max(0.015, dot(lsample.rgb, vec3(0.2126, 0.7152, 0.0722)));
-        float leaf_detail = clamp(leaf_luma / 0.095, 0.56, 1.36);
-        vec3 pnoa = clamp(v_meta.rgb, vec3(0.016, 0.022, 0.012), conifer ? vec3(0.075, 0.095, 0.060) : vec3(0.13, 0.16, 0.095));
-        col = mix(lsample.rgb, pnoa * leaf_detail, 0.56);
+        const vec3 luma_weights = vec3(0.2126, 0.7152, 0.0722);
+        float leaf_detail = clamp(dot(lsample.rgb, luma_weights) / 0.105, 0.70, 1.28);
+        float ground_luma = max(0.012, dot(v_meta.rgb, luma_weights));
+        col = v_meta.rgb * min(1.0, 0.25 / ground_luma) * leaf_detail;
 
         if (u_season == 0) {
             col *= deciduous ? vec3(0.82, 0.78, 0.68) : vec3(0.90, 0.94, 0.99);

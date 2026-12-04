@@ -27,7 +27,7 @@ public:
                        float fwd_e = 0.0f, float fwd_n = 0.0f);
     void invalidate();
     void draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereState &atmo,
-              float agl, float time_sec, Vec2 wind_en, int season, float snowline_m,
+              float agl, float sway_phase, double transition_time, Vec2 wind_en, int season, float snowline_m,
               int veg_detail = 2, float density_scale = 1.0f,
               GLuint mtn_gi_tex = 0, Vec4 mtn_gi_bounds = {0.0f, 0.0f, 1.0f, 1.0f},
               GLuint dem_tex = 0, const Vec4 &dem_bounds = {0.0f, 0.0f, 1.0f, 1.0f},
@@ -51,7 +51,7 @@ private:
     void worker_loop();
     GLuint load_tex2d(const std::string &path, bool srgb);
 
-    static constexpr int max_instances = 22000;
+    static constexpr int max_instances = 64000;
     static constexpr int kTree3dTypes = 6;
     GLuint prog_ = 0;
     GLuint vao_ = 0;
@@ -64,6 +64,7 @@ private:
 
     GLint u_vp_ = -1, u_cam_ = -1, u_agl_ = -1, u_time_ = -1, u_wind_ = -1;
     GLint u_sun_ = -1, u_cool_ = -1, u_warm_ = -1, u_haze_ = -1;
+    GLint u_batch_fade_ = -1, u3_batch_fade_ = -1;
     GLint u_season_ = -1, u_snowline_ = -1, u_near_cut_ = -1, u_veg_q_ = -1, u_mb_ = -1;
     GLint u_cam_en_ = -1, u_db_ = -1, u_dem_en_ = -1, u_veg_fade_ = -1;
 
@@ -77,6 +78,7 @@ private:
     GLint u3_sun_ = -1, u3_cool_ = -1, u3_warm_ = -1, u3_haze_ = -1, u3_season_ = -1, u3_snowline_ = -1, u3_mb_ = -1;
     GLint u3_f3_ = -1, u3_db_ = -1, u3_dem_en_ = -1, u3_cam_agl_ = -1, u3_veg_fade_ = -1;
     std::vector<TreeVolGpu> active_trees_;
+    double batch_fade_start_ = -2.0;
     std::array<std::vector<uint32_t>, kTree3dTypes> tree3d_buckets_;
     std::vector<uint32_t> tree3d_flat_idx_;
     std::vector<uint32_t> vol_vis_idx_;

@@ -20,7 +20,8 @@ enum class AircraftService {
 class AircraftSession {
 public:
     void init(const PackReader &pack, std::filesystem::path profile_file);
-    void init(const PackReader &pack, std::filesystem::path profile_file, const AircraftPackage &aircraft);
+    void init(const PackReader &pack, std::filesystem::path profile_file, const AircraftPackage &aircraft,
+              const std::filesystem::path &legacy_profile_file = {});
     std::string begin_walkaround(const AirportInfo &airport, const LocalAirSample *weather);
     void board(AircraftAndHud &aircraft, double ambient_temp_c);
     bool can_park(const AircraftAndHud &aircraft) const;
@@ -41,7 +42,9 @@ public:
 private:
     friend class GameFrontend;
     void prepare_parking(const AirportInfo &airport);
+    double parking_altitude(double lat, double lon, double heading) const;
     const PackReader *pack_ = nullptr;
+    AircraftParkingGeometry parking_;
     std::filesystem::path profile_file_;
     mutable std::string profile_error_;
     bool preserve_invalid_profile_ = false;

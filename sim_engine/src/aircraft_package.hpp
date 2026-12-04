@@ -24,6 +24,8 @@ struct AircraftPackage {
     std::string model;
     std::string registration;
     std::string systems_profile;
+    // Optional minimum simulator version declared by the add-on, e.g. "0.3.7".
+    std::string min_sim_version;
     std::filesystem::path root;
     std::filesystem::path flight_model_dir;
     std::string exterior_model;

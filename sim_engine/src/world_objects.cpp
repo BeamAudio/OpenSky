@@ -310,14 +310,13 @@ bool overlaps_landmark(const PackReader &pack, const BuildingRec &building, doub
 }
 
 std::optional<WorldObjects::CityRegionData> WorldObjects::read_city_region(
-    const PackReader &pack, const CityRegionGpu &cr, double cam_le, double cam_ln) {
+    const PackReader &pack, const CityRegionGpu &cr, double cam_le, double cam_ln, double stream_radius_m) {
 
     // Dense city blocks can fill the resident buffer within a few kilometres.
     // Reserve room for outlying settlements within the same GPU vertex cap.
-    static constexpr double kStreamRadiusM = 22000.0;
     static constexpr size_t kMaxStreamVerts = 3600000;
     static constexpr size_t kDistantStreamVerts = kMaxStreamVerts / 8;
-    const double r2_max = kStreamRadiusM * kStreamRadiusM;
+    const double r2_max = stream_radius_m * stream_radius_m;
 
     struct Cand { uint32_t idx; double d2; double edge_m; bool selected = false; };
     struct Run { uint32_t first_ch, last_ch; };
@@ -374,7 +373,7 @@ std::optional<WorldObjects::CityRegionData> WorldObjects::read_city_region(
     std::sort(selected.begin(), selected.end());
 
     CityRegionData data;
-    data.complete_radius_m = kStreamRadiusM;
+    data.complete_radius_m = stream_radius_m;
     const auto first_missing = std::find_if(cands.begin(), cands.end(), [](const Cand &c) { return !c.selected; });
     if (first_missing != cands.end()) data.complete_radius_m = first_missing->edge_m;
     if (selected.empty()) return data;
@@ -600,7 +599,8 @@ void WorldObjects::reset_city_stream() {
     city_stream_ = {};
 }
 
-void WorldObjects::ensure_city_regions_for_camera(double cam_east_m, double cam_north_m, bool preload, size_t upload_budget) {
+void WorldObjects::ensure_city_regions_for_camera(double cam_east_m, double cam_north_m, bool preload,
+                                                  size_t upload_budget, double stream_radius_m) {
     constexpr double recenter_m = 4200.0;
     const double now = PlatformWindow::now_sec();
     double clat = pack_->anchor_lat() + cam_north_m / pack_->anchor_m_lat();
@@ -609,7 +609,7 @@ void WorldObjects::ensure_city_regions_for_camera(double cam_east_m, double cam_
     for (CityRegionGpu &cr : city_regions_) {
         double nearest_lat = std::clamp(clat, cr.lat_min, cr.lat_max);
         double nearest_lon = std::clamp(clon, cr.lon_min, cr.lon_max);
-        const bool in_range = nspain::haversine_m(clat, clon, nearest_lat, nearest_lon) <= 26000.0;
+        const bool in_range = nspain::haversine_m(clat, clon, nearest_lat, nearest_lon) <= stream_radius_m + 4000.0;
         const double le = (cam_east_m - cr.off_e) / cr.scl_e;
         const double ln = (cam_north_m - cr.off_n) / cr.scl_n;
         if (&cr == pending.region) {
@@ -669,7 +669,7 @@ void WorldObjects::ensure_city_regions_for_camera(double cam_east_m, double cam_
             continue;
         }
         if (preload) {
-            auto data = read_city_region(*pack_, cr, le, ln);
+            auto data = read_city_region(*pack_, cr, le, ln, stream_radius_m);
             if (!data) continue;
             GLuint vbo = 0, ebo = 0;
             if (!data->vertices.empty()) {
@@ -686,7 +686,7 @@ void WorldObjects::ensure_city_regions_for_camera(double cam_east_m, double cam_
         pending.region = &cr;
         pending.le = le;
         pending.ln = ln;
-        pending.job = std::async(std::launch::async, read_city_region, std::cref(*pack_), std::cref(cr), le, ln);
+        pending.job = std::async(std::launch::async, read_city_region, std::cref(*pack_), std::cref(cr), le, ln, stream_radius_m);
     }
 }
 
@@ -3099,8 +3099,10 @@ void WorldObjects::update_and_render(
 
     // 4b. Map-Wide Pre-Baked Exact-Polygon Populated Zones (streamed per region + 4km macro grid cull + Early-Z!)
     if (!city_regions_.empty()) {
-        ensure_city_regions_for_camera(cam_east_m, cam_north_m, false, quality == 0 ? 256 * 1024 : 512 * 1024);
-        static constexpr float kCityMaxD[5] = {10500.0f, 15000.0f, 17500.0f, 22500.0f, 28000.0f};
+        const double city_stream_r = (wq >= 4) ? 32000.0 : 22000.0;
+        ensure_city_regions_for_camera(cam_east_m, cam_north_m, false,
+                                       quality == 0 ? 256 * 1024 : 512 * 1024, city_stream_r);
+        static constexpr float kCityMaxD[5] = {10500.0f, 15000.0f, 17500.0f, 22500.0f, 32000.0f};
         static constexpr float kCityNear[5] = {  820.0f,   900.0f,  1350.0f,  2200.0f,  3500.0f};
         const bool balanced_city = (quality == 0 && wq <= 1);
         const float detail = balanced_city ? std::clamp(city_detail_headroom, 0.0f, 1.0f) : 0.0f;
@@ -3175,7 +3177,7 @@ void WorldObjects::update_and_render(
             });
             // Per-frame index budget keeps dense megacities (Barcelona) within iGPU frame time
             // while pulling far-fade smoothly to the farthest included chunk distance.
-            static constexpr size_t kCityMaxIdx[5] = {950000u, 1150000u, 2200000u, 6000000u, 9000000u};
+            static constexpr size_t kCityMaxIdx[5] = {950000u, 1150000u, 2200000u, 6000000u, 12000000u};
             const size_t max_city_idx = balanced_city ? 760000u :
                 static_cast<size_t>(kCityMaxIdx[wq] * std::clamp(ds * ds, 0.50f, 1.15f));
             const size_t nearby_budget = max_city_idx - (balanced_city ? 110000u : 0u);
@@ -3396,7 +3398,7 @@ void WorldObjects::update_and_render(
     if (total_bldgs_ > 0) {
         static constexpr float kBldgRad[5] = {2400.0f, 3300.0f, 2800.0f, 5800.0f, 7500.0f};
         float b_rad = kBldgRad[wq] * ds;
-        float far_rad = wq >= 4 ? 26000.0f : 22000.0f;
+        float far_rad = wq >= 4 ? 32000.0f : 22000.0f;
         glNamedBufferSubData(bldg_cmd_ssbo_, 0, sizeof(bldg_base_cmds_), bldg_base_cmds_);
         glNamedBufferSubData(bldg_sh_cmd_ssbo_, 0, sizeof(bldg_sh_base_cmds_), bldg_sh_base_cmds_);
         glNamedBufferSubData(bldg_lod1_cmd_ssbo_, 0, sizeof(bldg_lod1_base_cmd_), &bldg_lod1_base_cmd_);

@@ -68,7 +68,7 @@ def record(args):
                 path = frames / f"frame_{n:05d}.ppm"
                 data = wait_for_frame(path, simulator, timeout=600 if n == 0 else 90)
                 encoder.stdin.write(data)
-                if n in (120, 690, 1050, 1770, 2390):
+                if n in (300, 900, 1500, 2100, 2700):
                     Image.frombytes("RGB", (WIDTH, HEIGHT), data[len(HEADER):]).save(out / f"still-{n:04d}.png")
                 # This path belongs to the fresh capture directory. The encoder has
                 # already accepted the complete frame before we remove the copy.
@@ -95,8 +95,9 @@ def record(args):
                 encoder.terminate()
                 encoder.wait()
     log = scene_log.read_text(encoding="utf-8", errors="replace")
-    if not re.search(r"source=Dynamic climate .* frames=3000", log):
-        raise RuntimeError(f"No complete Dynamic weather capture in {scene_log}")
+    wx_frames = sum(int(m.group(1)) for m in re.finditer(r"source=Dynamic climate .* frames=(\d+)", log))
+    if wx_frames != 3000:
+        raise RuntimeError(f"Expected 3000 Dynamic weather frames in {scene_log}, got {wx_frames}")
     print(f"Recorded {intermediate} with separate native stereo audio", flush=True)
 
 

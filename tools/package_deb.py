@@ -117,7 +117,7 @@ OPTIONAL_ADDONS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ),
 )
 
-ALL_BASELINE_FILES = ARAGON_FILES + CATALONIA_FILES
+
 
 EXTRA_RUNTIME_DEPS = (
     "libgl1",
@@ -463,7 +463,7 @@ def main() -> int:
         "--packs-dir",
         type=Path,
         default=ROOT / "packs",
-        help="folder containing the reviewed Aragón and Catalunya baseline region files",
+        help="folder containing the reviewed Aragón baseline region files; optional regions are packaged as independent add-ons",
     )
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist")
     parser.add_argument(

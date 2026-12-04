@@ -51,7 +51,7 @@ private:
     void worker_loop();
     GLuint load_tex2d(const std::string &path, bool srgb);
 
-    static constexpr int max_instances = 64000;
+    static constexpr int max_instances = 160000;
     static constexpr int kTree3dTypes = 6;
     GLuint prog_ = 0;
     GLuint vao_ = 0;
@@ -66,7 +66,7 @@ private:
     GLint u_sun_ = -1, u_cool_ = -1, u_warm_ = -1, u_haze_ = -1;
     GLint u_batch_fade_ = -1, u3_batch_fade_ = -1;
     GLint u_season_ = -1, u_snowline_ = -1, u_near_cut_ = -1, u_veg_q_ = -1, u_mb_ = -1;
-    GLint u_cam_en_ = -1, u_db_ = -1, u_dem_en_ = -1, u_veg_fade_ = -1;
+    GLint u_cam_en_ = -1, u_db_ = -1, u_dem_en_ = -1, u_veg_fade_ = -1, u_tier_hi_ = -1;
 
     GLuint tree3d_prog_ = 0;
     GLuint tree3d_vao_ = 0, tree3d_vbo_ = 0, tree3d_ebo_ = 0;
@@ -76,7 +76,7 @@ private:
     bool tree3d_loaded_ = false;
     GLint u3_vp_ = -1, u3_cam_ = -1, u3_time_ = -1, u3_wind_ = -1, u3_base_ = -1, u3_near_cut_ = -1;
     GLint u3_sun_ = -1, u3_cool_ = -1, u3_warm_ = -1, u3_haze_ = -1, u3_season_ = -1, u3_snowline_ = -1, u3_mb_ = -1;
-    GLint u3_f3_ = -1, u3_db_ = -1, u3_dem_en_ = -1, u3_cam_agl_ = -1, u3_veg_fade_ = -1;
+    GLint u3_f3_ = -1, u3_db_ = -1, u3_dem_en_ = -1, u3_cam_agl_ = -1, u3_veg_fade_ = -1, u3_tier_hi_ = -1;
     std::vector<TreeVolGpu> active_trees_;
     double batch_fade_start_ = -2.0;
     std::array<std::vector<uint32_t>, kTree3dTypes> tree3d_buckets_;

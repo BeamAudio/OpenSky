@@ -55,8 +55,8 @@ public:
         if (ceiling_ != ceiling) {
             ceiling_ = ceiling;
             city_detail_headroom_ = 0.0f;
-            // Start at 60% (>720p on 1080p) on Balanced for immediate 60 FPS headroom, climbing to 100% native when GPU/thermal headroom allows.
-            pixels_ = std::min(ceiling_, 60);
+            // Start at 70% (>720p on 1080p) on Balanced for sharp visuals with 60 FPS headroom, climbing to 100% native when GPU/thermal headroom allows.
+            pixels_ = std::min(ceiling_, 70);
             start_frame_ = frame;
             gpu_ema_ms_ = 11.0;
             gpu_peak_ms_ = 12.0;
@@ -100,13 +100,13 @@ public:
             }
         }
 
-        // Begin shedding load gently at 76 C so the mobile APU stays cool and quiet.
-        // Full pressure at 86 C, hard clamp at 88 C.
+        // Begin shedding load gently at 84 C so the mobile APU stays responsive up to 92 C.
+        // Full pressure at 92 C, soft guard at 94 C, hard clamp at 96 C.
         const float thermal_p = (package_temp_c > 0.0)
-            ? std::clamp(static_cast<float>((package_temp_c - 76.0) / 10.0), 0.0f, 1.0f)
+            ? std::clamp(static_cast<float>((package_temp_c - 84.0) / 8.0), 0.0f, 1.0f)
             : 0.0f;
-        const double soft_budget_ms = 14.2 - thermal_p * 2.6;
-        const double recover_budget_ms = soft_budget_ms - 1.6;
+        const double soft_budget_ms = 14.5 - thermal_p * 2.0;
+        const double recover_budget_ms = soft_budget_ms - 1.4;
 
         if ((frame - start_frame_) >= 24 && (now - last_eval_s_) >= 0.25) {
             last_eval_s_ = now;
@@ -132,9 +132,9 @@ public:
             const float rate = (raw_p > pressure_) ? 0.30f : 0.20f;
             pressure_ = std::clamp(pressure_ + (raw_p - pressure_) * rate, 0.0f, 1.0f);
 
-            // Protect 60 FPS & cool temps by adapting down to 44% (or 36% under thermal or sustained GPU pressure).
-            const int min_pix = (thermal_p >= 0.60f || (pressure_ >= 0.75f && gpu_ema_ms_ > soft_budget_ms + 0.6))
-                ? std::min(36, ceiling_) : std::min(44, ceiling_);
+            // Protect 60 FPS & thermal headroom by adapting down to 56% (or 44% under high thermal/sustained GPU pressure).
+            const int min_pix = (thermal_p >= 0.75f || (pressure_ >= 0.75f && gpu_ema_ms_ > soft_budget_ms + 0.6))
+                ? std::min(44, ceiling_) : std::min(56, ceiling_);
             const double down_cooldown_s = (frame - start_frame_) < 180 ? 0.40 : 1.5;
             if ((now - last_resize_s_) >= down_cooldown_s &&
                 (pressure_ >= 0.58f || consec_missed_ >= 4 || missed_ >= 8 || gpu_ema_ms_ > soft_budget_ms + 0.9) &&
@@ -156,7 +156,7 @@ public:
                 reset_samples(now);
             }
 
-            if (package_temp_c >= 88.0) {
+            if (package_temp_c >= 96.0) {
                 // Hard thermal guard: stay at the smallest internal buffer and
                 // minimum continuous detail until the package cools.
                 pressure_ = 1.0f;
@@ -166,6 +166,15 @@ public:
                     last_resize_s_ = now;
                     reset_samples(now);
                     std::fprintf(stderr, "[BUDGET] thermal clamp -> 36%% (temp %.0f C)\n", package_temp_c);
+                }
+            } else if (package_temp_c >= 94.0) {
+                pressure_ = std::max(pressure_, 0.90f);
+                if (pixels_ > 44 || !reduced_detail_) {
+                    pixels_ = 44;
+                    reduced_detail_ = true;
+                    last_resize_s_ = now;
+                    reset_samples(now);
+                    std::fprintf(stderr, "[BUDGET] thermal soft guard -> 44%% (temp %.0f C)\n", package_temp_c);
                 }
             }
             if (!reduced_detail_ && ((pressure_ >= 0.85f && pixels_ <= min_pix) || thermal_p >= 0.75f)) {

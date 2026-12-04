@@ -53,7 +53,7 @@ flowchart TB
 
 ### Application and window
 
-`sim_engine/src/main.cpp` owns startup, pack selection, the simulation clock, region transitions, worker coordination, frame pacing and render order. `PlatformWindow` owns the native window, OpenGL context, input events and presentation surface. The supported native path is Linux/X11/GLX.
+`sim_engine/src/main.cpp` owns startup, pack selection, the simulation clock, region transitions, worker coordination, frame pacing and render order. `PlatformWindow` owns the native window, OpenGL context, input events and presentation surface. Both native paths are supported: Linux/X11/GLX (the development runtime) and Windows/WGL (shipped as the Windows x64 release).
 
 `GameFrontend` builds the World, logbook, settings, controls, walkaround, navigation and replay interfaces. It sends explicit requests such as `Walk`, `Board` and `Park`; it does not own the flight dynamics model. `AircraftSession` validates those actions against the ownership rules and uses `FleetProfile` to persist state.
 
@@ -89,7 +89,7 @@ The renderer consumes the most recently published aircraft and weather state. Re
 
 `builder/` creates region packs from licensed source data. `protocol/pack_format.*` defines `.nspack`. Optional companions include `.relief.png`, `_cities.nscity`, `_city_sh.nsshd` and `_scenery.nsscn`. The Iberian climate domain and its coarse geographic data ship with the base game.
 
-The release baseline is one complete game containing both Aragón and Catalunya. Users can install compatible region packs under their user data directory. Generated packs, downloaded imagery, caches, screenshots and temporary bakes must stay outside tracked source.
+The core release contains the simulator and the bundled Aragón baseline. Users can install compatible region packs, including Catalunya, under their user data directory. Generated packs, downloaded imagery, caches, screenshots and temporary bakes must stay outside tracked source.
 
 ## Change guidance
 

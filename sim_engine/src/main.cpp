@@ -787,13 +787,13 @@ int main(int argc, char **argv) {
             apply_graphics_profile(graphics_settings, 2);
             graphics_settings.fps_limit = 60;
         } else if (graphics_profile_override < 0) {
-            // Promotional captures default to Ultra quality and the 200% terrain radius
+            // Promotional captures default to Ultra quality and the 450% terrain radius
             // without changing the user's saved settings.
             apply_graphics_profile(graphics_settings, 2);
             graphics_settings.pixel_percent = 100;
-            graphics_settings.terrain_lod_percent = 200;
+            graphics_settings.terrain_lod_percent = 450;
         } else {
-            graphics_settings.terrain_lod_percent = 200;
+            graphics_settings.terrain_lod_percent = 450;
         }
     }
     if (windshield_fx_override >= 0) graphics_settings.windshield_fx_quality = windshield_fx_override;
@@ -1635,7 +1635,9 @@ int main(int argc, char **argv) {
             );
             if (topdown_dir.empty()) {
                 const Vec4 cam_fwd = cam_rot.mul({0.0f, 0.0f, -1.0f, 0.0f});
-                vegetation.update_around(pack, lat, lon, static_cast<float>(cam_agl), eff_veg_q, cam_fwd.x, -cam_fwd.z);
+                const float veg_fwd_e = walking ? cam_fwd.x : static_cast<float>(std::sin(st.heading_deg * DEG2RAD_D));
+                const float veg_fwd_n = walking ? -cam_fwd.z : static_cast<float>(std::cos(st.heading_deg * DEG2RAD_D));
+                vegetation.update_around(pack, lat, lon, static_cast<float>(cam_agl), eff_veg_q, veg_fwd_e, veg_fwd_n);
                 vegetation.draw(
                     vp, Vec3{static_cast<float>(cam_e), static_cast<float>(cam_alt), static_cast<float>(cam_n)},
                     sky_clouds.atmo(), static_cast<float>(cam_agl),
@@ -1946,6 +1948,7 @@ int main(int argc, char **argv) {
             matched_profile_route = true;
             profiler.set_scene(std::string(name) + "_warmup");
             transition_world(lat, lon);
+            ac_hud.systems().reset_to_running_default();
             ac_hud.reset_flight(lat, lon, pack.sample_elevation(lat, lon) + agl, heading, 100.0, false);
             ac_hud.state().slew_fast = stress;
             sky_clouds.reset_temporal_history();
@@ -2805,6 +2808,7 @@ int main(int argc, char **argv) {
         }
 
         if (cockpit_qa) {
+            ac_hud.systems().reset_to_running_default();
             snap("cockpit_forward.png", 42.53131, 0.47676, 110.0, 160.0, -3.0, 0, 0.0, 0.0f, -7.0f, 0.0, -0.25, false);
             snap("cockpit_panel.png", 42.53131, 0.47676, 110.0, 160.0, -3.0, 0, 0.0, -13.0f, -27.0f, 0.0, -0.25, false);
             snap("cockpit_side.png", 42.53131, 0.47676, 110.0, 160.0, 0.0, 0, 0.0, 82.0f, -16.0f, 0.0, 0.0, false);
@@ -3468,13 +3472,22 @@ int main(int argc, char **argv) {
                         const char *name;
                         double lat, lon, heading, agl;
                         float chase_dist, yaw0, yaw1, pitch0, pitch1;
+                        bool cockpit;
                         int frames;
                     };
                     static constexpr Shot037 kShots037[] = {
-                        {"Zaragoza — Ebro River", 41.65690, -0.87870,  35.0, 500.0, 11.5f,  20.0f, -18.0f, -18.0f, -18.0f, 3000},
+                        {"Zaragoza — Historic Center",   41.64850, -0.88800,  15.0, 480.0, 11.0f,  22.0f, -18.0f, -18.0f, -18.0f, false, 600},
+                        {"Huesca — Cathedral & City",    42.13100, -0.41500,  35.0, 480.0, 11.0f, -22.0f,  18.0f, -16.0f, -20.0f, false, 600},
+                        {"Jaca — Pyrenees Citadel",      42.56400, -0.55600,  50.0, 500.0, 11.5f,  20.0f, -20.0f, -16.0f, -18.0f, false, 600},
+                        {"Embalse de Mediano — Cockpit", 42.31800,  0.19700,  15.0, 480.0, 11.0f, -10.0f,  12.0f,  -6.0f,  -8.0f, true,  600},
+                        {"Castejon de Sos — Pyrenees",   42.51100,  0.49100, 315.0, 520.0, 11.5f,  24.0f, -16.0f, -14.0f, -18.0f, false, 600},
                     };
                     static constexpr Shot037 kShotsNSpain[] = {
-                        {"Santander — Cantabria",         43.46917, -3.76621, 245.0, 500.0, 11.0f,  24.0f, -22.0f, -16.0f, -22.0f, 3000},
+                        {"Santander — Cantabria",         43.46917, -3.76621, 245.0, 500.0, 11.0f,  24.0f, -20.0f, -16.0f, -22.0f, false, 600},
+                        {"San Sebastian — Basque Coast",  43.32100, -1.98500, 260.0, 500.0, 11.5f, -22.0f,  18.0f, -16.0f, -20.0f, false, 600},
+                        {"Picos de Europa — Covadonga",   43.26500, -4.96000, 140.0, 540.0, 12.0f,  20.0f, -22.0f, -14.0f, -18.0f, false, 600},
+                        {"Rias Baixas — Galicia",         42.24000, -8.72000, 310.0, 480.0, 11.0f, -12.0f,  12.0f,  -6.0f,  -8.0f, true,  600},
+                        {"Segovia — Castilla y Leon",     40.94800, -4.11800,  45.0, 500.0, 12.0f,  22.0f, -18.0f, -16.0f, -20.0f, false, 600},
                     };
                     const bool is_nspain = (promo_clip == "northern_spain_10");
                     const Shot037 *shots = is_nspain ? kShotsNSpain : kShots037;
@@ -3508,7 +3521,7 @@ int main(int argc, char **argv) {
                             ac_hud.systems().reset_to_running_default();
                             ac_hud.reset_flight(shot.lat, shot.lon, altitude, shot.heading, 78.0, false);
                             st.paused = false;
-                            st.view_mode = 1;
+                            st.view_mode = shot.cockpit ? 0 : 1;
                             st.chase_dist_m = shot.chase_dist;
                             st.look_pitch_deg = shot.pitch0;
                             st.look_yaw_deg = shot.yaw0;
@@ -3554,16 +3567,11 @@ int main(int argc, char **argv) {
                         for (int f = 0; f < shot.frames && !win.should_close(); ++f) {
                             win.poll_events();
                             advance_shot(f);
-                            const bool inside = aircraft_package.id == "p2002_sierra" &&
-                                f >= shot.frames * 3 / 10 && f < shot.frames * 6 / 10;
+                            const bool inside = shot.cockpit;
                             const int shot_view = inside ? 0 : 1;
                             if (st.view_mode != shot_view) {
                                 st.view_mode = shot_view;
                                 sky_clouds.reset_temporal_history();
-                            }
-                            if (inside) {
-                                st.look_yaw_deg = 0.0f;
-                                st.look_pitch_deg = -4.0f;
                             }
                             save_sim_frame();
                             push_audio(inside);

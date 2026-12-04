@@ -220,7 +220,7 @@ bool aircraft_catalog_check() {
         "nose_gear_forward_m=1.31\nmain_gear_aft_m=0.31\nmain_gear_half_track_m=0.925\n";
     if (!stage(installed, "legacy", common + "version=1\nid=legacy\nsystems_profile=c172s\n") ||
         !stage(user, "legacy-duplicate", common + "version=1\nid=Legacy\nsystems_profile=c172s\n") ||
-        !stage(user, "valid-rotax", common + "version=2\nid=p2002_sierra\nsystems_profile=rotax_912_uls_v1\n" + v2_geometry) ||
+        !stage(user, "valid-rotax", common + "version=2\nid=p2002_sierra\nsystems_profile=rotax_912_uls_v1\nmin_sim_version=0.3.0\n" + v2_geometry) ||
         !stage(user, "invalid-version", common + "version=1\nid=invalid-version\nsystems_profile=rotax_912_uls_v1\n") ||
         !stage(user, "missing-geometry", common + "version=2\nid=missing-geometry\nsystems_profile=rotax_912_uls_v1\n")) return false;
     const auto result = discover_aircraft_packages({installed, user});
@@ -229,6 +229,7 @@ bool aircraft_catalog_check() {
     const auto &rotax = result.packages.back();
     return legacy.id == "legacy" && legacy.systems_profile == "single_piston_v1" &&
            rotax.id == "p2002_sierra" && rotax.uses_rotax_912() && rotax.bus_voltage == 14.0 &&
+           rotax.min_sim_version == "0.3.0" &&
            rotax.max_flap_speed_kt == 67.0 && std::abs(rotax.parking.main_half_track_m - 0.925) < 1e-8;
 }
 

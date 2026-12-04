@@ -66,10 +66,12 @@ float dem_sun_occ_3d(vec2 en, float h_msl, vec3 dir) {
 void main() {
     uint tid = tree_indices[u_base_offset + gl_InstanceID];
     TreeVolGpu t = trees[tid];
-    int batch = int(t.meta_col.w) / 16;
-    t.meta_col.w -= float(batch * 16);
-    float H = t.pos_h.w;
+    int code = int(floor(t.meta_col.w));
+    int batch = code / 48;
+    int sp = code % 16;
     float seed = fract(t.meta_col.w);
+    t.meta_col.w = float(sp) + seed;
+    float H = t.pos_h.w;
     float yaw = seed * 6.2831853;
     float cy = cos(yaw), sy = sin(yaw);
     float w_scl = 0.85 + fract(seed * 17.31) * 0.34;

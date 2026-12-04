@@ -22,6 +22,7 @@ uniform vec2 u_wind_en;
 uniform float u_batch_fade;
 uniform float u_near_cut_m = 0.0;
 uniform vec4 u_veg_fade = vec4(1550.0, 2100.0, 650.0, 950.0);
+uniform vec3 u_tier_hi = vec3(450.0, 1950.0, 5900.0);
 uniform vec3 u_sun = vec3(0.4, 0.8, 0.4);
 uniform vec4 u_dem_bounds = vec4(0.0, 0.0, 1.0, 1.0);
 uniform int u_dem_enabled = 0;
@@ -61,25 +62,28 @@ void main() {
     float d2_xz = dot(base_cam.xz, base_cam.xz);
     base_cam.y -= d2_xz / 12756274.0; // Spherical Earth curvature drop matching terrain
 
-    int batch = int(t.meta_col.w) / 16; // retained, arriving, departing
-    t.meta_col.w -= float(batch * 16);
-    int sp = int(floor(t.meta_col.w));
+    int code = int(floor(t.meta_col.w));
+    int batch = code / 48; // 0=retained, 1=arriving, 2=departing
+    int tier = (code / 16) % 3;
+    int sp = code % 16;
     float seed = fract(t.meta_col.w);
+    t.meta_col.w = float(sp) + seed;
     bool low_shrub = sp == 3 || sp == 11;
     float dist = length(base_cam);
     vec2 bend = clamp(u_wind_en, vec2(-16.0), vec2(16.0)) * 0.002;
     float wave = 0.55 + 0.45 * sin(u_sway_phase + seed * 6.2831853);
     float sway_fade = 1.0 - smoothstep(300.0, 480.0, dist);
     v_sway = vec2(bend.x, -bend.y) * wave * sway_fade;
-    // Per-tree stochastic survival distance + macro spatial noise -> progressive density thinning (ZERO hard cutoff line!)
+    // Per-tree stochastic survival distance + macro spatial noise -> progressive density thinning per tier
     float macro_u = 0.5 + 0.5 * sin(t.pos_h.x * 0.0017 + sin(t.pos_h.z * 0.0013) * 1.4)
                               * cos(t.pos_h.z * 0.0019 - cos(t.pos_h.x * 0.0011) * 1.2);
     float h_bias = smoothstep(5.0, 14.0, t.pos_h.w) * 0.28;
     float keep_u = clamp(fract(seed * 7.131 + 0.13) * 0.68 + macro_u * 0.22 + h_bias, 0.0, 1.0);
-    float ramp_start = u_veg_fade.x * 0.42;
-    float fade_span = clamp((u_veg_fade.y - ramp_start) * 0.22, 220.0, 750.0);
-    float tree_hi = ramp_start + fade_span + (u_veg_fade.y - (ramp_start + fade_span)) * keep_u;
-    float tree_lo = max(ramp_start * 0.70, tree_hi - fade_span);
+    float t_max = (tier == 0) ? u_tier_hi.x : (tier == 1 ? u_tier_hi.y : u_tier_hi.z);
+    float t_min = (tier == 0) ? u_tier_hi.x * 0.45 : (tier == 1 ? u_tier_hi.x * 0.75 : u_tier_hi.y * 0.75);
+    float fade_span = clamp((t_max - t_min) * 0.35, 140.0, 900.0);
+    float tree_hi = (t_min + fade_span) + (t_max - (t_min + fade_span)) * keep_u;
+    float tree_lo = max(t_min * 0.70, tree_hi - fade_span);
     float dist_fade = 1.0 - smoothstep(tree_lo, tree_hi, dist);
     float agl_hi_t = mix(u_veg_fade.z * 0.85 + (u_veg_fade.w - u_veg_fade.z) * 0.45, u_veg_fade.w, keep_u);
     float agl_fade = 1.0 - smoothstep(max(120.0, agl_hi_t - (u_veg_fade.w - u_veg_fade.z) * 0.55), agl_hi_t, u_cam_agl);
@@ -92,8 +96,8 @@ void main() {
         return;
     }
 
-    // Gently sink dissolving crowns into the rising LiDAR terrain-canopy height.
-    float H = t.pos_h.w * mix(0.36, 1.0, smoothstep(0.0, 0.85, fade));
+    // Gently sink dissolving far-horizon crowns only (never shrink/sprout during batch crossfades!).
+    float H = t.pos_h.w * mix(0.60, 1.0, smoothstep(0.0, 0.85, dist_fade));
     float far_w = mix(1.0, 1.24, smoothstep(900.0, 3600.0, dist));
     // Tight species bounding radius in unit tree space (covers irregular boughs & width variation).
     bool new_broad = (sp >= 8 && sp <= 10) || sp == 13;

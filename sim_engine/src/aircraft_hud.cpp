@@ -3414,18 +3414,27 @@ void AircraftAndHud::apply_damage_rig(std::vector<Mat4> &anim, float flaps_rad, 
     };
     const float g_flex = static_cast<float>(std::clamp((fdm_.state().g_load - 1.0) * 0.018, -0.04, 0.09));
 
+    auto is_child_of = [this](const GlbMeshData &m, const char *child, const char *parent) {
+        auto ci = m.node_index.find(visual_node_name(m, child));
+        auto pi = m.node_index.find(visual_node_name(m, parent));
+        return ci != m.node_index.end() && pi != m.node_index.end() &&
+               static_cast<size_t>(ci->second) < m.nodes.size() &&
+               m.nodes[static_cast<size_t>(ci->second)].parent == pi->second;
+    };
     const float wob = (pn > 0.06f && prop_angle_rad_ > 0.0f && !broken_prop_) ? (pn * 0.045f) : 0.0f;
     set_node(ext_mesh_, anim, "PropHub",
-             Mat4::rotate_yxz(wob, broken_prop_ ? 0.35f : prop_angle_rad_, wob * 0.6f));
+             Mat4::rotate_yxz(wob, wob * 0.6f, broken_prop_ ? 0.35f : prop_angle_rad_));
     if (const auto *bp = find_broken("PropBlades")) {
         set_node(ext_mesh_, anim, "PropBlades",
                  Mat4::translate(bp->pos_off) * Mat4::rotate_yxz(bp->rot.y, bp->rot.x, bp->rot.z));
     } else if (broken_prop_) {
         set_node(ext_mesh_, anim, "PropBlades", Mat4::rotate_yxz(0.23f, 0.78f, -0.37f));
+    } else if (is_child_of(ext_mesh_, "PropBlades", "PropHub")) {
+        // PropBlades is parented under PropHub and inherits its Z-axis spin.
+        set_node(ext_mesh_, anim, "PropBlades", Mat4::identity());
     } else {
-        // The spinner and both blades share the JSBSim propeller shaft angle.
-        // Damage adds a small wobble without freezing the blades in flight.
-        set_node(ext_mesh_, anim, "PropBlades", Mat4::rotate_yxz(wob, prop_angle_rad_, wob * 0.6f));
+        // Sibling PropBlades: share the JSBSim propeller shaft Z-rotation.
+        set_node(ext_mesh_, anim, "PropBlades", Mat4::rotate_yxz(wob, wob * 0.6f, prop_angle_rad_));
     }
 
     if (const auto *bp = find_broken("Wing_L")) {
@@ -3658,13 +3667,23 @@ void AircraftAndHud::render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, con
         std::vector<float> alpha(nn, 1.0f);
         std::vector<float> emiss(nn, 1.0f);
 
-        // Animated spinning prop motion veil visible through front windshield
-        set_node(ckpt_mesh_, anim, "PropHub", Mat4::rotate_yxz(0.0f, prop_angle_rad_, 0.0f));
-        set_node(ckpt_mesh_, anim, "PropBlades", Mat4::rotate_yxz(0.0f, prop_angle_rad_, 0.0f));
-        set_node(ckpt_mesh_, anim, "PropBlurDisc", Mat4::rotate_yxz(0.0f, prop_angle_rad_, 0.0f));
+        // Animated spinning prop motion veil visible through front windshield (spin around -Z thrust axis)
+        auto is_ckpt_child = [this](const char *child, const char *parent) {
+            auto ci = ckpt_mesh_.node_index.find(visual_node_name(ckpt_mesh_, child));
+            auto pi = ckpt_mesh_.node_index.find(visual_node_name(ckpt_mesh_, parent));
+            return ci != ckpt_mesh_.node_index.end() && pi != ckpt_mesh_.node_index.end() &&
+                   static_cast<size_t>(ci->second) < ckpt_mesh_.nodes.size() &&
+                   ckpt_mesh_.nodes[static_cast<size_t>(ci->second)].parent == pi->second;
+        };
+        const bool has_ckpt_blur = ckpt_mesh_.node_index.count(visual_node_name(ckpt_mesh_, "PropBlurDisc")) > 0;
+        set_node(ckpt_mesh_, anim, "PropHub", Mat4::rotate_yxz(0.0f, 0.0f, prop_angle_rad_));
+        set_node(ckpt_mesh_, anim, "PropBlades",
+                 is_ckpt_child("PropBlades", "PropHub") ? Mat4::identity() : Mat4::rotate_yxz(0.0f, 0.0f, prop_angle_rad_));
+        set_node(ckpt_mesh_, anim, "PropBlurDisc", Mat4::rotate_yxz(0.0f, 0.0f, prop_angle_rad_));
+        set_f(ckpt_mesh_, alpha, "PropBlades", has_ckpt_blur ? (1.0f - blur_t * 0.88f) : (1.0f - blur_t * 0.72f));
         // Keep the spinning propeller subtle through the windshield. An opaque
         // disc here obscures the view and reads like a rectangular reflection.
-        set_f(ckpt_mesh_, alpha, "PropBlurDisc", blur_t * 0.035f);
+        set_f(ckpt_mesh_, alpha, "PropBlurDisc", blur_t * 0.045f);
 
         // Live 3D flight controls: Ram's-horn Yoke (with idle/crank shudder), Pedals + Toe Brakes, Knobs, Fuel Shutoff!
         const float y_vib = idle_vib * 0.0022f * std::sin(sim_time_sec * 37.0f);
@@ -3757,9 +3776,10 @@ void AircraftAndHud::render_aircraft_3d(const Mat4 &vp, const Vec3 &cam_off, con
 
         // Live animated exterior control surfaces, chrome spinner + soft fading PropBlades + PropBlurDisc & aviation lights!
         apply_damage_rig(anim, flaps_rad, ail, elv, trm, rud);
-        set_f(ext_mesh_, alpha,   "PropBlades",   1.0f - blur_t * 0.18f);
-        set_node(ext_mesh_, anim, "PropBlurDisc", Mat4::rotate_yxz(0.0f, prop_angle_rad_ * 1.37f, 0.0f));
-        set_f(ext_mesh_, alpha,   "PropBlurDisc", blur_t * 0.035f);
+        const bool has_ext_blur = ext_mesh_.node_index.count(visual_node_name(ext_mesh_, "PropBlurDisc")) > 0;
+        set_node(ext_mesh_, anim, "PropBlurDisc", Mat4::rotate_yxz(0.0f, 0.0f, prop_angle_rad_ * 1.37f));
+        set_f(ext_mesh_, alpha,   "PropBlades",   has_ext_blur ? (1.0f - blur_t * 0.85f) : (1.0f - blur_t * 0.48f));
+        set_f(ext_mesh_, alpha,   "PropBlurDisc", blur_t * 0.42f);
 
         // Exterior aviation lights coupled 100% to electrical bus, breakers & switches (all dark when Cold & Dark!)
         const float bus_mul = (systems_.get_bus_volts() >= 19.5) ? (cranking ? 0.56f : 1.0f) : 0.0f;

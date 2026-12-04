@@ -1,5 +1,7 @@
 #include "aircraft_package.hpp"
 
+#include "opensky_version.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -38,6 +40,42 @@ bool parse_number(const std::string &text, double &out) {
         out = std::stod(text, &used);
         return used == text.size() && std::isfinite(out);
     } catch (...) { return false; }
+}
+
+// Numeric dot-separated version components, ignoring any pre-release suffix.
+std::vector<int> version_components(const std::string &value) {
+    std::vector<int> parts;
+    size_t i = 0;
+    while (i < value.size() && parts.size() < 4) {
+        while (i < value.size() && !std::isdigit(static_cast<unsigned char>(value[i]))) ++i;
+        if (i >= value.size()) break;
+        int number = 0;
+        while (i < value.size() && std::isdigit(static_cast<unsigned char>(value[i])))
+            number = number * 10 + (value[i++] - '0');
+        parts.push_back(number);
+        if (i < value.size() && value[i] == '.') ++i; else break;
+    }
+    if (parts.empty()) parts.push_back(0);
+    return parts;
+}
+
+bool valid_version_text(const std::string &value) {
+    bool digit = false;
+    for (const char ch : value) {
+        if (std::isdigit(static_cast<unsigned char>(ch))) digit = true;
+        else if (ch != '.' && ch != '-' && ch != '+') return false;
+    }
+    return digit;
+}
+
+bool version_less(const std::vector<int> &a, const std::vector<int> &b) {
+    const size_t count = std::max(a.size(), b.size());
+    for (size_t i = 0; i < count; ++i) {
+        const int av = i < a.size() ? a[i] : 0;
+        const int bv = i < b.size() ? b[i] : 0;
+        if (av != bv) return av < bv;
+    }
+    return false;
 }
 
 bool valid_package_asset(const std::filesystem::path &root, const std::string &value,
@@ -94,7 +132,7 @@ bool load_one(const std::filesystem::path &directory, AircraftPackage &out, std:
         "format", "version", "id", "name", "manufacturer", "model", "registration", "systems_profile",
         "flight_model_dir", "exterior_model", "cockpit_model", "rain_front", "rain_side",
         "cockpit_eye_height_m", "max_flaps_deg", "left_tank_capacity_gal",
-        "right_tank_capacity_gal", "oil_capacity_quarts", "bus_voltage"
+        "right_tank_capacity_gal", "oil_capacity_quarts", "bus_voltage", "min_sim_version"
     };
     static const std::unordered_set<std::string> format_2_keys = {
         "max_flap_speed_kt", "parking_height_m", "nose_gear_forward_m", "main_gear_aft_m", "main_gear_half_track_m"
@@ -118,6 +156,11 @@ bool load_one(const std::filesystem::path &directory, AircraftPackage &out, std:
     out.model = get("model");
     out.registration = get("registration");
     out.systems_profile = get("systems_profile");
+    out.min_sim_version = get("min_sim_version");
+    if (!out.min_sim_version.empty() &&
+        (out.min_sim_version.size() > 24 || !valid_version_text(out.min_sim_version))) {
+        error = "min_sim_version must be a numeric version such as 0.3.7"; return false;
+    }
     if (!valid_id(out.id) || out.name.empty() || out.name.size() > 100 || out.manufacturer.size() > 100 ||
         out.model.size() > 100 || out.registration.size() > 24) { error = "invalid id or display metadata"; return false; }
     if (out.systems_profile == "c172s") out.systems_profile = "single_piston_v1";
@@ -224,6 +267,16 @@ AircraftPackageResult discover_aircraft_packages(const std::vector<std::filesyst
                        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
         if (!ids.insert(folded_id).second) {
                 result.warnings.push_back(it->path().string() + ": duplicate aircraft id '" + package.id + "' (earlier package wins)");
+                continue;
+            }
+            // Add-ons are released independently of the simulator. Refuse a
+            // package that declares a newer minimum version than this build so
+            // an older simulator cannot load incompatible content.
+            if (!package.min_sim_version.empty() &&
+                version_less(version_components(OPENSKY_VERSION_STRING),
+                             version_components(package.min_sim_version))) {
+                result.warnings.push_back(it->path().string() + ": requires OpenSky " +
+                    package.min_sim_version + " or newer (this build is " + OPENSKY_VERSION_STRING + ")");
                 continue;
             }
             result.packages.push_back(std::move(package));

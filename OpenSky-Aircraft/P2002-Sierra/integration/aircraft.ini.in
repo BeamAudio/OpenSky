@@ -1,0 +1,27 @@
+# OpenSky format 2 package. Every path resolves inside this directory.
+format = opensky-aircraft
+version = 2
+id = p2002_sierra
+name = OpenSky P2002 Sierra
+manufacturer = OpenSky
+model = P2002 Sierra
+systems_profile = rotax_912_uls_v1
+min_sim_version = 0.3.7
+flight_model_dir = flight
+exterior_model = models/exterior.glb
+cockpit_model = models/cockpit.glb
+rain_front = rain/front.png
+rain_side = rain/side.png
+# Limits and capacities for the 600 kg variant, Flight Manual rev. 4.00.
+max_flaps_deg = 38
+max_flap_speed_kt = 67
+left_tank_capacity_gal = 13.2
+right_tank_capacity_gal = 13.2
+oil_capacity_quarts = 3.2
+bus_voltage = 14
+# Wheel positions and pilot eye height relative to the model reference origin.
+cockpit_eye_height_m = 0.53
+parking_height_m = 1.14
+nose_gear_forward_m = 1.31
+main_gear_aft_m = 0.31
+main_gear_half_track_m = 0.925

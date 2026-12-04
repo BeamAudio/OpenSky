@@ -764,12 +764,12 @@ void main() {
             if (front_glass) {
                 water = sample_glass_water(u_windshield_sim, rain_uv, 256.0, gradient);
             } else {
-                vec3 pos_dx = dFdx(v_obj_pos);
-                vec3 pos_dy = dFdy(v_obj_pos);
+                vec3 pos_dx = dFdx(v_ac_pos);
+                vec3 pos_dy = dFdy(v_ac_pos);
                 vec3 pane_normal = abs(cross(pos_dx, pos_dy));
-                use_windshield_rain = pane_normal.x >= pane_normal.z;
+                use_windshield_rain = (pane_normal.x >= pane_normal.z) || (pane_normal.y > pane_normal.z);
                 if (use_windshield_rain) {
-                    vec2 pane_m = vec2(v_obj_pos.z, -v_obj_pos.y);
+                    vec2 pane_m = vec2(v_ac_pos.z, -v_ac_pos.y);
                     vec2 pane_dx = vec2(pos_dx.z, -pos_dx.y);
                     vec2 pane_dy = vec2(pos_dy.z, -pos_dy.y);
                     vec2 uv_dx = dFdx(rain_uv);
@@ -797,7 +797,7 @@ void main() {
                     }
                     water = sample_glass_water(u_windshield_sim_side, rain_uv, 256.0, gradient);
                 } else {
-                    vec2 pane_m = vec2(v_obj_pos.x, -v_obj_pos.y) * 1.05;
+                    vec2 pane_m = vec2(v_ac_pos.x, -v_ac_pos.y) * 1.05;
                     base_uv = pane_m * vec2(1.35, 1.0);
                     rain_uv = clamp(pane_m * vec2(0.85 / 1.6, 0.85 / 1.4) + 0.5, vec2(0.04), vec2(0.96));
                     water = sample_glass_water(u_windshield_sim_rear, rain_uv, 128.0, gradient);
@@ -826,7 +826,7 @@ void main() {
                 float up_flow = clamp(-flow_vel.y, 0.0, 1.5);
                 flow_dir = normalize(flow_dir + vec2((v_uv.x - 0.5) * 0.42 * up_flow, 0.0));
             } else if (!use_windshield_rain) {
-                flow_dir = normalize(vec2(v_obj_pos.x * 0.25 * speed01, 1.0));
+                flow_dir = normalize(vec2(v_ac_pos.x * 0.25 * speed01, 1.0));
                 vec2 ripples = rear_glass_film_normals(base_uv, flow_dir, flow_in.xy, sim_time, speed01);
                 float sheet_base = wet * mix(0.32, 0.86, smoothstep(0.6, 8.0, rain_mm));
                 film_sheet = clamp(max(sheet_base, smoothstep(0.02, 0.26, max(sim_h, sim_wet * 0.6)) * 0.92), 0.0, 1.0);

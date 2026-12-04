@@ -86,8 +86,20 @@ def encode(ffmpeg, capture, output, score, font, captions, crf, recording):
     if not audio.is_file():
         raise FileNotFoundError(f"OpenSky did not write in-game audio to {audio}")
 
-    graph = []
-    current = "[0:v]"
+    graph = [
+        "[0:v]"
+        "fade=t=in:st=0:d=0.40:enable='between(t,0,0.40)',"
+        "fade=t=out:st=9.75:d=0.25:enable='between(t,9.75,10.00)',"
+        "fade=t=in:st=10.00:d=0.25:enable='between(t,10.00,10.25)',"
+        "fade=t=out:st=19.75:d=0.25:enable='between(t,19.75,20.00)',"
+        "fade=t=in:st=20.00:d=0.25:enable='between(t,20.00,20.25)',"
+        "fade=t=out:st=29.75:d=0.25:enable='between(t,29.75,30.00)',"
+        "fade=t=in:st=30.00:d=0.25:enable='between(t,30.00,30.25)',"
+        "fade=t=out:st=39.75:d=0.25:enable='between(t,39.75,40.00)',"
+        "fade=t=in:st=40.00:d=0.25:enable='between(t,40.00,40.25)',"
+        "fade=t=out:st=49.35:d=0.65:enable='between(t,49.35,50.00)'[vfade]"
+    ]
+    current = "[vfade]"
     for index, (start, end, headline, detail, metadata) in enumerate(captions):
         painted = f"[title_bg_{index}]"
         box_height = 228 if metadata else 190
@@ -159,6 +171,8 @@ def main():
     parser.add_argument("--northern-spain", action="store_true")
     parser.add_argument("--sierra-preview", action="store_true",
                         help="Identify the aircraft as the OpenSky P2002 Sierra preview")
+    parser.add_argument("--p2002", action="store_true",
+                        help="Identify the aircraft as the OpenSky P2002 Sierra")
     parser.add_argument("--crf", type=int, default=18, choices=range(16, 29), metavar="16–28")
     parser.add_argument("--recording", type=Path, help="Pre-encoded full-resolution video from capture_release_promo.py")
     parser.add_argument("--weather-window", required=True,
@@ -167,22 +181,26 @@ def main():
     if not args.ffmpeg:
         raise RuntimeError("Install ffmpeg to encode the promo.")
     build_original_music(args.score)
-    aircraft_line = "P2002 Sierra preview · F3 Ultra · ~500 m AGL" if args.sierra_preview else None
+    aircraft_line = (
+        "OpenSky P2002 Sierra · F3 Ultra · ~500 m AGL"
+        if args.p2002
+        else ("P2002 Sierra preview · F3 Ultra · ~500 m AGL" if args.sierra_preview else None)
+    )
     if args.northern_spain:
         places = (
             ("NORTHERN SPAIN PACK", aircraft_line or "F3 Ultra · ~500 m AGL · Santander, Cantabria", ""),
-            ("THE WHOLE NORTH", "Coasts, cities, and mountain country to explore", ""),
-            ("MADE FOR VFR", "VFR first. Fly beyond it too.", ""),
-            ("DYNAMIC WEATHER", "Live regional climate · Santander, Cantabria", args.weather_window),
-            ("TERRAIN STREAMING", "Local detail loads around your flight", ""),
+            ("BASQUE COAST", "San Sebastian & Atlantic cliffs · F3 Ultra", ""),
+            ("PICOS DE EUROPA", "Covadonga & Cantabrian peaks · 450 pct LOD", ""),
+            ("DYNAMIC WEATHER", "Live regional climate · Rias Baixas, Galicia", args.weather_window),
+            ("CASTILLA Y LEON", "Segovia & five northern packs to explore", ""),
         )
     else:
         places = (
-            ("OPENSKY 0.3.7", aircraft_line or "F3 Ultra · ~500 m AGL · Zaragoza, Aragón", ""),
-            ("MADE FOR VFR", "VFR first. Fly beyond it too.", ""),
-            ("TERRAIN STREAMING", "Fresh regional detail arrives as you fly", ""),
-            ("ACCURATE WEATHER", "Dynamic regional weather · Zaragoza, Aragón", args.weather_window),
-            ("OPEN WORLD", "Explore the landscape at your own pace", ""),
+            ("OPENSKY 0.3.7", aircraft_line or "F3 Ultra · ~500 m AGL · Zaragoza Historic Center", ""),
+            ("HUESCA CITY", "Cathedral & historic streets · 450 pct Terrain LOD", ""),
+            ("JACA CITADEL", "Pyrenees gateway city · F3 Ultra architecture", ""),
+            ("ACCURATE WEATHER", "Dynamic regional weather · Embalse de Mediano", args.weather_window),
+            ("CASTEJON DE SOS", "Pyrenees valley & open world VFR", ""),
         )
     captions = [
         (SECONDS * i / len(places), SECONDS * (i + 1) / len(places), *place)

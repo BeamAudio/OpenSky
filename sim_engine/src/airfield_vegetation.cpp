@@ -38,15 +38,16 @@ constexpr int kWillow = 10;
 constexpr int kDeltaScrub = 11;
 constexpr int kPalm = 12;
 constexpr int kPlaneTree = 13;
-constexpr double kBatchFadeSeconds = 1.15;
+constexpr double kBatchFadeSeconds = 1.40;
 
 struct VegTierConfig {
     int r0_m, r1_m, r2_m;
-    float sp0, sp1, sp2;
+    float sp0;
     float sh_spacing;
     int sh_radius_m;
     int cap;
     float near_cut;
+    float tier_hi0, tier_hi1, tier_hi2;
     float dist_lo;
     float dist_hi;
     float agl_lo;
@@ -58,15 +59,15 @@ struct VegTierConfig {
 
 VegTierConfig veg_tier_config(int veg_detail) {
     if (veg_detail <= 0) {
-        return {300, 820, 1450, 11.0f, 18.0f, 28.0f, 8.5f, 180, 2800, 0.0f, 1000.0f, 1450.0f, 500.0f, 780.0f, 810.0f, 320.0f, 300.0f};
+        return {540, 1100, 1750, 11.0f, 8.5f, 180, 3200, 0.0f, 260.0f, 800.0f, 1450.0f, 1000.0f, 1450.0f, 500.0f, 780.0f, 810.0f, 160.0f, 100.0f};
     }
     if (veg_detail == 1) {
-        return {360, 1100, 2100, 8.5f, 14.5f, 23.0f, 7.5f, 210, 6000, 0.0f, 1450.0f, 2100.0f, 650.0f, 980.0f, 1010.0f, 330.0f, 400.0f};
+        return {620, 1400, 2400, 9.0f, 7.5f, 210, 6500, 0.0f, 300.0f, 1050.0f, 2050.0f, 1450.0f, 2050.0f, 650.0f, 980.0f, 1010.0f, 180.0f, 120.0f};
     }
     if (veg_detail == 2) {
-        return {380, 1250, 2500, 6.8f, 13.0f, 21.5f, 6.8f, 220, 11000, 0.0f, 1800.0f, 2500.0f, 820.0f, 1220.0f, 1250.0f, 360.0f, 500.0f};
+        return {820, 1800, 3300, 8.0f, 6.8f, 220, 22000, 0.0f, 380.0f, 1350.0f, 2850.0f, 1950.0f, 2850.0f, 820.0f, 1220.0f, 1250.0f, 240.0f, 180.0f};
     }
-    return {560, 1900, 5000, 4.6f, 10.0f, 18.5f, 5.8f, 260, 64000, 0.0f, 3800.0f, 5000.0f, 1600.0f, 2200.0f, 2300.0f, 520.0f, 950.0f};
+    return {1050, 2600, 6600, 7.5f, 5.8f, 260, 128000, 0.0f, 450.0f, 1950.0f, 5900.0f, 4200.0f, 5900.0f, 1800.0f, 2600.0f, 2700.0f, 320.0f, 250.0f};
 }
 
 int catalan_crown(double lat, double lon, float elevation, float north_drop, float pick) {
@@ -223,6 +224,7 @@ bool AirfieldVegetation::init(const std::string &assets, const std::string &shad
     u_db_       = glGetUniformLocation(prog_, "u_dem_bounds");
     u_dem_en_   = glGetUniformLocation(prog_, "u_dem_enabled");
     u_veg_fade_ = glGetUniformLocation(prog_, "u_veg_fade");
+    u_tier_hi_  = glGetUniformLocation(prog_, "u_tier_hi");
 
     leaf_albedo_ = load_tex2d(assets + "/pbr/foliage_cluster_albedo.png", true);
     leaf_normal_ = load_tex2d(assets + "/pbr/foliage_cluster_normal.png", false);
@@ -262,6 +264,7 @@ bool AirfieldVegetation::init(const std::string &assets, const std::string &shad
         u3_dem_en_   = glGetUniformLocation(tree3d_prog_, "u_dem_enabled");
         u3_cam_agl_  = glGetUniformLocation(tree3d_prog_, "u_cam_agl");
         u3_veg_fade_ = glGetUniformLocation(tree3d_prog_, "u_veg_fade");
+        u3_tier_hi_  = glGetUniformLocation(tree3d_prog_, "u_tier_hi");
 
         static const char *kTreeGlbs[kTree3dTypes] = {
             "/models/vegetation/catalan_oak_3d.glb",
@@ -461,54 +464,37 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
         return false;
     };
 
-    // 1. Interlocking woodland groves & hedgerow trees across 3 concentric LiDAR-first rings
-    //    with feathered radial overlap bands (ZERO concentric ring seams).
-    auto smooth01 = [](float e0, float e1, float x) -> float {
-        const float t = std::clamp((x - e0) / std::max(1.0f, e1 - e0), 0.0f, 1.0f);
-        return t * t * (3.0f - 2.0f * t);
-    };
-    const float band0 = static_cast<float>(cfg.r0_m) * 0.16f;
-    const float band1 = static_cast<float>(cfg.r1_m) * 0.16f;
-    auto sample_ring = [&](int r_min_m, int r_max_m, float spacing, int ring_idx) {
-        const float inner_lim = (ring_idx == 1) ? std::max(0.0f, float(r_min_m) - band0)
-                              : ((ring_idx == 2) ? std::max(0.0f, float(r_min_m) - band1) : 0.0f);
-        const float outer_lim = (ring_idx == 0) ? float(r_max_m) + band0
-                              : ((ring_idx == 1) ? float(r_max_m) + band1 : float(r_max_m));
-        const float r_min2 = (inner_lim > 0.0f) ? inner_lim * inner_lim : -1.0f;
+    // 1. Dyadic world-locked woodland & hedgerow grid (3 nested density tiers, ZERO ring-boundary swaps).
+    //    Each (ix, iy) cell belongs deterministically to one tier so trees remain at identical world
+    //    positions across camera recenters and dissolve smoothly via per-tier shader distance fades.
+    const float sp0 = cfg.sp0;
+    auto sample_tier = [&](int r_max_m, int stride, int tier) {
+        const float outer_lim = static_cast<float>(r_max_m);
         const float r_max2 = outer_lim * outer_lim;
-        const int steps = static_cast<int>(outer_lim / spacing) + 1;
-        const double cell_base_e = std::floor(local_centre.x / spacing) * spacing;
-        const double cell_base_n = std::floor(local_centre.y / spacing) * spacing;
+        const float step_m = sp0 * static_cast<float>(stride);
+        const int steps = static_cast<int>(outer_lim / step_m) + 1;
+        const int32_t base_ix = static_cast<int32_t>(std::floor(local_centre.x / step_m)) * stride;
+        const int32_t base_iy = static_cast<int32_t>(std::floor(local_centre.y / step_m)) * stride;
 
         for (int gy = -steps; gy <= steps; ++gy) {
             if (expected_gen != 0 && expected_gen != generation_.load(std::memory_order_acquire)) return;
+            const int32_t iy = base_iy + gy * stride;
             for (int gx = -steps; gx <= steps; ++gx) {
-                const double grid_e = cell_base_e + gx * spacing;
-                const double grid_n = cell_base_n + gy * spacing;
+                const int32_t ix = base_ix + gx * stride;
+                if (tier == 1 && (ix & 3) == 0 && (iy & 3) == 0) continue;
+                if (tier == 0 && (ix & 1) == 0 && (iy & 1) == 0) continue;
+
+                const double grid_e = static_cast<double>(ix) * sp0;
+                const double grid_n = static_cast<double>(iy) * sp0;
                 const double rel_e0 = grid_e - local_centre.x;
                 const double rel_n0 = grid_n - local_centre.y;
-                const double d2_0 = rel_e0 * rel_e0 + rel_n0 * rel_n0;
-                if (d2_0 > r_max2 || (r_min2 > 0.0f && d2_0 < r_min2)) continue;
+                if (rel_e0 * rel_e0 + rel_n0 * rel_n0 > r_max2) continue;
 
-                // World-locked deterministic hash so trees never pop/shift when recentering!
-                const int32_t ix = static_cast<int32_t>(std::llround(grid_e / spacing));
-                const int32_t iy = static_cast<int32_t>(std::llround(grid_n / spacing));
+                // World-locked deterministic hash (independent of tier/ring) so trees never shift on recenter.
                 const uint32_t seed = mix_bits(static_cast<uint32_t>(ix) * 0x9e3779b9u ^
-                                               static_cast<uint32_t>(iy) * 0x85ebca6bu ^
-                                               static_cast<uint32_t>(ring_idx * 0x9e3779b1u));
-                const double east = grid_e + (frac01(seed) - 0.5) * spacing * 0.94;
-                const double north = grid_n + (frac01(seed >> 11) - 0.5) * spacing * 0.94;
-                const float d_m = static_cast<float>(std::hypot(east - local_centre.x, north - local_centre.y));
-                if (ring_idx == 0 && d_m > float(cfg.r0_m) - band0) {
-                    if (frac01(seed >> 5) <= smooth01(float(cfg.r0_m) - band0, float(cfg.r0_m) + band0, d_m)) continue;
-                } else if (ring_idx == 1) {
-                    if (d_m < float(cfg.r0_m) + band0 &&
-                        frac01(seed >> 5) > smooth01(float(cfg.r0_m) - band0, float(cfg.r0_m) + band0, d_m)) continue;
-                    if (d_m > float(cfg.r1_m) - band1 &&
-                        frac01(seed >> 7) <= smooth01(float(cfg.r1_m) - band1, float(cfg.r1_m) + band1, d_m)) continue;
-                } else if (ring_idx == 2 && d_m < float(cfg.r1_m) + band1) {
-                    if (frac01(seed >> 7) > smooth01(float(cfg.r1_m) - band1, float(cfg.r1_m) + band1, d_m)) continue;
-                }
+                                               static_cast<uint32_t>(iy) * 0x85ebca6bu);
+                const double east = grid_e + (frac01(seed) - 0.5) * sp0 * 0.94;
+                const double north = grid_n + (frac01(seed >> 11) - 0.5) * sp0 * 0.94;
                 const double lat = frame.anchor_lat + north / frame.metres_lat;
                 const double lon = frame.anchor_lon + east / frame.metres_lon;
 
@@ -516,7 +502,7 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
                 // Preserves exact zero-canopy LiDAR invariant.
                 int veg_z = 0;
                 const auto lidar = pack.sample_canopy_height(lat, lon, &veg_z);
-                const bool in_poblenou = (ring_idx == 0) && kPoblenou.contains(lat, lon);
+                const bool in_poblenou = (tier == 0) && kPoblenou.contains(lat, lon);
                 const float min_h = in_poblenou ? 1.8f : 2.4f;
                 if (lidar && *lidar < min_h) continue;
 
@@ -524,7 +510,7 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
                 const float eff_h = lidar.value_or(surf.x > 0.55f ? (4.8f + surf.x * 6.0f) : 0.0f);
                 if (eff_h < min_h) continue;
 
-                if (ring_idx == 0) {
+                if (tier == 0) {
                     if (has_water_nearby(lat, lon, surf)) continue;
                 } else {
                     if (surf.z > 0.08f) continue;
@@ -532,13 +518,13 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
                 if (pack.is_excluded_for_vegetation(frame, lat, lon)) continue;
 
                 const uint32_t s2 = mix_bits(seed ^ 0x517cc1b7u);
-                const float min_hc = (ring_idx == 2) ? 5.0f : (ring_idx == 1 ? 4.5f : 4.0f);
-                const float max_h  = (veg_detail >= 3) ? 13.5f : ((ring_idx == 2) ? 15.0f : (ring_idx == 1 ? 14.5f : 14.0f));
+                const float min_hc = (tier == 2) ? 5.0f : (tier == 1 ? 4.5f : 4.0f);
+                const float max_h  = (veg_detail >= 3) ? 13.5f : ((tier == 2) ? 15.0f : (tier == 1 ? 14.5f : 14.0f));
                 const float height_scale = (veg_detail >= 3) ? (0.88f + frac01(s2) * 0.38f)
                                                               : (0.68f + frac01(s2) * 0.66f);
                 const float height = std::clamp(eff_h * height_scale, min_hc, max_h);
-                const double bldg_clr = (ring_idx == 2) ? 3.5 : (in_poblenou ? 2.0 : std::max(3.6, 0.26 * static_cast<double>(height)));
-                const double road_clr = (ring_idx == 2) ? 3.5 : (in_poblenou ? 2.0 : 3.4);
+                const double bldg_clr = (tier == 2) ? 3.5 : (in_poblenou ? 2.0 : std::max(3.6, 0.26 * static_cast<double>(height)));
+                const double road_clr = (tier == 2) ? 3.5 : (in_poblenou ? 2.0 : 3.4);
                 if (pack.is_near_building(frame, lat, lon, bldg_clr) ||
                     pack.is_near_road(frame, lat, lon, road_clr)) continue;
 
@@ -548,7 +534,7 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
 
                 float g_n = ground;
                 float base_y = ground - 0.65f;
-                if (ring_idx == 0) {
+                if (tier == 0) {
                     const float g_e = static_cast<float>(pack.sample_elevation(lat, lon + dlon_45));
                     const float g_w = static_cast<float>(pack.sample_elevation(lat, lon - dlon_45));
                     g_n = static_cast<float>(pack.sample_elevation(lat + dlat_45, lon));
@@ -557,7 +543,7 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
                     if (slope > 1.05f) continue;
                     const float g_min = std::min({ground, g_e, g_w, g_n, g_s});
                     base_y = std::max(ground - 2.0f, std::min(ground - 0.28f, 0.55f * ground + 0.45f * g_min - 0.16f));
-                } else if (ring_idx == 1) {
+                } else if (tier == 1) {
                     const float g_e = static_cast<float>(pack.sample_elevation(lat, lon + dlon_45));
                     g_n = static_cast<float>(pack.sample_elevation(lat + dlat_45, lon));
                     const float slope = std::hypot(g_e - ground, g_n - ground) / 4.5f;
@@ -588,7 +574,7 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
                 else if (eff_h >= 8.2f && ((s2 >> 20) & 3u) == 0) species = 2;
                 else if (((s2 >> 22) & 7u) == 0) species = 1;
 
-                const float sp_seed = static_cast<float>(species) + std::clamp(frac01(s2 >> 8), 0.001f, 0.995f);
+                const float sp_seed = static_cast<float>(tier * 16 + species) + std::clamp(frac01(s2 >> 8), 0.001f, 0.995f);
                 const float de = static_cast<float>(east - local_centre.x);
                 const float dn = static_cast<float>(north - local_centre.y);
                 cands.push_back({
@@ -599,9 +585,9 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
             }
         }
     };
-    sample_ring(0, cfg.r0_m, cfg.sp0, 0);
-    sample_ring(cfg.r0_m, cfg.r1_m, cfg.sp1, 1);
-    sample_ring(cfg.r1_m, cfg.r2_m, cfg.sp2, 2);
+    sample_tier(cfg.r2_m, 4, 2);
+    sample_tier(cfg.r1_m, 2, 1);
+    sample_tier(cfg.r0_m, 1, 0);
     if (expected_gen != 0 && expected_gen != generation_.load(std::memory_order_acquire)) return;
 
     // 2. Low maquis bushes & woodland-margin shrubs around airstrip perimeters.
@@ -672,36 +658,21 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
         }
     }
 
-    // Smooth monotonically decreasing distance-decay thinning when over cap (zero step discontinuity!).
-    std::sort(cands.begin(), cands.end(), [](const Candidate &a, const Candidate &b) {
-        return a.dist_sq < b.dist_sq;
-    });
+    // World-hash priority thinning when over cap so trees inside visible tier ranges never flip on recenter.
     if (static_cast<int>(cands.size()) > cfg.cap) {
-        const float ramp_lo = static_cast<float>(cfg.r0_m) * 0.65f;
-        const float ramp_hi = static_cast<float>(cfg.r2_m);
-        auto keep_prob = [&](const Candidate &c, float min_p) -> float {
-            const float d = std::sqrt(c.dist_sq);
-            const float dt = smooth01(ramp_lo, ramp_hi, d);
-            const float ht = smooth01(5.5f, 13.5f, c.gpu.height);
-            return std::clamp((1.0f - dt) + dt * min_p + 0.18f * ht * dt, 0.0f, 1.0f);
+        auto tier_ratio = [&](const Candidate &c) -> float {
+            const int tier = (static_cast<int>(std::floor(c.gpu.species_seed)) / 16) % 3;
+            const float tmax = (tier == 0) ? cfg.tier_hi0 : (tier == 1 ? cfg.tier_hi1 : cfg.tier_hi2);
+            return std::sqrt(c.dist_sq) / std::max(1.0f, tmax);
         };
-        float lo = 0.0f, hi = 1.0f;
-        for (int it = 0; it < 10; ++it) {
-            const float mid = 0.5f * (lo + hi);
-            int kept = 0;
-            for (const auto &c : cands) {
-                if (frac01(c.seed >> 3) <= keep_prob(c, mid)) ++kept;
-            }
-            if (kept > cfg.cap) hi = mid;
-            else lo = mid;
-        }
-        size_t write = 0;
-        for (size_t i = 0; i < cands.size() && static_cast<int>(write) < cfg.cap; ++i) {
-            if (frac01(cands[i].seed >> 3) <= keep_prob(cands[i], lo)) {
-                cands[write++] = cands[i];
-            }
-        }
-        cands.resize(write);
+        std::sort(cands.begin(), cands.end(), [&](const Candidate &a, const Candidate &b) {
+            const float ra = tier_ratio(a), rb = tier_ratio(b);
+            const bool a_out = ra > 1.05f, b_out = rb > 1.05f;
+            if (a_out != b_out) return !a_out;
+            if (a_out) return ra < rb;
+            return (a.seed ^ 0xa5a5a5a5u) < (b.seed ^ 0xa5a5a5a5u);
+        });
+        cands.resize(static_cast<size_t>(cfg.cap));
     }
 
     std::vector<TreeVolGpu> upload;
@@ -742,11 +713,11 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
                               const Frustum *frustum) {
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        if (ready_upload_ && (veg_detail < 3 || transition_time - batch_fade_start_ >= kBatchFadeSeconds)) {
+        if (ready_upload_ && (transition_time - batch_fade_start_ >= kBatchFadeSeconds)) {
             std::vector<TreeVolGpu> upload = std::move(ready_data_);
             active_trees_.resize(count_);
             const int next_count = static_cast<int>(upload.size());
-            const bool crossfade = veg_detail >= 3 && ready_veg_detail_ == veg_detail;
+            const bool crossfade = (ready_veg_detail_ == veg_detail);
             if (crossfade) {
                 // Stable world coordinates identify trees that survive a recenter.
                 const auto tree_key = [](const TreeVolGpu &t) {
@@ -760,15 +731,14 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
                 for (auto &t : upload) {
                     const uint64_t key = tree_key(t);
                     next_keys.insert(key);
-                    if (!old_keys.contains(key)) t.species_seed += 16.0f;
+                    if (!old_keys.contains(key)) t.species_seed += 48.0f;
                 }
-                // Use unused slots in the existing buffer for the departing trees.
-                // The new foreground retains priority even when the buffer is full.
-                const size_t limit = std::min<size_t>(max_instances, upload.size() + 4096);
+                // Reserve retiring headroom so departing outer-edge trees dissolve smoothly.
+                const size_t limit = std::min<size_t>(max_instances, upload.size() + 32000);
                 for (auto t : active_trees_) {
                     if (upload.size() >= limit) break;
                     if (next_keys.contains(tree_key(t))) continue;
-                    t.species_seed += 32.0f;
+                    t.species_seed += 96.0f;
                     upload.push_back(t);
                 }
                 batch_fade_start_ = transition_time;
@@ -788,8 +758,8 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
             }
             if (crossfade) {
                 for (auto &t : upload) {
-                    if (t.species_seed >= 32.0f) t.species_seed -= 32.0f;
-                    else if (t.species_seed >= 16.0f) t.species_seed -= 16.0f;
+                    if (t.species_seed >= 96.0f) t.species_seed -= 96.0f;
+                    else if (t.species_seed >= 48.0f) t.species_seed -= 48.0f;
                 }
             }
             active_trees_ = std::move(upload);
@@ -831,8 +801,6 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
     vol_vis_idx_.clear();
     const int n_current = std::min(draw_count, count_);
     const int n_avail = n_current + retiring;
-    const float ramp_start = cfg.dist_lo * 0.42f;
-    const float fade_span = std::clamp((cfg.dist_hi - ramp_start) * 0.22f, 220.0f, 750.0f);
     const float near_hi2 = (near_cut + 25.0f) * (near_cut + 25.0f);
     const float near_lo2 = (near_cut > 30.0f) ? (near_cut - 30.0f) * (near_cut - 30.0f) : 0.0f;
     for (int draw_i = 0; draw_i < n_avail; ++draw_i) {
@@ -842,6 +810,9 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
         const float dy = t.ground_y - camera_enu.y;
         const float dz = t.north - camera_enu.z;
         const float dist2 = dx * dx + dy * dy + dz * dz;
+        const int code = static_cast<int>(std::floor(t.species_seed));
+        const int tier = (code / 16) % 3;
+        const int sp = code % 16;
         const float seed = t.species_seed - std::floor(t.species_seed);
         const float macro_u = 0.5f + 0.5f * std::sin(t.east * 0.0017f + std::sin(t.north * 0.0013f) * 1.4f)
                                           * std::cos(t.north * 0.0019f - std::cos(t.east * 0.0011f) * 1.2f);
@@ -850,7 +821,10 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
         float s_frac = seed * 7.131f + 0.13f;
         s_frac -= std::floor(s_frac);
         const float keep_u = std::clamp(s_frac * 0.68f + macro_u * 0.22f + h_bias, 0.0f, 1.0f);
-        const float tree_hi = ramp_start + fade_span + (cfg.dist_hi - (ramp_start + fade_span)) * keep_u;
+        const float t_max = (tier == 0) ? cfg.tier_hi0 : (tier == 1 ? cfg.tier_hi1 : cfg.tier_hi2);
+        const float t_min = (tier == 0) ? cfg.tier_hi0 * 0.45f : (tier == 1 ? cfg.tier_hi0 * 0.75f : cfg.tier_hi1 * 0.75f);
+        const float fade_span = std::clamp((t_max - t_min) * 0.35f, 140.0f, 900.0f);
+        const float tree_hi = (t_min + fade_span) + (t_max - (t_min + fade_span)) * keep_u;
         const float tree_max_d = tree_hi + 20.0f;
         if (dist2 > tree_max_d * tree_max_d) continue;
         if (frustum) {
@@ -866,7 +840,6 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
             }
             if (!vis) continue;
         }
-        const int sp = static_cast<int>(std::floor(t.species_seed));
         const bool low_shrub = (sp == 3 || sp == 11);
         if (do_3d && !low_shrub && dist2 <= near_hi2) {
             int archetype = 0;
@@ -910,6 +883,7 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
             if (u3_db_ >= 0) glUniform4f(u3_db_, dem_bounds.x, dem_bounds.y, dem_bounds.z, dem_bounds.w);
             if (u3_cam_agl_ >= 0) glUniform1f(u3_cam_agl_, agl);
             if (u3_veg_fade_ >= 0) glUniform4f(u3_veg_fade_, vfade.x, vfade.y, vfade.z, vfade.w);
+            if (u3_tier_hi_ >= 0) glUniform3f(u3_tier_hi_, cfg.tier_hi0, cfg.tier_hi1, cfg.tier_hi2);
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, tree3d_idx_ssbo_[frame_ring_]);
             glBindVertexArray(tree3d_vao_);
             int offset = 0;
@@ -951,6 +925,7 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
         if (u_dem_en_ >= 0) glUniform1i(u_dem_en_, f3_traced);
         if (u_db_ >= 0) glUniform4f(u_db_, dem_bounds.x, dem_bounds.y, dem_bounds.z, dem_bounds.w);
         if (u_veg_fade_ >= 0) glUniform4f(u_veg_fade_, vfade.x, vfade.y, vfade.z, vfade.w);
+        if (u_tier_hi_ >= 0) glUniform3f(u_tier_hi_, cfg.tier_hi0, cfg.tier_hi1, cfg.tier_hi2);
 
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, vol_idx_ssbo_[frame_ring_]);
         // 1 single instanced draw call: 4 verts (2 tris) per visible volumetric/impostor tree!

@@ -1,6 +1,6 @@
 # File reference
 
-This catalog documents the responsibilities of the OpenSky-maintained files checked into the repository. It intentionally does not duplicate 307 vendored JSBSim source-file comments: those files remain upstream library code under `engine/thirdparty/jsbsim/`, with their own license and [upstream notes](../engine/thirdparty/jsbsim/UPSTREAM.md). The repository root, builder, runtime, protocols, shaders, aircraft data and shipped runtime assets are covered below.
+This catalog documents the responsibilities of the OpenSky-maintained files checked into the repository. It intentionally does not duplicate per-file comments for the 272 vendored JSBSim source and header files: those files remain upstream library code under `engine/thirdparty/jsbsim/`, with their own license and [upstream notes](../engine/thirdparty/jsbsim/UPSTREAM.md). The repository root, builder, runtime, protocols, shaders, aircraft data and shipped runtime assets are covered below.
 
 In grouped asset rows, filenames following the first path use the same parent directory unless a different path is written explicitly.
 

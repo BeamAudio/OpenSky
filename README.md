@@ -18,7 +18,7 @@ Full 3840×2160 OpenSky captures from the development build. Open the frame for 
 
 [See Benasque, La Seu d’Urgell, Picos de Europa and the Ría de Vigo](https://beamaudio.github.io/OpenSky/#gallery) · [Watch the published recordings](https://beamaudio.github.io/OpenSky/#videos) · [See the original Sierra renders](https://beamaudio.github.io/OpenSky/#sierra)
 
-The P2002 Sierra remains in development. Its standalone aircraft release and new gameplay footage follow systems and flight model validation.
+The P2002 Sierra remains in development pending flight-model and systems validation; its standalone aircraft release and new gameplay footage are not available yet.
 
 ## Project status
 
@@ -42,7 +42,7 @@ Five `1080×1920` vertical @ 60 FPS technical clips recorded directly from the s
 
 Fly over fishing villages, inland stone towns, Barcelona, the Ebro Delta, and the Pyrenean valleys in the [Catalan scenery showcase](docs/CATALAN_SCENERY.md).
 
-See the [0.3.5 release videos](docs/RELEASE_0.3.5.md#videos) for the versioned weather and scenery clips.
+See the [0.3.6 release notes](docs/RELEASE_0.3.6.md) for the latest release promo and highlights.
 
 All six 1080×1920 vertical regional promos below were captured at **60 fps** using real 120 Hz JSBSim physics, live streamed IGN PNOA ortho imagery, and in-game audio:
 
@@ -172,10 +172,9 @@ Weather is fully self-contained and offline; there is no live feed. Online PNOA 
 A first-flight guide introduces these steps. During flight the interface overlays are hidden by default; turn them back on in **Settings → In-flight overlays**, or press `T` to show the controls guide. Display mode can be set to windowed, fullscreen, or fullscreen windowed in Settings (applied on restart), while **VSync**, **FPS limit**, and **Flight Yoke & Pedals** settings apply live.
 
 There are three quality presets, all with cockpit instruments at 100% output resolution:
-- **F1 iGPU Power Saving** — lowest scene resolution and world detail for minimum power draw.
-- **F2 Balanced 60 FPS** (default) — higher scene and terrain detail with adaptive tuning: the frame budget lowers internal resolution, cloud steps, city distance and vegetation density when frame time or package temperature rises, and restores them when there is headroom. It begins shedding load before 90 °C and hard-clamps at 90 °C to avoid thermal throttling.
-- **F3 High** uses native scene resolution, TAA, high scenery and cloud detail, and an uncapped frame rate.
-- **F4 Ultra** supersamples the scene at 150% linear resolution and uses the highest cloud tier.
+- **F1 Balanced** (default, iGPU baseline) — adaptive internal scene resolution targeting 60 FPS: the frame budget lowers internal resolution, cloud steps, city distance and vegetation density when frame time or package temperature rises, and restores them when there is headroom. It begins shedding load before 90 °C and hard-clamps at 90 °C to avoid thermal throttling.
+- **F2 High** (dedicated GPU) uses native scene resolution, crisp TAA, high scenery and cloud detail, and an uncapped frame rate.
+- **F3 Ultra** supersamples the scene at 150% linear resolution, uses the highest cloud tier and unlocks the advanced effects.
 
 The function keys apply the same presets as the graphics settings screen.
 
@@ -226,7 +225,7 @@ Aircraft are distributed as self-contained folders with a manifest, JSBSim fligh
 - [Building a region pack](docs/MODDING.md#regional-content)
 - [Current format limits and the planned script API](docs/MODDING.md#current-limits)
 
-OpenSky is based in Spain, with Aragón and Catalunya together in the baseline release. The World Editor lets users build and install additional licensed regions anywhere in the world. Compatible regions do not change the game's ownership rules. Generated packs, caches and temporary bakes belong outside tracked source.
+OpenSky is based in Spain, with the Aragón baseline bundled in the core release and Catalunya available as a separate regional scenery pack. The World Editor lets users build and install additional licensed regions anywhere in the world. Compatible regions do not change the game's ownership rules. Generated packs, caches and temporary bakes belong outside tracked source.
 
 ## Project guides
 

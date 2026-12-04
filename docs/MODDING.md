@@ -51,6 +51,7 @@ manufacturer = Example Works
 model = Trainer 100
 registration = EC-ABC
 systems_profile = single_piston_v1
+min_sim_version = 0.3.7
 flight_model_dir = flight
 exterior_model = models/exterior.glb
 cockpit_model = models/cockpit.glb
@@ -65,6 +66,8 @@ node.exterior_Flap_R = RightFlap
 ```
 
 Keep only supported manifest keys. The package loader rejects absolute paths, path traversal, missing files, duplicate IDs and unknown keys. `@shared/...` resolves against shared game assets and is intended for built-in content; community packages should include the assets they need.
+
+`min_sim_version` is optional. It declares the oldest simulator the add-on supports (for example `0.3.7` for a format 2 Rotax pack) so an independent aircraft release can state its compatibility. An older simulator refuses to load the package and reports the required version. Add-ons install beside the game and are not replaced by simulator updates.
 
 ### Models and cockpit nodes
 
@@ -105,6 +108,25 @@ The runtime loads `.nspack` and optional companions such as `.relief.png`, `_cit
 ## Redistribute a mod
 
 Publish the complete package folder, installation instructions, license/attribution file and a version number. State which game/package format the mod uses. Keep third-party licenses with the assets. Do not include Esri imagery, GPL aircraft models/configurations/textures, or any content without clear redistribution permission. See [third-party licenses](../THIRD_PARTY_LICENSES.md) before sharing.
+
+### Package an independent release
+
+Aircraft and terrain add-ons are versioned separately from the simulator and install beside it; a simulator update does not replace them.
+
+```bash
+# Aircraft add-on: validates the manifest, writes the zip, INSTALL.txt,
+# COMPATIBILITY.txt and a SHA-256 checksum.
+python tools/package_aircraft.py --package path/to/aircraft_package \
+    --version 1.0.0 --min-sim-version 0.3.7
+
+# Terrain add-on (Windows zip), independently versioned.
+python tools/package_windows.py --addons navarra-basque --addons-only --pack-version 1.0.0
+
+# Terrain add-on (Debian package).
+python tools/package_deb.py --version 0.3.7 --addons navarra-basque --pack-version 1.0.0
+```
+
+Give each add-on release its own notes, compatibility statement (minimum simulator version and package format), checksum and promo media. The core game release ships only the Aragón baseline; never merge optional aircraft or regional packs into the core archive.
 
 ## Current limits
 

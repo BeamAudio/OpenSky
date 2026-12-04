@@ -10,13 +10,15 @@ OpenSky is a free, open-source flight simulator for Windows and Linux. It is des
 
 The World map lets you browse airfields and plan a route. Land, taxi clear of the runway, and park to save your next departure point. The save keeps the aircraft's location, heading, condition, fuel, and logbook.
 
-## Latest in-game preview
+## F3 Ultra gallery
 
-The F3 Ultra gallery shows full-resolution captures from the latest development build. The OpenSky P2002 Sierra pictured over Santander is a development aircraft. Its standalone pack is pending full systems and flight model validation.
+Full 3840×2160 OpenSky captures from the development build. Open the frame for the native image.
 
-[![OpenSky P2002 Sierra development preview above Santander, captured at 1080×1920 in F3 Ultra](https://beamaudio.github.io/OpenSky/assets/images/opensky-037-santander-f3.png)](https://beamaudio.github.io/OpenSky/assets/images/opensky-037-santander-f3.png)
+[![The OpenSky 172S approaching the limestone ridges of the Picos de Europa in F3 Ultra](https://beamaudio.github.io/OpenSky/assets/images/ultra-picos-de-europa.webp)](https://beamaudio.github.io/OpenSky/assets/images/ultra-picos-de-europa.webp)
 
-[See the full gallery](https://beamaudio.github.io/OpenSky/#images-title) · [Watch the published flight recordings](https://beamaudio.github.io/OpenSky/#videos) · [Read the 0.3.7 development update](https://beamaudio.github.io/OpenSky/releases/0.3.7-preview/)
+[See Benasque, La Seu d’Urgell, Picos de Europa and the Ría de Vigo](https://beamaudio.github.io/OpenSky/#gallery) · [Watch the published recordings](https://beamaudio.github.io/OpenSky/#videos) · [See the original Sierra renders](https://beamaudio.github.io/OpenSky/#sierra)
+
+The P2002 Sierra remains in development. Its standalone aircraft release and new gameplay footage follow systems and flight model validation.
 
 ## Project status
 
@@ -25,38 +27,6 @@ The F3 Ultra gallery shows full-resolution captures from the latest development 
 - **Release scenery baseline:** The Windows download includes Aragón. Catalunya and other regions are available as separate scenery add-ons.
 - **Windows 10 / 11:** use the [prebuilt Windows x64 release](https://github.com/BeamAudio/OpenSky/releases/latest) or [build natively](#windows-native-build).
 - **Open-source release:** see the [release checklist](docs/OPEN_SOURCE_RELEASE.md) and [third-party notices](THIRD_PARTY_LICENSES.md).
-
-## Screenshots
-
-Captured in OpenSky at 1920×1080 with Ultra quality and a 200% terrain LOD radius. Aerial imagery © Instituto Geográfico Nacional de España (PNOA).
-
-| Castejón de Sos — cockpit | Castejón de Sos — chase view |
-|---|---|
-| ![OpenSky 172S cockpit above Castejón de Sos](docs/images/promo_cockpit_castejon.png) | ![OpenSky 172S over the Castejón de Sos valley](docs/images/promo_chase_castejon.png) |
-
-| Barcelona coast — cockpit | Barcelona coast — chase view |
-|---|---|
-| ![Cockpit view along Barcelona's coast](docs/images/promo_cockpit_barcelona_beaches.png) | ![Chase view above Barcelona and its harbor](docs/images/promo_chase_barcelona_beaches.png) |
-
-| Costa Brava, Begur — cockpit | Costa Brava, Begur — chase view |
-|---|---|
-| ![View of the Costa Brava from the 172S cockpit](docs/images/promo_cockpit_costa_brava.png) | ![172S banking above the cliffs and coves near Begur](docs/images/promo_chase_costa_brava.png) |
-
-| Catalan Pyrenees — cockpit | Catalan Pyrenees — chase view |
-|---|---|
-| ![Cockpit view toward the Catalan Pyrenees](docs/images/promo_cockpit_catalan_pyrenees.png) | ![Chase view across the Catalan Pyrenees](docs/images/promo_chase_catalan_pyrenees.png) |
-
-| Mediano reservoir — cockpit | Mediano reservoir — chase view |
-|---|---|
-| ![Cockpit view over Mediano reservoir in Aragón](docs/images/promo_cockpit_mediano.png) | ![172S above Mediano reservoir in Aragón](docs/images/promo_chase_mediano.png) |
-
-### Weather in flight
-
-These scenes use preset inputs to the regional weather model. The first view shows 3D wind flow at multiple heights in a published snapshot. Marker size shows cloud fraction and blue marks precipitation. Volumetric clouds use the same weather state. The cockpit view shows precipitation reaching the windshield.
-
-| 3D weather-model layers over the Pyrenees | Model-driven rain near Castejón de Sos |
-|---|---|
-| ![3D wind vectors across four published weather-model layers over the Pyrenees](docs/images/promo_weather_clouds.png) | ![Rain on the 172S windshield near Castejón de Sos](docs/images/promo_weather_rain.png) |
 
 ### Engine showcase videos (`1080×1920` vertical @ 60 FPS)
 

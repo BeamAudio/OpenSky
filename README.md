@@ -2,13 +2,21 @@
 
 OpenSky is a free, open-source flight simulator for Windows and Linux. It is designed around visual flight rules (VFR) and also supports flying by instruments with simulated cockpit and navigation systems.
 
-[Download OpenSky for Windows](https://github.com/BeamAudio/OpenSky/releases/latest) · [Build OpenSky on Linux](#linux-build-from-source) · [Watch the OpenSky 0.3.6 trailer](https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/opensky-promo-release-0.3.6.mp4)
+[Download OpenSky](https://github.com/BeamAudio/OpenSky/releases/latest) · [Build on Linux](#linux-build-from-source) · [Flight gallery](https://beamaudio.github.io/OpenSky/#videos) · [Release journal](https://beamaudio.github.io/OpenSky/releases/)
 
 - **Physics-based weather simulation.** The regional model simulates how wind and moisture interact with terrain to shape clouds, turbulence, and precipitation. Weather is generated in-game without a live weather feed.
 - **Real-time terrain streaming.** Terrain, aerial imagery, and scenery load as you fly, with finer detail near the aircraft.
 - **General aviation.** Fly with JSBSim flight dynamics, simulated cockpit systems, and a persistent logbook.
 
 The World map lets you browse airfields and plan a route. Land, taxi clear of the runway, and park to save your next departure point. The save keeps the aircraft's location, heading, condition, fuel, and logbook.
+
+## Latest in-game preview
+
+The F3 Ultra gallery shows full-resolution captures from the latest development build. The OpenSky P2002 Sierra pictured over Santander is a development aircraft. Its standalone pack is pending full systems and flight model validation.
+
+[![OpenSky P2002 Sierra development preview above Santander, captured at 1080×1920 in F3 Ultra](https://beamaudio.github.io/OpenSky/assets/images/opensky-037-santander-f3.png)](https://beamaudio.github.io/OpenSky/assets/images/opensky-037-santander-f3.png)
+
+[See the full gallery](https://beamaudio.github.io/OpenSky/#images-title) · [Watch the published flight recordings](https://beamaudio.github.io/OpenSky/#videos) · [Read the 0.3.7 development update](https://beamaudio.github.io/OpenSky/releases/0.3.7-preview/)
 
 ## Project status
 
@@ -73,7 +81,6 @@ All six 1080×1920 vertical regional promos below were captured at **60 fps** us
 - [Basque Country departure (`LEBB` Bilbao — rolling takeoff, climbout & 2-axis autopilot engage)](docs/videos/general-promo/opensky-promo-basque-bilbao-takeoff.mp4)
 - [Castilla y León & Teruel (`VLL` / `TER` — live OLED `VOR1` tracking, `ALT ARM` capture & golden-hour chase)](docs/videos/general-promo/opensky-promo-castilla-aragon-autopilot.mp4)
 - [Full ownership loop (`ES-0205` -> `LECI` — 3D walkaround, highlighted cold-start sequence, takeoff & landing)](docs/videos/general-promo/opensky-promo-ownership-loop.mp4)
-- [Main menu & World UI (baked terrain relief, live GPU wind streamlines, route planner, logbook & credits)](docs/videos/general-promo/opensky-promo-world-menu-ui.mp4)
 
 Additional clips:
 

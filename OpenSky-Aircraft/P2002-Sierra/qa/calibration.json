@@ -1,0 +1,23 @@
+{
+  "parameters": {
+    "lift_scale": 0.7224999999999999,
+    "cd0_add": -0.01,
+    "cm0_scale": 1.0,
+    "elev_scale": 0.85,
+    "roll_scale": 1.18,
+    "rudder_scale": 1.0,
+    "thrust_scale": 1.6430319999999998
+  },
+  "measured": {
+    "trim_ok": 0.0,
+    "stall_kt": 61.55849444687277,
+    "glide_ld": 12.120880773540081,
+    "climb_mps": 4.551703599723575,
+    "roll_dps": 40.2212563639579
+  },
+  "targets": {
+    "stall_kt": 41.0,
+    "glide_ld": 12.8,
+    "climb_mps_note": "power-derived ~4.5"
+  }
+}

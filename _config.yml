@@ -1,15 +1,32 @@
 theme: jekyll-theme-cayman
 title: "OpenSky: The Open Flight Simulator"
-tagline: "Free and open source"
-description: "A free, open-source flight simulator for Windows and Linux with a VFR focus, instrument navigation, physics-based weather, and real-time terrain streaming."
+tagline: "An open VFR flight simulator for Windows and Linux"
+description: "OpenSky is an open flight simulator made for VFR flying, with instrument flying, an accurate terrain-aware weather simulation, and real-time terrain streaming."
 url: "https://beamaudio.github.io"
 baseurl: "/OpenSky"
 lang: en
 plugins:
   - jekyll-sitemap
+  - jekyll-feed
+
+release_version: "0.3.6"
+release_url: "https://github.com/BeamAudio/OpenSky/releases/latest"
+github_url: "https://github.com/BeamAudio/OpenSky"
+
+permalink: /releases/:title/
 
 defaults:
+  - scope:
+      path: ""
+    values:
+      layout: page
   - scope:
       path: "googlee9e5993c757f7288.html"
     values:
       sitemap: false
+  - scope:
+      path: "_posts"
+      type: posts
+    values:
+      layout: post
+      sitemap: true

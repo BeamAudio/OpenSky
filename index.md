@@ -1,20 +1,95 @@
 ---
 layout: default
-image: "https://raw.githubusercontent.com/BeamAudio/OpenSky/v0.3.6/docs/images/promo_weather_rain.png"
+title: "OpenSky: The Open Flight Simulator"
+description: "OpenSky is a free, open flight simulator for Windows and Linux. It is built for VFR and supports instrument flying, with physics-based weather and real-time terrain streaming."
+image: /assets/images/opensky-037-santander-f3.png
+permalink: /
 ---
+<section class="hero" aria-labelledby="page-title">
+  <div class="hero-copy">
+    <p class="eyebrow">Free and open source · Windows and Linux</p>
+    <h1 id="page-title"><span>OpenSky:</span> The Open Flight Simulator</h1>
+    <p class="hero-lead">Fly by landmarks, navigate by instruments, or combine both. OpenSky is a free-roam flight simulator built for visual flight rules (VFR), with a working instrument panel and simulated avionics.</p>
+    <div class="actions">
+      <a class="button button-primary" href="{{ site.release_url }}">Get the simulator</a>
+      <a class="button" href="#videos">Watch gameplay</a>
+    </div>
+  </div>
+  <figure class="hero-art">
+    <a href="{{ page.image | relative_url }}"><img src="{{ page.image | relative_url }}" alt="OpenSky P2002 Sierra development model above the Santander coast in F3 Ultra" width="1080" height="1920" fetchpriority="high"></a>
+    <figcaption class="hero-caption">Santander, Cantabria · Sierra development preview · F3 Ultra</figcaption>
+  </figure>
+</section>
 
-OpenSky is built for visual flight rules (VFR). You can also fly by instruments using the simulated navigation and avionics of the Cessna 172S.
+<section class="section" id="features" aria-labelledby="features-title">
+  <div class="section-heading">
+    <h2 id="features-title">Flight, weather and scenery</h2>
+  </div>
+  <div class="feature-grid">
+    <article class="feature-card">
+      <h3>Hands-on flying</h3>
+      <p>Start the 172S, manage fuel and electrical systems, and use the panel to tune navigation radios. JSBSim computes flight dynamics at 120 Hz. After landing and parking, the aircraft, fuel and condition carry over to the next flight.</p>
+    </article>
+    <article class="feature-card">
+      <h3>Weather that responds to terrain</h3>
+      <p>Wind, moisture and terrain shape clouds, turbulence and precipitation in the same simulated atmosphere the aircraft flies through. The weather evolves with the simulation clock and runs without a live weather feed.</p>
+    </article>
+    <article class="feature-card">
+      <h3>Terrain that streams as you fly</h3>
+      <p>Scenery loads around the aircraft, prioritizing detail nearby. Regional packs include local architecture, vegetation and terrain. Where available, IGN PNOA aerial imagery adds photographic detail.</p>
+    </article>
+  </div>
+</section>
 
-[Download OpenSky for Windows](https://github.com/BeamAudio/OpenSky/releases/latest) · [Build on Linux](https://github.com/BeamAudio/OpenSky#linux-build-from-source) · [Watch the release trailer](https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/opensky-promo-release-0.3.6.mp4)
+<section class="section" id="videos" aria-labelledby="videos-title">
+  <div class="section-heading">
+    <h2 id="videos-title">F3 Ultra flight videos</h2>
+    <p>Watch the published simulator trailer and the Catalan scenery showcase. The new flights featuring the OpenSky P2002 Sierra are in development.</p>
+  </div>
+  <div class="media-grid">
+    <figure class="media-card">
+      <video controls playsinline preload="none" width="1080" height="1920" poster="{{ '/assets/images/opensky-036-trailer.png' | relative_url }}" aria-label="OpenSky 0.3.6 release trailer">
+        <source src="https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/opensky-promo-release-0.3.6.mp4" type="video/mp4">
+      </video>
+      <figcaption><h3>OpenSky 0.3.6 release trailer</h3><p>Ultra lighting, aircraft reflections and scenery streaming. <a href="https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/opensky-promo-release-0.3.6.mp4">Open video</a></p></figcaption>
+    </figure>
+    <figure class="media-card">
+      <video controls playsinline preload="none" width="1080" height="1920" poster="{{ '/assets/images/opensky-catalan-trailer.png' | relative_url }}" aria-label="Catalan scenery showcase">
+        <source src="https://raw.githubusercontent.com/BeamAudio/OpenSky/v0.3.6/docs/videos/releases/catalan-terrain-1.0/opensky-promo-catalan-scenery.mp4" type="video/mp4">
+      </video>
+      <figcaption><h3>Catalan scenery showcase</h3><p>Fishing villages, city streets, wetlands and mountain valleys. <a href="https://raw.githubusercontent.com/BeamAudio/OpenSky/v0.3.6/docs/videos/releases/catalan-terrain-1.0/opensky-promo-catalan-scenery.mp4">Open video</a></p></figcaption>
+    </figure>
+  </div>
+</section>
 
-## Weather simulation and terrain streaming
+<section class="section" aria-labelledby="images-title">
+  <div class="section-heading">
+    <h2 id="images-title">Full resolution game captures</h2>
+    <p>Open any image to see the complete uncropped frame at 1080×1920.</p>
+  </div>
+  <div class="media-grid media-grid--three">
+    <figure class="media-card"><a href="{{ '/assets/images/opensky-037-zaragoza-f3.png' | relative_url }}"><img src="{{ '/assets/images/opensky-037-zaragoza-f3.png' | relative_url }}" alt="Chase view above the streets of Zaragoza" width="1080" height="1920" loading="lazy"></a><figcaption>Zaragoza · Core simulator preview</figcaption></figure>
+    <figure class="media-card"><a href="{{ '/assets/images/opensky-037-weather-f3.png' | relative_url }}"><img src="{{ '/assets/images/opensky-037-weather-f3.png' | relative_url }}" alt="Dynamic weather in the Zaragoza flight" width="1080" height="1920" loading="lazy"></a><figcaption>Zaragoza · Dynamic weather</figcaption></figure>
+    <figure class="media-card"><a href="{{ '/assets/images/opensky-037-santander-f3.png' | relative_url }}"><img src="{{ '/assets/images/opensky-037-santander-f3.png' | relative_url }}" alt="Chase view above the waterfront in Santander" width="1080" height="1920" loading="lazy"></a><figcaption>Santander · Northern Spain scenery</figcaption></figure>
+  </div>
+</section>
 
-- **Physics-based weather.** A self-contained regional model simulates how wind and moisture interact with terrain to shape clouds, turbulence, and precipitation. The weather evolves as you fly without a live weather feed.
-- **Real-time terrain streaming.** Terrain, scenery, and aerial imagery load along your route, with finer detail near the aircraft.
-- **Open-source flight simulation.** JSBSim runs the flight dynamics at 120 Hz. OpenSky's source code and original assets are available under the MIT license.
+<section class="section" aria-labelledby="distribution-title">
+  <div class="split-panel">
+    <div><h2 id="distribution-title">Install OpenSky and explore</h2></div>
+    <div>
+      <p>Get the current Windows build on GitHub or follow the Linux build instructions. The core simulator includes its factory aircraft and Aragón baseline scenery. Optional aircraft and regional packs have their own releases and compatibility notes.</p>
+      <div class="actions">
+        <a class="button button-primary" href="{{ site.release_url }}">Latest public release</a>
+        <a class="button" href="{{ site.github_url }}#linux-build-from-source">Build on Linux</a>
+      </div>
+    </div>
+  </div>
+</section>
 
-![Rain on the Cessna 172S windshield in OpenSky, with clouds and terrain visible outside the cockpit](https://raw.githubusercontent.com/BeamAudio/OpenSky/v0.3.6/docs/images/promo_weather_rain.png)
-
-Aerial imagery © Instituto Geográfico Nacional de España (PNOA), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). OpenSky renders cropped imagery in the simulator. See the [third-party license notices](https://github.com/BeamAudio/OpenSky/blob/main/THIRD_PARTY_LICENSES.md).
-
-[Browse the source code and documentation](https://github.com/BeamAudio/OpenSky)
+<section class="section" aria-labelledby="journal-title">
+  <div class="latest-card">
+    <div><h2 id="journal-title">Release journal</h2><p>Follow simulator updates, aircraft releases and regional scenery packs.</p></div>
+    <a class="button" href="{{ '/releases/' | relative_url }}">Read the journal</a>
+  </div>
+</section>

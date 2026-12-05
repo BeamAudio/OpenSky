@@ -1,0 +1,18 @@
+---
+layout: page
+title: "OpenSky Release Journal | Simulator, Aircraft and Region Packs"
+heading: Release journal
+description: "Release notes and updates for the OpenSky flight simulator, aircraft add-ons, and regional scenery packs."
+permalink: /releases/
+---
+<p>Release notes for the OpenSky simulator and its independently versioned aircraft and regional scenery packs. Each update links to the matching downloads and media.</p>
+<div class="release-list">
+{% for post in site.posts %}
+  <article class="release-card">
+    <p class="release-date"><time datetime="{{ post.date | date_to_xmlschema }}">{{ post.date | date: "%B %-d, %Y" }}</time> · {{ post.category | default: "Release update" }}</p>
+    <h2><a href="{{ post.url | relative_url }}">{{ post.title }}</a></h2>
+    <p>{{ post.description }}</p>
+    <a href="{{ post.url | relative_url }}">Read update →</a>
+  </article>
+{% endfor %}
+</div>

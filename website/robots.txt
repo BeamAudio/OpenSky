@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://beamaudio.github.io/OpenSky/sitemap.xml

@@ -51,7 +51,7 @@ private:
     void worker_loop();
     GLuint load_tex2d(const std::string &path, bool srgb);
 
-    static constexpr int max_instances = 160000;
+    static constexpr int max_instances = 192000;
     static constexpr int kTree3dTypes = 6;
     GLuint prog_ = 0;
     GLuint vao_ = 0;

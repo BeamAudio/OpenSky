@@ -267,22 +267,23 @@ void main() {
         hdr += u_haze_warm * (radial * radial * sky * (1.0 - cld.a * 0.78) *
                               u_sun_uv_vis.z * u_sun_uv_vis.w * 0.08);
         if (u_cloud_shadow_enable == 1 && radius < 0.55) {
-            // F3 occlusion-marched volumetric sun shafts (crepuscular god rays)
-            vec2 ray_step = (u_sun_uv_vis.xy - v_uv) * (1.0 / 6.0) * 0.85;
-            vec2 ruv = v_uv;
+            // F3 near-field occlusion-marched screen-space sun shafts (complements 3D volumetric shafts)
+            float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233)) + u_frame_phase * 17.3) * 43758.5453);
+            vec2 ray_step = (u_sun_uv_vis.xy - v_uv) * (1.0 / 10.0) * 0.88;
+            vec2 ruv = v_uv + ray_step * jitter;
             float shaft = 0.0;
             float decay = 1.0;
-            for (int r = 0; r < 6; ++r) {
+            for (int r = 0; r < 10; ++r) {
                 ruv += ray_step;
                 if (any(lessThan(ruv, vec2(0.002))) || any(greaterThan(ruv, vec2(0.998)))) break;
                 float rd = textureLod(u_scene_depth, ruv, 0.0).r;
                 float rc = textureLod(u_cloud_tex, ruv, 0.0).a;
                 float open_sky = (1.0 - smoothstep(0.00001, 0.00015, rd)) * (1.0 - rc * 0.78);
                 shaft += open_sky * decay;
-                decay *= 0.82;
+                decay *= 0.86;
             }
             float shaft_mask = smoothstep(0.55, 0.05, radius) * (1.0 - cld.a * 0.65);
-            hdr += u_haze_warm * (shaft * 0.022 * shaft_mask * u_sun_uv_vis.z * u_sun_uv_vis.w);
+            hdr += u_haze_warm * (shaft * 0.014 * shaft_mask * u_sun_uv_vis.z * u_sun_uv_vis.w);
         }
     }
 

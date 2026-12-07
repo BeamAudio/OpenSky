@@ -44,9 +44,10 @@ constexpr std::array<const char *, 3> gust_properties = {
 class TerrainCallback final : public JSBSim::FGDefaultGroundCallback {
 public:
     TerrainCallback(const FlightModel::GroundProvider &provider, const FlightEnvironment &env,
-                    JSBSim::FGGroundReactions &reactions, double semimajor, double semiminor)
-        : FGDefaultGroundCallback(semimajor, semiminor), provider_(provider), env_(env), reactions_(reactions),
-          semimajor_(semimajor), semiminor_(semiminor) {}
+                    const FlightState &state, JSBSim::FGGroundReactions &reactions,
+                    double semimajor, double semiminor)
+        : FGDefaultGroundCallback(semimajor, semiminor), provider_(provider), env_(env), state_(state),
+          reactions_(reactions), semimajor_(semimajor), semiminor_(semiminor) {}
 
     void SetEllipse(double semimajor, double semiminor) override {
         FGDefaultGroundCallback::SetEllipse(semimajor, semiminor);
@@ -72,8 +73,10 @@ public:
         rotation.InitMatrix();
         reactions_.SetStaticFFactor(ground.friction);
         reactions_.SetRollingFFactor(1.0 + ground.roughness);
-        // Scale JSBSim's 0.4 ft max bump amplitude to realistic turf ripples rather than wheel-stopping potholes.
-        reactions_.SetBumpiness(ground.roughness * 0.25);
+        // Suppress synthetic per-wheel jitter when parked or creeping slowly so
+        // light aircraft hold steady balance on aprons and turf pads.
+        const double bump_speed_gain = std::clamp((state_.ground_speed_mps - 1.8) / 5.0, 0.0, 1.0);
+        reactions_.SetBumpiness(ground.roughness * 0.12 * bump_speed_gain);
         reactions_.SetSolid(ground.solid);
         const double ecef[3] = {aircraft(1), aircraft(2), aircraft(3)};
         reactions_.SetPosition(ecef);
@@ -83,6 +86,7 @@ public:
 private:
     const FlightModel::GroundProvider &provider_;
     const FlightEnvironment &env_;
+    const FlightState &state_;
     JSBSim::FGGroundReactions &reactions_;
     double semimajor_, semiminor_;
 };
@@ -201,7 +205,7 @@ bool FlightModel::load(const std::string &aircraft_dir) {
         for (int i = 0; i < reactions->GetNumGearUnits(); ++i) reactions->GetGearUnit(i)->SetReport(false);
         const auto inertial = exec.GetInertial();
         exec.GetInertial()->SetGroundCallback(new TerrainCallback(
-            ground_, env_, *reactions, inertial->GetSemimajor(), inertial->GetSemiminor()));
+            ground_, env_, state_, *reactions, inertial->GetSemimajor(), inertial->GetSemiminor()));
         exec.GetWinds()->SetTurbType(JSBSim::FGWinds::ttNone);
         propulsion->SetFuelFreeze(true);
 
@@ -320,9 +324,9 @@ bool FlightModel::initialize(double lat_deg, double lon_deg, double altitude_m, 
         if (on_ground) {
             const double heading_rad = heading_deg / rad_to_deg;
             const double speed_fps = cas_kt * 1852.0 / 3600.0 / ft_to_m;
-            ic->SetVNorthFpsIC(speed_fps * std::cos(heading_rad) + env_.wind_north_mps / ft_to_m);
-            ic->SetVEastFpsIC(speed_fps * std::sin(heading_rad) + env_.wind_east_mps / ft_to_m);
-            ic->SetVDownFpsIC(env_.wind_down_mps / ft_to_m);
+            ic->SetVNorthFpsIC(speed_fps * std::cos(heading_rad));
+            ic->SetVEastFpsIC(speed_fps * std::sin(heading_rad));
+            ic->SetVDownFpsIC(0.0);
         } else {
             ic->SetVcalibratedKtsIC(std::max(5.0, cas_kt));
             ic->SetClimbRateFpmIC(0);
@@ -368,7 +372,7 @@ bool FlightModel::initialize(double lat_deg, double lon_deg, double altitude_m, 
         }
         if (on_ground && cas_kt < 1.0) {
             // Settle gear springs calmly onto terrain/runway at spawn so wheels never clip or bounce.
-            for (int i = 0; i < 30; ++i) {
+            for (int i = 0; i < 60; ++i) {
                 if (!exec.Run()) break;
             }
         }

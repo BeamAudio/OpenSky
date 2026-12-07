@@ -15,7 +15,7 @@ OpenSky VFR is an open-source, free-roam VFR flight sandbox built with C++20, Op
 - [tools/AGENTS.md](tools/AGENTS.md) — 3D/atlas asset generators, Windows/Debian packagers, profilers, and promo video tools.
 - [game/AGENTS.md](game/AGENTS.md) — Shipped aircraft manifest rules, runtime PBR/model/UI/weather assets, and provenance.
 - [packaging/AGENTS.md](packaging/AGENTS.md) — Linux desktop integration metadata synchronized with `tools/package_deb.py`.
-- Architecture & system references: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/SYSTEMS.md](docs/SYSTEMS.md) · [docs/WEATHER.md](docs/WEATHER.md) · [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
+- Architecture & system references: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/SYSTEMS.md](docs/SYSTEMS.md) · [docs/WEATHER.md](docs/WEATHER.md) · [docs/DEVELOPMENT_PROTOCOLS.md](docs/DEVELOPMENT_PROTOCOLS.md) · [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
 
 ---
 
@@ -58,6 +58,7 @@ OpenSky VFR is an open-source, free-roam VFR flight sandbox built with C++20, Op
 
 ## 5. Runtime, Persistence, and Performance
 
+- **Lean & visually simple code:** Keep modules flat, direct, and self-contained with obvious control flow and minimal indirection (target ≤ 1,000 lines per file; see [docs/DEVELOPMENT_PROTOCOLS.md](docs/DEVELOPMENT_PROTOCOLS.md)) so contributors can read and modify any subsystem without weeks of onboarding.
 - **Platforms & builds:** Develop the C++20 / OpenGL 4.6 runtime on Linux/X11/GLX and keep the native Windows/WGL path usable. Build on Linux with `make -C sim_engine -j"$(nproc)"` and launch `./run_sim.sh` from the repository root (`CMAKE=/path/to/cmake` when needed). For native Windows, use the CMake/Ninja workflow in [README.md](README.md) and launch the built executable with its runtime DLLs.
 - **Ownership, saves & JSBSim:** `AircraftSession` owns fleet rules. `fleet_profile` validates and writes saves atomically. Retain old readers (including v1–v4) and preserve unreadable saves. Scripted runs use isolated profiles. Keep JSBSim at 120 Hz, dynamically linked under LGPL.
 - **Jobs & packs:** Terrain jobs hold immutable `PackReader::WorldFrame` snapshots. Centralize region transitions and reject stale terrain and weather results before publication. Keep pack formats in `protocol/` and producers in `builder/`. Store generated packs, captures, caches, and temporary bakes outside tracked source.
@@ -79,6 +80,7 @@ OpenSky VFR is an open-source, free-roam VFR flight sandbox built with C++20, Op
 - **Visual changes:** Capture live GPU screenshots with `--autotest` on the target platform and compare the same locations against cockpit, aerial, or local reference material.
 - **Performance comparisons:** Use comparable terrain residency and settings; report mean FPS, frame time p95, and whether the capture crossed a region boundary. Prior evidence is in [docs/2026-11-23_opensky-engine-audit.md](docs/2026-11-23_opensky-engine-audit.md) and [docs/2026-11-23_flight-weather-audit.md](docs/2026-11-23_flight-weather-audit.md).
 - **Automated checks:** Run engine unit tests (`test_flight_and_systems`, `test_geo_and_pack`), `--runtime-check`, and `builder/test_pack.py` for pack changes.
+- **Agent harness (`agentctl`):** Check `agentctl status` before starting work to read the active goal, task queue, gates, and procedures. Track active work with `agentctl set-goal` / `agentctl add-task` (or `agentctl.AgentControl` for task state transitions, gate attachment, thought logs, and user taste overrides). `.agentctl/` is local harness state and stays gitignored.
 
 ## 8. Licenses and Provenance
 

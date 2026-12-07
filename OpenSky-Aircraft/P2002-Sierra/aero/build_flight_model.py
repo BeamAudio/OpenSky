@@ -54,24 +54,28 @@ def make_engine(path):
         ("displacement", DISPLACEMENT_IN3, "IN3"), ("bore", 3.3071, "IN"),
         ("stroke", 2.40157, "IN"), ("cylinders", 4), ("cycles", 4),
         ("compression-ratio", 10.8), ("bsfc", .43, "LBS/HP*HR"),
-        ("minmp", 7.0, "INHG"), ("maxmp", 29.92, "INHG"),
+        ("minmp", 10.8, "INHG"), ("maxmp", 29.92, "INHG"),
         ("sparkfaildrop", .04), ("starter-rpm", 1700), ("starter-torque", 16, "FT*LBS"),
     ])
     # The manual's 5.3 gal/h at 75% power constrains the steady-state specific
     # fuel consumption to about 0.43 lb/(hp h) at the project's 6 lb/gal fuel
-    # density. The mixture table keeps the Rotax's dual carburetors automatic.
-    table(engine, [(.05, 0), (.057, .34), (.065, .80), (.074, .985), (.083, 1.035),
-                   (.0884, 1), (.100, .85), (.114, .48), (.13, 0)],
+    # density. JSBSim calibrates ISFC at full-rich FAR 0.0884; the Rotax's
+    # automatic carburettors run at FAR ~0.078 (OpenSky mixture command 0.88),
+    # so efficiency is scaled to give rated power there (FAR*ME/0.0884 ~ 1).
+    table(engine, [(.05, 0), (.057, .40), (.065, .95), (.072, 1.13), (.078, 1.14),
+                   (.083, 1.08), (.0884, 1), (.100, .85), (.114, .48), (.13, 0)],
           name="MIXTURE", type="internal")
     write(engine, path / "rotax_912_uls.xml")
     prop = ET.Element("propeller", name="Sierra 1.73 m fixed-pitch two blade")
-    values(prop, [("diameter", 68.11024, "IN"), ("ixx", .31, "SLUG*FT2"), ("numblades", 2),
+    # Reflected prop + gearbox + Rotax flywheel inertia (I_prop + N^2 * I_eng).
+    values(prop, [("diameter", 68.11024, "IN"), ("ixx", 1.14, "SLUG*FT2"), ("numblades", 2),
                   ("gearratio", GEAR_RATIO), ("minpitch", 19), ("maxpitch", 19), ("constspeed", 0)])
-    # Advance-ratio estimates, constrained by the 5,100 rpm static target and
-    # by the three sea-level cruise points. Suitable for flight-test tuning.
-    advance = (-.2, 0, .20, .40, .60, .75, .85, .95, 1.10, 1.35, 1.70)
-    thrust = (.129, .105, .094, .083, .064, .052, .042, .027, .006, -.025, -.060)
-    power = (.065, .073, .072, .070, .061, .051, .043, .033, .018, -.006, -.040)
+    # Engineering estimate for a cruise-pitched fixed prop, built from a power
+    # coefficient and an efficiency curve (C_T = eta * C_P / J): ~5,100 engine rpm
+    # static, ~5,550 rpm in the Vy climb, peak efficiency ~0.77 near cruise J.
+    advance = (-.2, 0, .2, .4, .53, .6, .75, .9, .95, 1.05, 1.15, 1.3, 1.5, 1.7)
+    thrust = (.112, .106, .099, .0839, .0766, .0703, .057, .0464, .0433, .0348, .0241, .0077, -.008, -.020)
+    power = (.074, .0695, .066, .061, .058, .057, .0555, .055, .0545, .050, .042, .025, .004, -.018)
     for name, coeff in (("C_THRUST", thrust), ("C_POWER", power)):
         table(prop, zip(advance, coeff), name=name, type="internal")
     write(prop, path / "sierra_fixed_pitch.xml")
@@ -106,12 +110,12 @@ def make_airframe(root):
         location(entry, point)
     gear = add(root, "ground_reactions")
     for name, kind, xyz, spring, damping, brakes, steer in (
-        ("NOSE", "BOGEY", (.65, 0, 0), 750, 42, "NONE", 22),
-        ("LEFT_MAIN", "BOGEY", (2.27, -.925, 0), 1600, 74, "LEFT", 0),
-        ("RIGHT_MAIN", "BOGEY", (2.27, .925, 0), 1600, 74, "RIGHT", 0),
-        ("LEFT_TIP", "STRUCTURE", (2.64, -4.25, 1.38), 870, 70, "NONE", 0),
-        ("RIGHT_TIP", "STRUCTURE", (2.64, 4.25, 1.38), 870, 70, "NONE", 0),
-        ("TAIL", "STRUCTURE", (6.2, 0, 1.00), 580, 67, "NONE", 0),
+        ("NOSE", "BOGEY", (.65, 0, 0), 1550, 195, "NONE", 22),
+        ("LEFT_MAIN", "BOGEY", (2.27, -.925, 0), 2150, 285, "LEFT", 0),
+        ("RIGHT_MAIN", "BOGEY", (2.27, .925, 0), 2150, 285, "RIGHT", 0),
+        ("LEFT_TIP", "STRUCTURE", (2.64, -4.25, 1.38), 870, 140, "NONE", 0),
+        ("RIGHT_TIP", "STRUCTURE", (2.64, 4.25, 1.38), 870, 140, "NONE", 0),
+        ("TAIL", "STRUCTURE", (6.2, 0, 1.00), 680, 120, "NONE", 0),
     ):
         contact = add(gear, "contact", name=name, type=kind)
         location(contact, xyz)
@@ -189,7 +193,7 @@ def make_aero(root, polar_file):
              (36, 1.12, 1.06, 1.02), (55, .81, .78, .77), (90, 0, 0, 0)]
 
     def profile_drag(alpha, cl, flap):
-        baseline = .030 + .055*cl*cl
+        baseline = .026 + .055*cl*cl
         configuration = .025*flap + .106*flap*flap
         separation = min(1.02, .00052 * max(0, abs(alpha)-(15-7*flap))**2)
         return baseline + configuration + separation
@@ -204,14 +208,14 @@ def make_aero(root, polar_file):
     aile, elev, rud = "fcs/left-aileron-pos-rad", "fcs/elevator-pos-rad", "fcs/rudder-pos-rad"
     axis(aero, "LIFT", fs, ((.29,elev), (5.2,q,c2v)), [FLAPS]+lift)
     axis(aero, "DRAG", fs, ((.19,beta,beta), (.15,elev,elev)), [FLAPS]+drag)
-    axis(aero, "SIDE", fs, ((-.40,beta), (.145,rud), (.17,r,b2v)))
+    axis(aero, "SIDE", fs, ((-.40,beta), (-.145,rud), (.17,r,b2v)))
     # Correct the polar's reference moment offset at the chosen CG. Tail
     # effectiveness and dynamic derivatives are engineering estimates.
     slope = (polar[-1]["cm"]-polar[0]["cm"])/math.radians(polar[-1]["alpha_deg"]-polar[0]["alpha_deg"])
     axis(aero, "PITCH", mac, ((.080,), (.55*slope,alpha), (-1.10,elev), (-11.6,q,c2v),
                               (-.086,"fcs/flap-cmd-norm")))
-    axis(aero, "ROLL", b, ((-.078,beta), (-.46,p,b2v), (.095,r,b2v), (.112,aile), (.021,rud)))
-    axis(aero, "YAW", b, ((.091,beta), (-.032,p,b2v), (-.25,r,b2v), (-.021,aile), (-.078,rud)))
+    axis(aero, "ROLL", b, ((-.078,beta), (-.46,p,b2v), (.095,r,b2v), (.125,aile), (.021,rud)))
+    axis(aero, "YAW", b, ((.091,beta), (-.032,p,b2v), (-.25,r,b2v), (-.021,aile), (.082,rud)))
 
 
 def main():
@@ -219,7 +223,7 @@ def main():
     parser.add_argument("polar", type=Path)
     parser.add_argument("destination", type=Path)
     args = parser.parse_args()
-    root = ET.Element("fdm_config", name="OpenSky P2002 Sierra", version="2.0", release="ALPHA")
+    root = ET.Element("fdm_config", name="OpenSky P2002 Sierra", version="2.0", release="BETA")
     make_airframe(root)
     make_aero(root, args.polar)
     write(root, args.destination / f"{args.destination.name}.xml")

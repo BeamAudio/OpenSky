@@ -22,11 +22,15 @@ Rain maps are generated for the front windshield and the side and rear cabin gla
 
 The pack is designed to live as a self-contained folder in OpenSky's per-user aircraft directory. On Windows this is %APPDATA%/opensky-vfr/aircraft/p2002_sierra. On Linux it is ~/.config/opensky-vfr/aircraft/p2002_sierra. The folder contains aircraft.ini, flight/, models/, and rain/. The aircraft manifest and every asset path are relative to that folder.
 
-The format 2 rotax_912_uls_v1 systems profile needs an OpenSky build that includes the native aircraft-pack changes. OpenSky 0.3.6 does not include that profile. Do not expect this project to load in the released 0.3.6 simulator.
+The format 2 `rotax_912_uls_v1` systems profile and declarative PBR/canopy keys (`has_wipers`, `canopy_continuous`, `starts_cold_and_dark`, `material.*`) require OpenSky `0.3.7` or newer.
 
-The eventual add-on will be installed by extracting the aircraft pack into that user-data directory. It will not replace, patch, or add files to the base game's installation directory. The pack remains under development and is not ready to distribute.
+For `0.2.0-beta`, the add-on was calibrated, inspected, round-trip verified in `tools/aircraft_editor.py`, validated on Renoir `Balanced (F1)` (`66.3–90.2 FPS`), and packaged as standalone `dist/OpenSky-Aircraft-p2002_sierra-0.2.0-beta.zip` (see [../../docs/RELEASE_AIRCRAFT_P2002_0.2.0-beta.md](../../docs/RELEASE_AIRCRAFT_P2002_0.2.0-beta.md)).
 
-The [flight model acceptance record](qa/FLIGHT_MODEL_VALIDATION.md) records the current trim failure and the required order for geometry, systems, OpenVSP, and JSBSim validation.
+See [qa/FLIGHT_TEST_RESULTS.md](qa/FLIGHT_TEST_RESULTS.md) and [qa/PERFORMANCE_IGPU.md](qa/PERFORMANCE_IGPU.md) for the `0.2.0-beta` verification records, and edit or package the installed add-on interactively with:
+
+```bash
+python3 tools/aircraft_editor.py
+```
 
 ## Building the source models
 

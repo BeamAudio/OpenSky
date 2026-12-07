@@ -39,6 +39,7 @@ __pycache__/
 /dist/
 /.agents/
 /.commandcode/
+/.agentctl/
 
 # Standalone aircraft add-on project: local tools, non-redistributable
 # manufacturer references (POH/TCDS) and generated build outputs.

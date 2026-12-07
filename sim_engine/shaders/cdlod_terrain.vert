@@ -115,7 +115,7 @@ void main() {
         // Skip the 3x3 Voronoi cell search whenever vertices are outside near_crown range or lack canopy.
         float dome = 0.5;
         float bough_jag = 0.5;
-        float near_crown = 1.0 - smoothstep(140.0, 620.0, est_dist);
+        float near_crown = (u_veg_detail >= 1) ? (1.0 - smoothstep(140.0, 620.0, est_dist)) : 0.0;
         if (canopy_cover > 0.005 && forest_lod_weight > 0.005 && near_crown > 0.002) {
             vec2 cell_p = world_en * (1.0 / 7.2);
             vec2 cell_i = floor(cell_p);
@@ -154,7 +154,7 @@ void main() {
             float macro_billow = mix(0.76, 1.12, macro);
             crown_billow = mix(crown_billow, macro_billow, smoothstep(7000.0, 18000.0, est_dist));
         }
-        float lift_gain = mix(0.54, 0.80, smoothstep(85.0, 420.0, est_dist));
+        float lift_gain = mix(0.66, 0.90, smoothstep(100.0, 680.0, est_dist));
         // Wide seamless crossfade between ground-level volumetric trees and distant LiDAR terrain canopy.
         float vol_veg_mask = (1.0 - smoothstep(max(120.0, u_veg_fade.x * 0.42), u_veg_fade.y * 0.94, est_dist)) *
                              (1.0 - smoothstep(u_veg_fade.z * 0.85, u_veg_fade.w, u_cam_agl_m));

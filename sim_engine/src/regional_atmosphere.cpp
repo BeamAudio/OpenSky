@@ -526,6 +526,18 @@ void RegionalAtmosphere::set_regime(WindRegime r) {
     if (r != regime_) { regime_ = r; dirty_ = true; }
 }
 
+void RegionalAtmosphere::set_initial_condition(const WeatherInitialCondition &ic) {
+    initial_condition_ = ic;
+    initial_condition_.active = true;
+    set_manual_weather_override(true);
+    dirty_ = true;
+}
+
+void RegionalAtmosphere::clear_initial_condition() {
+    initial_condition_ = {};
+    dirty_ = true;
+}
+
 void RegionalAtmosphere::cycle_regime() {
     set_regime(static_cast<WindRegime>((static_cast<int>(regime_) + 1) % static_cast<int>(WindRegime::COUNT)));
 }
@@ -709,11 +721,15 @@ void RegionalAtmosphere::WeatherSolver::advance_dynamic_cells(float dt, float so
         const float qsat = saturation_mixing_ratio_gkg(conv.temp_c, conv.pressure_hpa);
         const float rh = conv.vapor_gkg / std::max(0.1f, qsat);
         const float growth_mod = std::clamp(1.18f - rh * 0.35f - std::max(0.0f, conv.w) * 0.08f - solar * 0.08f, 0.55f, 1.55f);
-        c.phase += (dt / std::max(240.0f, c.period_s)) * growth_mod;
+        if (c.forced) {
+            c.phase = 0.45f + 0.10f * std::sin(c.phase * PI_F);
+        } else {
+            c.phase += (dt / std::max(240.0f, c.period_s)) * growth_mod;
+        }
 
         const bool out_of_domain = (c.east_m < min_e_ - c.radius_m || c.east_m > min_e_ + span_e + c.radius_m ||
                                     c.north_m < min_n_ - c.radius_m || c.north_m > min_n_ + span_n + c.radius_m);
-        if (c.phase >= 1.0f || out_of_domain) {
+        if (!c.forced && (c.phase >= 1.0f || out_of_domain)) {
             spawn_dynamic_cell(c, false);
             continue;
         }
@@ -761,15 +777,16 @@ void RegionalAtmosphere::evaluate_dynamic_cells(
 
         const float dist = std::sqrt(r2);
         const float core = std::exp(-r2 / std::max(1e6f, c.radius_m * c.radius_m * 0.42f));
-        const float env = smooth01(max_r, c.radius_m * 0.35f, dist) * life * base_severity;
+        const float sev = c.forced ? 1.0f : base_severity;
+        const float env = smooth01(max_r, c.radius_m * 0.35f, dist) * life * sev;
 
-        out_cloud_add += env * 0.52f;
+        out_cloud_add += env * c.forced_cloud_add;
         const float rain_h = 1.0f - smooth01(2200.0f, 4200.0f, static_cast<float>(agl_m));
-        const float rain_here = c.peak_rain * core * life * base_severity * rain_h;
+        const float rain_here = c.peak_rain * core * life * sev * rain_h;
         out_rain_add += rain_here;
 
         // Mature cells have strong updraft on leading edge + cold rain-cooled downdraft core!
-        const float downdraft = smooth01(0.45f, 0.85f, c.phase) * core * c.peak_updraft * 0.95f * base_severity;
+        const float downdraft = smooth01(0.45f, 0.85f, c.phase) * core * c.peak_updraft * 0.95f * sev;
         const float updraft = (1.0f - smooth01(0.55f, 0.92f, c.phase)) * env * c.peak_updraft * 0.85f;
         out_w_add += (updraft - downdraft) * (1.0f - smooth01(3400.0f, 5200.0f, static_cast<float>(agl_m)));
 
@@ -1149,6 +1166,7 @@ void RegionalAtmosphere::build_weather_texture_field(const WeatherSolver &source
     map.pixels.resize(cells * 4);
     uint16_t *out = field ? field->data() : nullptr;
     double total_cloud = 0.0, total_rain = 0.0;
+    float max_rain = 0.0f;
     double land_cells = 0.0, rainy_land_cells = 0.0;
     const bool have_surface = source.surface_.size() == cells;
     const float de = static_cast<float>(source.span_e_ / (width - 1.0));
@@ -1168,11 +1186,12 @@ void RegionalAtmosphere::build_weather_texture_field(const WeatherSolver &source
         const float life = std::sin(std::clamp(c.phase, 0.0f, 1.0f) * PI_F);
         if (life < 0.06f) continue;
         const float max_r = c.radius_m * 1.45f;
+        const float sev = c.forced ? 1.0f : base_sev;
         active[active_count++] = {c.east_m, c.north_m,
             1.0f / std::max(1e6f, c.radius_m * c.radius_m * 0.42f), max_r * max_r,
-            c.peak_rain * life * base_sev, 0.52f * life * base_sev,
-            (1.0f - smooth01(0.55f, 0.92f, c.phase)) * c.peak_updraft * 0.85f * life * base_sev,
-            smooth01(0.45f, 0.85f, c.phase) * c.peak_updraft * 0.95f * base_sev};
+            c.peak_rain * life * sev, c.forced_cloud_add * life * sev,
+            (1.0f - smooth01(0.55f, 0.92f, c.phase)) * c.peak_updraft * 0.85f * life * sev,
+            smooth01(0.45f, 0.85f, c.phase) * c.peak_updraft * 0.95f * sev};
     }
     for (int y = 0; y < height; ++y) {
         const float north = static_cast<float>(source.min_n_) + y * dn;
@@ -1226,6 +1245,7 @@ void RegionalAtmosphere::build_weather_texture_field(const WeatherSolver &source
             const float cover = std::clamp(std::max(sim_mass, smooth01(0.15f, 1.4f, rain) * 0.55f), 0.0f, 1.0f);
             total_cloud += cover;
             total_rain += rain;
+            max_rain = std::max(max_rain, rain);
             if (have_surface) {
                 const float land = 1.0f - source.surface_[i].water;
                 land_cells += land;
@@ -1248,6 +1268,7 @@ void RegionalAtmosphere::build_weather_texture_field(const WeatherSolver &source
     }
     map.mean_cloud = static_cast<float>(total_cloud / cells);
     map.mean_precip_mm_hr = static_cast<float>(total_rain / cells);
+    map.max_precip_mm_hr = max_rain;
     map.land_rain_coverage = land_cells > 0.0 ? static_cast<float>(rainy_land_cells / land_cells) : 0.0f;
 }
 
@@ -1477,6 +1498,87 @@ void RegionalAtmosphere::stop_weather_worker() {
     outlook_requested_ = false;
     outlook_ = {};
     ++outlook_request_id_;
+}
+
+void RegionalAtmosphere::apply_forced_cells_to_solver(WeatherSolver &solver) {
+    if (!initial_condition_.active || initial_condition_.cells.empty()) return;
+    const size_t cells = static_cast<size_t>(solver.grid_w_ * solver.grid_h_);
+    if (cells == 0 || solver.weather_grid_.size() < kWeatherLevelCount * cells) return;
+
+    const double ac_e = (refinement_center_lon_ - solver.anchor_lon) * solver.metres_lon;
+    const double ac_n = (refinement_center_lat_ - solver.weather_anchor_lat_) * solver.metres_lat;
+    const double de = solver.span_e_ / std::max(1, solver.grid_w_ - 1);
+    const double dn = solver.span_n_ / std::max(1, solver.grid_h_ - 1);
+    const double dir = solver.synoptic_weather_.wind_dir_from_deg * DEG2RAD_D;
+    const float base_spd = std::clamp(solver.synoptic_weather_.wind_speed_10m_mps * 1.15f, 3.0f, 32.0f);
+    const float wind_e = static_cast<float>(-std::sin(dir) * base_spd);
+    const float wind_n = static_cast<float>(-std::cos(dir) * base_spd);
+
+    const int n_forced = std::min<int>(static_cast<int>(initial_condition_.cells.size()), 6);
+    solver.dyn_cell_count_ = std::max(solver.dyn_cell_count_, n_forced);
+    for (int ci = 0; ci < n_forced; ++ci) {
+        const WeatherCellSeed &seed = initial_condition_.cells[ci];
+        DynamicCell &dc = solver.dyn_cells_[ci];
+        dc.east_m = static_cast<float>((seed.relative_to_aircraft ? ac_e : 0.0) + seed.offset_east_m);
+        dc.north_m = static_cast<float>((seed.relative_to_aircraft ? ac_n : 0.0) + seed.offset_north_m);
+        dc.vel_e = wind_e;
+        dc.vel_n = wind_n;
+        dc.radius_m = std::max(800.0f, seed.radius_m);
+        dc.phase = 0.5f;
+        dc.period_s = 3600.0f;
+        dc.peak_rain = std::max(0.0f, seed.rain_mm_hr);
+        dc.peak_updraft = std::max(0.5f, seed.updraft_mps);
+        dc.forced = true;
+        dc.forced_cloud_add = std::clamp(seed.cloud_frac, 0.1f, 1.0f);
+        dc.lightning_flash = 0.0f;
+        dc.lightning_cooldown = 4.0f;
+
+        const float max_r = dc.radius_m * 1.55f;
+        const int x0 = std::max(0, static_cast<int>(std::floor((dc.east_m - max_r - solver.min_e_) / de)));
+        const int x1 = std::min(solver.grid_w_ - 1, static_cast<int>(std::ceil((dc.east_m + max_r - solver.min_e_) / de)));
+        const int y0 = std::max(0, static_cast<int>(std::floor((dc.north_m - max_r - solver.min_n_) / dn)));
+        const int y1 = std::min(solver.grid_h_ - 1, static_cast<int>(std::ceil((dc.north_m + max_r - solver.min_n_) / dn)));
+        const float r2_inv = 1.0f / std::max(1e6f, dc.radius_m * dc.radius_m * 0.42f);
+
+        for (int y = y0; y <= y1; ++y) {
+            const float north = static_cast<float>(solver.min_n_ + y * dn);
+            for (int x = x0; x <= x1; ++x) {
+                const float east = static_cast<float>(solver.min_e_ + x * de);
+                const float dx_c = east - dc.east_m;
+                const float dy_c = north - dc.north_m;
+                const float r2 = dx_c * dx_c + dy_c * dy_c;
+                if (r2 > max_r * max_r) continue;
+                const float core = std::exp(-r2 * r2_inv);
+                const float env = smooth01(max_r, dc.radius_m * 0.30f, std::sqrt(r2));
+                const size_t i = static_cast<size_t>(y) * solver.grid_w_ + x;
+                for (int lev = 0; lev < kWeatherLevelCount; ++lev) {
+                    SimWeatherCell &wc = solver.weather_grid_[static_cast<size_t>(lev) * cells + i];
+                    if (lev <= 5) {
+                        const float rain_h = (lev <= kCloudMidLevel) ? 1.0f : 0.35f;
+                        wc.rain_mm_hr = std::max(wc.rain_mm_hr, dc.peak_rain * core * rain_h);
+                        wc.w = std::clamp(wc.w + dc.peak_updraft * (env * 0.6f - core * 0.3f), -10.0f, 10.0f);
+                    }
+                    if (lev >= 2 && lev <= 6) {
+                        const float p_amb = wc.pressure_hpa * solver.terrain_pressure_factor_[i];
+                        const float qsat = saturation_mixing_ratio_gkg(wc.temp_c, p_amb);
+                        wc.vapor_gkg = std::max(wc.vapor_gkg, qsat * std::clamp(0.86f + 0.14f * core, 0.0f, 1.0f));
+                        wc.liquid_gkg = std::max(wc.liquid_gkg, 0.85f * core * dc.forced_cloud_add);
+                        wc.cloud_fraction = std::max(wc.cloud_fraction, std::clamp(dc.forced_cloud_add * env, 0.0f, 0.98f));
+                    }
+                }
+                if (solver.cloud_sim_.size() == cells) {
+                    CloudSimCell &cs = solver.cloud_sim_[i];
+                    cs.mass = std::max(cs.mass, std::clamp(dc.forced_cloud_add * env * 1.15f, 0.0f, 1.35f));
+                    cs.top_h = std::max(cs.top_h, std::clamp(0.55f + 0.42f * core, 0.30f, 0.98f));
+                    cs.base_off = std::min(cs.base_off, -0.06f * core);
+                    cs.precip_age = std::max(cs.precip_age, std::clamp(dc.peak_rain / 16.0f, 0.0f, 1.0f) * core);
+                    cs.anvil = std::max(cs.anvil, 0.55f * core);
+                }
+            }
+        }
+    }
+    solver.weather_next_ = solver.weather_grid_;
+    if (solver.cloud_sim_.size() == cells) solver.cloud_sim_next_ = solver.cloud_sim_;
 }
 
 void RegionalAtmosphere::initialize_weather_model() {
@@ -1742,6 +1844,7 @@ void RegionalAtmosphere::initialize_weather_model() {
             solver_.dyn_cells_[i].phase = 0.02f;
     }
     solver_.seed_cloud_sim();
+    apply_forced_cells_to_solver(solver_);
     if (adaptive_local_enabled_ && map_export_step_sec_ <= 0.35f) initialize_local_weather_model();
     else {
         local_solver_ = {};
@@ -1992,6 +2095,7 @@ void RegionalAtmosphere::initialize_local_weather_model() {
     local_solver_.cloud_sim_next_ = local_solver_.cloud_sim_;
     local_solver_.dyn_cells_ = solver_.dyn_cells_;
     local_solver_.dyn_cell_count_ = solver_.dyn_cell_count_;
+    apply_forced_cells_to_solver(local_solver_);
     refresh_local_refinement_climate();
     ++local_terrain_generation_;
     local_refinement_pending_ = false;
@@ -3380,6 +3484,30 @@ void RegionalAtmosphere::update_field(const Vec3 &observer_sun, double sim_time_
             synoptic_weather_.cloud_base_m = std::min(synoptic_weather_.cloud_base_m, 750.0f);
             synoptic_weather_.haze_mult = std::max(synoptic_weather_.haze_mult, 1.55f);
             synoptic_weather_.label = "VALLEY RADIATION FOG";
+        }
+        if (manual && initial_condition_.active) {
+            if (initial_condition_.wind_dir_from_deg)
+                synoptic_weather_.wind_dir_from_deg = std::fmod(std::fmod(*initial_condition_.wind_dir_from_deg, 360.0f) + 360.0f, 360.0f);
+            if (initial_condition_.wind_speed_mps)
+                synoptic_weather_.wind_speed_10m_mps = std::clamp(*initial_condition_.wind_speed_mps, 0.0f, 55.0f);
+            if (initial_condition_.cloud_cov)
+                synoptic_weather_.cloud_cov = std::clamp(*initial_condition_.cloud_cov, 0.02f, 0.99f);
+            if (initial_condition_.cloud_base_m)
+                synoptic_weather_.cloud_base_m = std::clamp(*initial_condition_.cloud_base_m, 300.0f, 6500.0f);
+            if (initial_condition_.cloud_thick_m)
+                synoptic_weather_.cloud_thick_m = std::clamp(*initial_condition_.cloud_thick_m, 350.0f, 5500.0f);
+            if (initial_condition_.visibility_m)
+                synoptic_weather_.visibility_m = std::clamp(*initial_condition_.visibility_m, 400.0f, 60000.0f);
+            if (initial_condition_.oat_sl_c)
+                synoptic_weather_.oat_sl_c = std::clamp(*initial_condition_.oat_sl_c, -25.0f, 45.0f);
+            if (initial_condition_.precip_mm_hr) {
+                const float r = std::clamp(*initial_condition_.precip_mm_hr, 0.0f, 60.0f);
+                synoptic_weather_.precip_mm_hr = r;
+                synoptic_weather_.precip = std::clamp(r / 24.0f, 0.0f, 1.0f);
+                synoptic_weather_.storm_int = std::max(synoptic_weather_.storm_int, std::clamp(r / 28.0f, 0.0f, 1.0f));
+                if (r > 0.5f) synoptic_weather_.dewpoint_sl_c = std::max(synoptic_weather_.dewpoint_sl_c, synoptic_weather_.oat_sl_c - 1.5f);
+            }
+            synoptic_weather_.label = "MANUAL IC FORCED";
         }
         selected_field = true;
     }

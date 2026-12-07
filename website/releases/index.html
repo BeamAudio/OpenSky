@@ -1,0 +1,102 @@
+---
+layout: page
+title: "Releases & Vlog | OpenSky"
+eyebrow: "Synced with GitHub"
+heading: "Releases & Vlog"
+description: "Core simulator releases, standalone aircraft and region packs, and development vlog updates."
+permalink: /releases/
+---
+<div class="spec-strip" style="margin-bottom:2rem">
+  <div class="spec-item">
+    <div class="spec-num">CORE · 0.3.7</div>
+    <h3>Volumetric Rock &amp; 60 FPS Gate</h3>
+    <p>Dual-scale triplanar cliffs, FFT water, forward CDLOD caching, 3D-lit World clouds, and <strong>62.4–68.1 FPS</strong> on Renoir Balanced (F1).</p>
+  </div>
+  <div class="spec-item">
+    <div class="spec-num">AIRCRAFT · 0.2.0-beta</div>
+    <h3>OpenSky P2002 Sierra</h3>
+    <p>Rotax 912 ULS 14 V format-2 add-on with centered glass AP/GPS AvionicsStack, Cobalt/Copper livery, and calibrated ground gear.</p>
+  </div>
+  <div class="spec-item">
+    <div class="spec-num">SCENERY · 1.0</div>
+    <h3>Northern Spain &amp; Catalonia</h3>
+    <p>Standalone regional packs for Cantabria, Basque Country, Asturias, Galicia, Castilla, and Catalonia beside bundled Aragón.</p>
+  </div>
+</div>
+
+<div class="filters" role="group" aria-label="Filter by channel">
+  <button class="filter-btn is-active" type="button" data-channel-filter="all">All</button>
+  <button class="filter-btn" type="button" data-channel-filter="core">Core Simulator</button>
+  <button class="filter-btn" type="button" data-channel-filter="aircraft">Aircraft</button>
+  <button class="filter-btn" type="button" data-channel-filter="terrain">Terrain</button>
+  <button class="filter-btn" type="button" data-channel-filter="vlog">Vlog</button>
+</div>
+
+<h2 style="font-family:var(--display);margin:0 0 1rem">GitHub Releases</h2>
+<div class="feed" style="margin-bottom:2.8rem">
+{% for rel in site.data.github_releases.releases %}
+  <article class="feed-row" data-channel-item="{{ rel.channel }}">
+    <div>
+      <span class="mono">{{ rel.published_at }}</span>
+      <div style="margin-top:.35rem">
+        <span class="tag{% if rel.prerelease %} tag-amber{% endif %}">{{ rel.channel }} · {{ rel.tag }}</span>
+      </div>
+    </div>
+    <div>
+      <h3><a href="{{ rel.url }}">{{ rel.name }}</a></h3>
+      {% if rel.summary != "" %}<p>{{ rel.summary }}</p>{% endif %}
+      {% if rel.assets.size > 0 %}
+      <div class="feed-assets">
+        {% for a in rel.assets limit:5 %}
+        <a class="asset-chip" href="{{ a.url }}">{{ a.name }} ({{ a.size_mb }} MB)</a>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+    <a class="btn" href="{{ rel.url }}">GitHub →</a>
+  </article>
+{% endfor %}
+</div>
+
+<h2 style="font-family:var(--display);margin:0 0 1rem">Development Vlog</h2>
+<div class="feed" style="margin-bottom:2.8rem">
+{% for post in site.posts %}
+  <article class="feed-row" data-channel-item="vlog">
+    <span class="mono">{{ post.date | date: "%Y-%m-%d" }}</span>
+    <div>
+      <h3><a href="{{ post.url | relative_url }}">{{ post.title }}</a></h3>
+      <p>{{ post.description }}</p>
+    </div>
+    <a class="btn" href="{{ post.url | relative_url }}">Read →</a>
+  </article>
+{% endfor %}
+</div>
+
+{% if site.data.github_activity.contributors.size > 0 %}
+<h2 style="font-family:var(--display);margin:0 0 1rem">Contributors</h2>
+<div class="contrib-list" style="margin-bottom:2.8rem" data-gh-contributors>
+{% for u in site.data.github_activity.contributors %}
+  <a class="contrib-chip" href="{{ u.url }}">
+    <img src="{{ u.avatar_url }}" alt="" width="24" height="24" loading="lazy">
+    <span>{{ u.login }}</span>
+    <span class="mono">{{ u.contributions }}</span>
+  </a>
+{% endfor %}
+</div>
+{% endif %}
+
+{% if site.data.github_activity.commits.size > 0 %}
+<h2 style="font-family:var(--display);margin:0 0 1rem">Recent Main Commits</h2>
+<div class="feed" data-gh-commits>
+{% for c in site.data.github_activity.commits limit:6 %}
+  <article class="feed-row">
+    <span class="mono">{{ c.date }} · {{ c.sha }}</span>
+    <div>
+      <h3><a href="{{ c.url }}">{{ c.message }}</a></h3>
+      {% if c.author != "" %}<p>{{ c.author }}</p>{% endif %}
+    </div>
+    <a class="btn" href="{{ c.url }}">Commit →</a>
+  </article>
+{% endfor %}
+</div>
+{% endif %}

@@ -931,7 +931,7 @@ int AsyncTerrainStreamer::allocate_cache_slice(
     slots_[victim].last_used_frame = cur_frame_;
     slots_[victim].ready_time_sec = instant_fade ? -10.0f : now_sec;
     slots_[victim].first_drawn_time_sec = instant_fade ? -10.0f : -1.0f;
-    slots_[victim].fade_dur_sec = 0.68f + static_cast<float>(fh) * (0.44f / 65535.0f);
+    slots_[victim].fade_dur_sec = 0.28f + static_cast<float>(fh) * (0.16f / 65535.0f);
     slots_[victim].last_importance = 0.0f;
     slots_[victim].pinned = (qk.lod <= 2);
     slots_[victim].imagery_fade_only = false;

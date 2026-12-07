@@ -199,7 +199,31 @@ struct WeatherMapGrid {
     Vec4 geo{}; // west, south, reciprocal spans in degrees
     std::vector<uint16_t> pixels;
     float mean_cloud = 0.0f, mean_precip_mm_hr = 0.0f;
+    float max_precip_mm_hr = 0.0f;
     float land_rain_coverage = 0.0f; // Land-cell fraction receiving at least 1 mm/h.
+};
+
+struct WeatherCellSeed {
+    float offset_east_m = 0.0f;
+    float offset_north_m = 0.0f;
+    float radius_m = 3200.0f;
+    float rain_mm_hr = 24.0f;
+    float cloud_frac = 0.88f;
+    float updraft_mps = 4.5f;
+    bool relative_to_aircraft = true;
+};
+
+struct WeatherInitialCondition {
+    bool active = false;
+    std::optional<float> wind_dir_from_deg;
+    std::optional<float> wind_speed_mps;
+    std::optional<float> cloud_cov;
+    std::optional<float> cloud_base_m;
+    std::optional<float> cloud_thick_m;
+    std::optional<float> precip_mm_hr;
+    std::optional<float> visibility_m;
+    std::optional<float> oat_sl_c;
+    std::vector<WeatherCellSeed> cells;
 };
 
 struct WeatherPrediction : WeatherModelHistoryEntry {
@@ -279,6 +303,12 @@ public:
         dirty_ = true;
     }
     bool manual_weather_override() const { return manual_weather_override_; }
+    void set_initial_condition(const WeatherInitialCondition &ic);
+    void clear_initial_condition();
+    const WeatherInitialCondition &initial_condition() const { return initial_condition_; }
+    float max_domain_precip_mm_hr() const {
+        return std::max(frame_weather_.map.max_precip_mm_hr, frame_weather_.local_map.max_precip_mm_hr);
+    }
 
     // Interpolated sample from the logarithmic regional mesoscale weather field.
     // Pass dt_sec > 0 during live flight to step the hardware-seeded Dryden turbulence filter
@@ -319,6 +349,8 @@ private:
         float peak_updraft = 4.5f;  // m/s convective core
         float lightning_flash = 0.0f; // [0..1] live Poisson stochastic bolt intensity
         float lightning_cooldown = 3.0f;
+        bool forced = false;
+        float forced_cloud_add = 0.52f;
     };
     struct SimWeatherCell {
         float u = 0.0f, v = 0.0f, w = 0.0f;
@@ -399,6 +431,7 @@ private:
     };
 
     void latch_weather();
+    void apply_forced_cells_to_solver(WeatherSolver &solver);
     LocalAirSample sample_at_impl(double lat, double lon, double alt_msl_m, const Vec3 &sun_dir,
                                   double sim_time_sec, double dt_sec, double heading_deg, double tas_mps,
                                   bool use_handoff) const;
@@ -470,6 +503,7 @@ private:
     WeatherSnapshot active_weather_{};
     bool active_weather_init_ = false;
     bool manual_weather_override_ = false;
+    WeatherInitialCondition initial_condition_{};
     double active_weather_time_ = -1.0;
     std::vector<float> terrain_upload_;
     std::vector<float> climate_field_;

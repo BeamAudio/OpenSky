@@ -130,6 +130,8 @@ bool SkyAndClouds::init(const std::string &shader_root, int win_w, int win_h, in
     u_cld_advect_  = glGetUniformLocation(cloud_prog_, "u_cloud_advect");
     u_cld_field_blend_ = glGetUniformLocation(cloud_prog_, "u_field_blend");
     u_cld_fphase_  = glGetUniformLocation(cloud_prog_, "u_frame_phase");
+    u_cld_shaft_q_ = glGetUniformLocation(cloud_prog_, "u_shaft_quality");
+    u_cld_domain_rain_ = glGetUniformLocation(cloud_prog_, "u_max_domain_rain");
     u_post_exp_    = glGetUniformLocation(post_prog_, "u_exposure");
     u_post_sun_uv_ = glGetUniformLocation(post_prog_, "u_sun_uv_vis");
     u_post_warm_   = glGetUniformLocation(post_prog_, "u_haze_warm");
@@ -397,15 +399,24 @@ void SkyAndClouds::resize_scene_only(int pixel_percent, int aa_mode) {
     }
     if (copy_fbo) glDeleteFramebuffers(1, &copy_fbo);
 
-    if (post_ldr_tex_) glDeleteTextures(1, &post_ldr_tex_);
-    glCreateTextures(GL_TEXTURE_2D, 1, &post_ldr_tex_);
-    glTextureStorage2D(post_ldr_tex_, 1, GL_RGBA8, scene_w_, scene_h_);
-    glTextureParameteri(post_ldr_tex_, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTextureParameteri(post_ldr_tex_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    const bool scaled_post = (scene_w_ != cur_win_w_ || scene_h_ != cur_win_h_);
+    if (post_ldr_tex_) {
+        glDeleteTextures(1, &post_ldr_tex_);
+        post_ldr_tex_ = 0;
+    }
+    if (scaled_post) {
+        glCreateTextures(GL_TEXTURE_2D, 1, &post_ldr_tex_);
+        glTextureStorage2D(post_ldr_tex_, 1, GL_RGBA8, scene_w_, scene_h_);
+        glTextureParameteri(post_ldr_tex_, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTextureParameteri(post_ldr_tex_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTextureParameteri(post_ldr_tex_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTextureParameteri(post_ldr_tex_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
     for (int i = 0; i < 2; ++i) {
         if (post_history_tex_[i]) glDeleteTextures(1, &post_history_tex_[i]);
         post_history_tex_[i] = new_history[i];
-        glNamedFramebufferTexture(post_fbo_[i], GL_COLOR_ATTACHMENT0, post_ldr_tex_, 0);
+        glNamedFramebufferTexture(post_fbo_[i], GL_COLOR_ATTACHMENT0,
+                                  scaled_post ? post_ldr_tex_ : post_display_tex_, 0);
         glNamedFramebufferTexture(post_fbo_[i], GL_COLOR_ATTACHMENT1, post_history_tex_[i], 0);
     }
     if (aa_mode != cur_aa_mode_) cur_aa_mode_ = aa_mode;
@@ -641,7 +652,8 @@ void SkyAndClouds::render_clouds_and_post(
     GLuint cloud_noise_tex, GLuint cloud_vol_tex, GLuint cloud_detail_tex, GLuint lut_tex,
     GLuint atmo_field_tex, GLuint atmo_terrain_tex, const Vec4 &atmo_domain,
     GLuint local_atmo_field_tex, GLuint local_atmo_terrain_tex, const Vec4 &local_atmo_domain,
-    float time_sec, const Vec4 &wx_fx, float step_scale, GLuint previous_field, GLuint previous_local_field, float field_blend
+    float time_sec, const Vec4 &wx_fx, float step_scale, GLuint previous_field, GLuint previous_local_field, float field_blend,
+    float max_domain_rain_mm_hr
 ) {
     Vec3 camera_delta{0.0f, 0.0f, 0.0f};
     if (prev_camera_valid_) {
@@ -730,6 +742,8 @@ void SkyAndClouds::render_clouds_and_post(
     glBindTextureUnit(10, previous_field);
     glBindTextureUnit(11, previous_local_field);
     glUniform1f(u_cld_fphase_, frame_phase);
+    if (u_cld_shaft_q_ >= 0) glUniform1i(u_cld_shaft_q_, cur_quality_);
+    if (u_cld_domain_rain_ >= 0) glUniform1f(u_cld_domain_rain_, max_domain_rain_mm_hr);
 
     glBindTextureUnit(0, cloud_noise_tex);
     glBindTextureUnit(1, cloud_vol_tex);
@@ -798,7 +812,7 @@ void SkyAndClouds::render_clouds_and_post(
     glBindVertexArray(dummy_vao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
-    if (post_ldr_tex_ && (scene_w_ != cur_win_w_ || scene_h_ != cur_win_h_)) {
+    if (post_ldr_tex_) {
         glBlitNamedFramebuffer(post_fbo_[post_dst], display_fbo_,
                                0, 0, scene_w_, scene_h_,
                                0, 0, cur_win_w_, cur_win_h_,

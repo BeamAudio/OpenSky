@@ -54,12 +54,15 @@ void main() {
         vec3 ref = (abs(n_world.y) < 0.95) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
         vec3 T = normalize(cross(ref, n_world));
         vec3 B = cross(n_world, T);
-        n_world = normalize(n_world + (T * ln.x + B * ln.y) * 0.70);
+        n_world = normalize(n_world + (T * ln.x + B * ln.y) * 0.90);
 
         const vec3 luma_weights = vec3(0.2126, 0.7152, 0.0722);
-        float leaf_detail = clamp(dot(lsample.rgb, luma_weights) / 0.105, 0.70, 1.28);
+        float raw_luma = dot(lsample.rgb, luma_weights);
+        float leaf_detail = clamp(raw_luma / 0.105, 0.58, 1.38);
+        vec3 leaf_chroma = clamp(lsample.rgb / max(0.035, raw_luma), vec3(0.65), vec3(1.45));
+        vec3 textured_leaf = mix(vec3(leaf_detail), leaf_chroma * leaf_detail, 0.26);
         float ground_luma = max(0.012, dot(v_meta.rgb, luma_weights));
-        col = v_meta.rgb * min(1.0, 0.25 / ground_luma) * leaf_detail;
+        col = v_meta.rgb * min(1.0, 0.25 / ground_luma) * mix(textured_leaf, vec3(1.0), smoothstep(320.0, 1200.0, v_dist) * 0.45);
 
         if (u_season == 0) {
             col *= deciduous ? vec3(0.82, 0.78, 0.68) : vec3(0.90, 0.94, 0.99);

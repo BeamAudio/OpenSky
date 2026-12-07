@@ -40,7 +40,11 @@ struct AircraftPackage {
     double right_tank_capacity_gal = 26.5;
     double oil_capacity_quarts = 8.0;
     double bus_voltage = 28.0;
+    bool has_wipers = true;
+    bool canopy_continuous = false;
+    bool starts_cold_and_dark = false;
     std::unordered_map<std::string, std::string> nodes;
+    std::unordered_map<std::string, int> material_classes; // 0=leather, 1=panel, 2=fabric, 3=metal
 
     bool uses_rotax_912() const { return systems_profile == "rotax_912_uls_v1"; }
 };

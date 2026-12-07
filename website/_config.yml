@@ -1,0 +1,31 @@
+title: "OpenSky"
+tagline: "The Open Flight Simulator for Windows and Linux"
+description: "Free, open-source VFR flight simulator with 120 Hz JSBSim flight dynamics, terrain-coupled weather, and real-time terrain streaming."
+url: "https://beamaudio.github.io"
+baseurl: "/OpenSky"
+lang: en
+plugins:
+  - jekyll-sitemap
+  - jekyll-feed
+
+repo: "BeamAudio/OpenSky"
+release_url: "https://github.com/BeamAudio/OpenSky/releases/latest"
+github_url: "https://github.com/BeamAudio/OpenSky"
+
+permalink: /releases/:title/
+
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: page
+  - scope:
+      path: "googlee9e5993c757f7288.html"
+    values:
+      sitemap: false
+  - scope:
+      path: "_posts"
+      type: posts
+    values:
+      layout: post
+      sitemap: true

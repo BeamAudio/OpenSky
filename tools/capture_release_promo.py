@@ -14,7 +14,6 @@ from finish_50s_promo import FPS, SECONDS
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FRAME_COUNT = FPS * SECONDS
 WIDTH, HEIGHT = 1080, 1920
 HEADER = f"P6\n{WIDTH} {HEIGHT}\n255\n".encode()
 FRAME_BYTES = len(HEADER) + WIDTH * HEIGHT * 3
@@ -34,17 +33,21 @@ def wait_for_frame(path, simulator, timeout):
             raise RuntimeError(f"OpenSky exited before writing {path.name}")
         if time.monotonic() > deadline:
             raise RuntimeError(f"OpenSky stopped producing frames at {path.name}")
-        time.sleep(0.04)
+        time.sleep(0.004)
 
 
 def record(args):
+    seconds = args.seconds
+    frame_count = FPS * seconds
+    still_frames = {frame_count // 10 + (frame_count * k) // 5 for k in range(5)}
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     frames = out / "frames"
     intermediate = out / "ungraded.mkv"
+    exe = ROOT / "sim_engine" / ("OpenSky.exe" if os.name == "nt" else "OpenSky")
     capture_command = [
-        str(ROOT / "sim_engine" / "OpenSky.exe"), "--aircraft", args.aircraft,
-        "--promo-clip", args.clip, "--promo-seconds", str(SECONDS),
+        str(exe), "--aircraft", args.aircraft,
+        "--promo-clip", args.clip, "--promo-seconds", str(seconds),
         "--portrait-promo", "--graphics-profile", "ultra", "--autotest", str(out),
     ]
     if args.region:
@@ -64,11 +67,11 @@ def record(args):
         encoder = None
         try:
             encoder = subprocess.Popen(encode_command, stdin=subprocess.PIPE, stderr=enc_log)
-            for n in range(FRAME_COUNT):
+            for n in range(frame_count):
                 path = frames / f"frame_{n:05d}.ppm"
                 data = wait_for_frame(path, simulator, timeout=600 if n == 0 else 90)
                 encoder.stdin.write(data)
-                if n in (300, 900, 1500, 2100, 2700):
+                if n in still_frames:
                     Image.frombytes("RGB", (WIDTH, HEIGHT), data[len(HEADER):]).save(out / f"still-{n:04d}.png")
                 # This path belongs to the fresh capture directory. The encoder has
                 # already accepted the complete frame before we remove the copy.
@@ -81,7 +84,7 @@ def record(args):
                             raise
                         time.sleep(0.02)
                 if n % 120 == 0:
-                    print(f"{args.clip}: {n + 1}/{FRAME_COUNT} frames", flush=True)
+                    print(f"{args.clip}: {n + 1}/{frame_count} frames", flush=True)
                     if sum(1 for _ in frames.glob("frame_*.ppm")) > 250:
                         raise RuntimeError("The encoder fell too far behind the capture")
             encoder.stdin.close()
@@ -95,20 +98,22 @@ def record(args):
                 encoder.terminate()
                 encoder.wait()
     log = scene_log.read_text(encoding="utf-8", errors="replace")
-    wx_frames = sum(int(m.group(1)) for m in re.finditer(r"source=Dynamic climate .* frames=(\d+)", log))
-    if wx_frames != 3000:
-        raise RuntimeError(f"Expected 3000 Dynamic weather frames in {scene_log}, got {wx_frames}")
+    if args.clip in ("release_037", "northern_spain_10"):
+        wx_frames = sum(int(m.group(1)) for m in re.finditer(r"source=Dynamic climate .* frames=(\d+)", log))
+        if wx_frames != frame_count:
+            raise RuntimeError(f"Expected {frame_count} Dynamic weather frames in {scene_log}, got {wx_frames}")
     print(f"Recorded {intermediate} with separate native stereo audio", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("clip", choices=("release_037", "northern_spain_10"))
+    parser.add_argument("clip", choices=("release_037", "northern_spain_10", "aircraft_showcase"))
     parser.add_argument("output", type=Path)
     parser.add_argument("--aircraft", default="p2002_sierra")
+    parser.add_argument("--seconds", type=int, default=SECONDS)
     parser.add_argument("--region")
     parser.add_argument("--profile-dir", type=Path, help="Override the Windows application data root for the simulator")
-    parser.add_argument("--ffmpeg", required=True)
+    parser.add_argument("--ffmpeg", default="ffmpeg")
     record(parser.parse_args())
 
 

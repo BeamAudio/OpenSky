@@ -194,6 +194,16 @@ def build_panel(m):
     for index in range(4):
         cuboid("Removable radio bay blank", (PANEL+.008, .093, 1.290+.055*index),
                (.004, .130, .051), m["face"], .001)
+    # Integrated GNS430 / 2-axis autopilot / XPDR glass avionics stack flush on radio bay
+    avn_mesh = mesh("AvionicsStack", [
+        (PANEL + .0125, .025, 1.273),
+        (PANEL + .0125, .161, 1.273),
+        (PANEL + .0125, .161, 1.483),
+        (PANEL + .0125, .025, 1.483),
+    ], [(0, 1, 2, 3)], (m["avionics"],))
+    uv_layer = avn_mesh.data.uv_layers.new(name="UVMap")
+    for li, uv in zip(avn_mesh.data.polygons[0].loop_indices, ((0, 0), (1, 0), (1, 1), (0, 1))):
+        uv_layer.data[li].uv = uv
     for y, title, z in ((-.19, "TRIM", 1.466), (.193, "FLAPS", 1.473)):
         cuboid(title+" indicator", (PANEL+.005, y, z), (.012, .023, .038), m["bezel"], .003)
         cuboid(title+" white index", (PANEL+.012, y, z), (.002, .012, .002), m["white"])
@@ -463,6 +473,7 @@ def main():
         "belt": ("Graphite harness webbing", (.080, .088, .09), .81, 0),
     }
     mats = {key: material(*value) for key, value in descriptions.items()}
+    mats["avionics"] = material("AvionicsStack", (1.0, 1.0, 1.0), .20, .08)
     bpy.ops.object.select_all(action="DESELECT")
     before = {obj.name for obj in bpy.context.scene.objects}
     build_panel(mats)

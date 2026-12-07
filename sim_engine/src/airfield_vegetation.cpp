@@ -58,16 +58,18 @@ struct VegTierConfig {
 };
 
 VegTierConfig veg_tier_config(int veg_detail) {
+    // Eliminate sparse distant Tier-2 billboards across every preset; pack Tier 0+1 densely near
+    // the aircraft while cdlod_terrain renders a dense multi-scale canopy carpet out to the horizon.
     if (veg_detail <= 0) {
-        return {540, 1100, 1750, 11.0f, 8.5f, 180, 3200, 0.0f, 260.0f, 800.0f, 1450.0f, 1000.0f, 1450.0f, 500.0f, 780.0f, 810.0f, 160.0f, 100.0f};
+        return {440, 820, 0, 5.6f, 6.0f, 200, 15000, 0.0f, 360.0f, 760.0f, 0.0f, 380.0f, 720.0f, 360.0f, 660.0f, 750.0f, 180.0f, 120.0f};
     }
     if (veg_detail == 1) {
-        return {620, 1400, 2400, 9.0f, 7.5f, 210, 6500, 0.0f, 300.0f, 1050.0f, 2050.0f, 1450.0f, 2050.0f, 650.0f, 980.0f, 1010.0f, 180.0f, 120.0f};
+        return {580, 1100, 0, 5.8f, 6.0f, 220, 22000, 0.0f, 500.0f, 1020.0f, 0.0f, 520.0f, 960.0f, 480.0f, 880.0f, 950.0f, 200.0f, 150.0f};
     }
     if (veg_detail == 2) {
-        return {820, 1800, 3300, 8.0f, 6.8f, 220, 22000, 0.0f, 380.0f, 1350.0f, 2850.0f, 1950.0f, 2850.0f, 820.0f, 1220.0f, 1250.0f, 240.0f, 180.0f};
+        return {720, 1380, 0, 5.4f, 5.8f, 240, 36000, 0.0f, 640.0f, 1280.0f, 0.0f, 660.0f, 1220.0f, 620.0f, 1150.0f, 1100.0f, 240.0f, 180.0f};
     }
-    return {1050, 2600, 6600, 7.5f, 5.8f, 260, 128000, 0.0f, 450.0f, 1950.0f, 5900.0f, 4200.0f, 5900.0f, 1800.0f, 2600.0f, 2700.0f, 320.0f, 250.0f};
+    return {880, 1750, 0, 5.2f, 5.4f, 280, 72000, 0.0f, 800.0f, 1650.0f, 0.0f, 820.0f, 1580.0f, 760.0f, 1480.0f, 1250.0f, 300.0f, 220.0f};
 }
 
 int catalan_crown(double lat, double lon, float elevation, float north_drop, float pick) {
@@ -481,7 +483,7 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
             const int32_t iy = base_iy + gy * stride;
             for (int gx = -steps; gx <= steps; ++gx) {
                 const int32_t ix = base_ix + gx * stride;
-                if (tier == 1 && (ix & 3) == 0 && (iy & 3) == 0) continue;
+                if (tier == 1 && cfg.r2_m > 0 && (ix & 3) == 0 && (iy & 3) == 0) continue;
                 if (tier == 0 && (ix & 1) == 0 && (iy & 1) == 0) continue;
 
                 const double grid_e = static_cast<double>(ix) * sp0;
@@ -507,7 +509,7 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
                 if (lidar && *lidar < min_h) continue;
 
                 const Vec3 surf = pack.sample_surface(lat, lon);
-                const float eff_h = lidar.value_or(surf.x > 0.55f ? (4.8f + surf.x * 6.0f) : 0.0f);
+                const float eff_h = lidar.value_or(surf.x > 0.34f ? (4.4f + surf.x * 6.4f) : 0.0f);
                 if (eff_h < min_h) continue;
 
                 if (tier == 0) {
@@ -585,9 +587,9 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
             }
         }
     };
-    sample_tier(cfg.r2_m, 4, 2);
-    sample_tier(cfg.r1_m, 2, 1);
     sample_tier(cfg.r0_m, 1, 0);
+    sample_tier(cfg.r1_m, 2, 1);
+    if (cfg.r2_m > 0) sample_tier(cfg.r2_m, 4, 2);
     if (expected_gen != 0 && expected_gen != generation_.load(std::memory_order_acquire)) return;
 
     // 2. Low maquis bushes & woodland-margin shrubs around airstrip perimeters.
@@ -670,6 +672,9 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
             const bool a_out = ra > 1.05f, b_out = rb > 1.05f;
             if (a_out != b_out) return !a_out;
             if (a_out) return ra < rb;
+            const int ta = (static_cast<int>(std::floor(a.gpu.species_seed)) / 16) % 3;
+            const int tb = (static_cast<int>(std::floor(b.gpu.species_seed)) / 16) % 3;
+            if (ta != tb) return ta < tb;
             return (a.seed ^ 0xa5a5a5a5u) < (b.seed ^ 0xa5a5a5a5u);
         });
         cands.resize(static_cast<size_t>(cfg.cap));
@@ -769,7 +774,8 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
     const float batch_fade = static_cast<float>(std::clamp((transition_time - batch_fade_start_) / kBatchFadeSeconds, 0.0, 1.0));
     const int retiring = batch_fade < 1.0f ? static_cast<int>(active_trees_.size()) - count_ : 0;
     if (!prog_ || count_ + retiring <= 0 || agl > cfg.agl_hi + 20.0f) return;
-    if (std::hypot(camera_enu.x - centre_.x, camera_enu.z - centre_.y) > cfg.r2_m + 350.0f) return;
+    const float active_r = std::max(cfg.r1_m, cfg.r2_m);
+    if (std::hypot(camera_enu.x - centre_.x, camera_enu.z - centre_.y) > active_r + 350.0f) return;
     // Ultra keeps the complete spatial tree population. The frame budget lowers
     // impostor raymarch quality instead of cutting away the outer forest.
     const int draw_count = (veg_detail >= 3)
@@ -823,7 +829,7 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
         const float keep_u = std::clamp(s_frac * 0.68f + macro_u * 0.22f + h_bias, 0.0f, 1.0f);
         const float t_max = (tier == 0) ? cfg.tier_hi0 : (tier == 1 ? cfg.tier_hi1 : cfg.tier_hi2);
         const float t_min = (tier == 0) ? cfg.tier_hi0 * 0.45f : (tier == 1 ? cfg.tier_hi0 * 0.75f : cfg.tier_hi1 * 0.75f);
-        const float fade_span = std::clamp((t_max - t_min) * 0.35f, 140.0f, 900.0f);
+        const float fade_span = std::clamp((t_max - t_min) * 0.42f, 180.0f, 1600.0f);
         const float tree_hi = (t_min + fade_span) + (t_max - (t_min + fade_span)) * keep_u;
         const float tree_max_d = tree_hi + 20.0f;
         if (dist2 > tree_max_d * tree_max_d) continue;

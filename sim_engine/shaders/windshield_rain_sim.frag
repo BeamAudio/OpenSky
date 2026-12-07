@@ -69,8 +69,11 @@ void main() {
     float grid_scale = resolution.x / (u_sim_pane == 2 ? 128.0 : 256.0);
 
     vec4 center = texture(u_prev_sim, v_uv);
-    vec4 sL = texture(u_prev_sim, clamp(v_uv - vec2(px.x, 0.0), vec2(0.002), vec2(0.998)));
-    vec4 sR = texture(u_prev_sim, clamp(v_uv + vec2(px.x, 0.0), vec2(0.002), vec2(0.998)));
+    bool wrap_x = (u_sim_pane == 1);
+    vec2 uvL = vec2(wrap_x ? fract(v_uv.x - px.x) : max(0.002, v_uv.x - px.x), v_uv.y);
+    vec2 uvR = vec2(wrap_x ? fract(v_uv.x + px.x) : min(0.998, v_uv.x + px.x), v_uv.y);
+    vec4 sL = texture(u_prev_sim, uvL);
+    vec4 sR = texture(u_prev_sim, uvR);
     vec4 sD = texture(u_prev_sim, clamp(v_uv - vec2(0.0, px.y), vec2(0.002), vec2(0.998)));
     vec4 sU = texture(u_prev_sim, clamp(v_uv + vec2(0.0, px.y), vec2(0.002), vec2(0.998)));
 
@@ -90,6 +93,13 @@ void main() {
     vec2  prop_swirl   = vec2(0.065 * (0.55 - v_uv.y), -0.14) * prop_zone;
     float top_accel    = 1.0 + 0.30 * (1.0 - v_uv.y) * clamp(airspeed01, 0.0, 1.2);
     vec2  env_flow     = vec2(u_flow_params.x + cowl_push_u, u_flow_params.y * top_accel) + prop_swirl;
+    if (u_sim_pane == 1) {
+        // Continuous 360-deg canopy dome: stagnation split at nose (theta=0) wraps smoothly aft around shoulders!
+        float theta = (v_uv.x - 0.5) * 6.2831853;
+        float aero_u = sin(theta) * (0.14 + 0.42 * airspeed01) + (cross_mps * 0.014) * cos(theta);
+        float aero_v = u_flow_params.y * (0.45 + 0.55 * (1.0 - v_uv.y)) - (0.06 + 0.22 * airspeed01) * cos(theta);
+        env_flow = vec2(aero_u, aero_v);
+    }
 
     // Contact-angle hysteresis: very thin layers cling to acrylic, thick pools accelerate dynamically into rivulets!
     float mobility = smoothstep(0.05, 0.30, center.r);
@@ -105,7 +115,9 @@ void main() {
 
     // 2. Upwind semi-Lagrangian fluid transport + subtle capillary smoothing
     vec2 back_uv = v_uv - vel * dt;
-    vec4 adv = texture(u_prev_sim, clamp(back_uv, vec2(0.002), vec2(0.998)));
+    back_uv.x = wrap_x ? fract(back_uv.x) : clamp(back_uv.x, 0.002, 0.998);
+    back_uv.y = clamp(back_uv.y, 0.002, 0.998);
+    vec4 adv = texture(u_prev_sim, back_uv);
     // Slight MacCormack error compensation / diffusion without smearing sharp channels
     float lap_h = (sL.r + sR.r + sD.r + sU.r) * 0.25 - center.r;
     float h = mix(adv.r, center.r, 0.14 * (1.0 - mobility))
@@ -177,7 +189,8 @@ void main() {
     h = max(0.0, h - (dry_evap + defrost_evap) * dt);
 
     // Clean border drain near rubber seals so water leaves edge naturally
-    float border = smoothstep(0.0, 0.025, min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y)));
+    float edge_x = wrap_x ? 1.0 : min(v_uv.x, 1.0 - v_uv.x);
+    float border = smoothstep(0.0, 0.025, min(edge_x, min(v_uv.y, 1.0 - v_uv.y)));
     h = clamp(h * border, 0.0, 1.85);
 
     // Wet surface memory lags behind h slightly so running drops naturally follow established tracks

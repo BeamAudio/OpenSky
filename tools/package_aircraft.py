@@ -33,7 +33,7 @@ FIXED_KEYS = {
 }
 FORMAT_2_KEYS = {
     "max_flap_speed_kt", "parking_height_m", "nose_gear_forward_m", "main_gear_aft_m",
-    "main_gear_half_track_m",
+    "main_gear_half_track_m", "has_wipers", "canopy_continuous", "starts_cold_and_dark",
 }
 ASSET_KEYS = ("exterior_model", "cockpit_model", "rain_front", "rain_side")
 
@@ -73,7 +73,7 @@ def validate(package: Path) -> dict[str, str]:
 
     version_2 = values.get("version") == "2"
     for key in values:
-        if key in FIXED_KEYS or key.startswith("node.") or (version_2 and key in FORMAT_2_KEYS):
+        if key in FIXED_KEYS or key.startswith("node.") or (version_2 and (key in FORMAT_2_KEYS or key.startswith("material."))):
             continue
         raise ValueError(f"unsupported manifest key '{key}'")
 

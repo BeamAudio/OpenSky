@@ -61,7 +61,8 @@ public:
         float lod_scale = 1.0f,
         float debug_lod_alpha = 0.0f,
         GLuint sun_sh_tex = 0, const Mat4 *sun_sh_vp = nullptr, Vec4 sun_sh_bounds = {},
-        float water_rain_mm_hr = 0.0f
+        float water_rain_mm_hr = 0.0f,
+        double fwd_east = 0.0, double fwd_north = 0.0
     );
     void set_anisotropy(int max_aniso);
 

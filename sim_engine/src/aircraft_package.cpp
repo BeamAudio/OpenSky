@@ -42,6 +42,15 @@ bool parse_number(const std::string &text, double &out) {
     } catch (...) { return false; }
 }
 
+bool parse_bool(const std::string &text, bool &out) {
+    std::string lower = text;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lower == "true" || lower == "1" || lower == "yes" || lower == "on") { out = true; return true; }
+    if (lower == "false" || lower == "0" || lower == "no" || lower == "off") { out = false; return true; }
+    return false;
+}
+
 // Numeric dot-separated version components, ignoring any pre-release suffix.
 std::vector<int> version_components(const std::string &value) {
     std::vector<int> parts;
@@ -135,12 +144,15 @@ bool load_one(const std::filesystem::path &directory, AircraftPackage &out, std:
         "right_tank_capacity_gal", "oil_capacity_quarts", "bus_voltage", "min_sim_version"
     };
     static const std::unordered_set<std::string> format_2_keys = {
-        "max_flap_speed_kt", "parking_height_m", "nose_gear_forward_m", "main_gear_aft_m", "main_gear_half_track_m"
+        "max_flap_speed_kt", "parking_height_m", "nose_gear_forward_m", "main_gear_aft_m", "main_gear_half_track_m",
+        "has_wipers", "canopy_continuous", "starts_cold_and_dark"
     };
     const auto version = values.find("version");
     const bool version_2 = version != values.end() && version->second == "2";
     for (const auto &[key, _] : values) if (!fixed_keys.contains(key) &&
-        !(version_2 && format_2_keys.contains(key)) && key.rfind("node.", 0) != 0) {
+        !(version_2 && format_2_keys.contains(key)) &&
+        key.rfind("node.", 0) != 0 &&
+        !(version_2 && key.rfind("material.", 0) == 0)) {
         error = "unsupported manifest key '" + key + "'"; return false;
     }
     auto get = [&](const char *key) -> std::string {
@@ -169,6 +181,9 @@ bool load_one(const std::filesystem::path &directory, AircraftPackage &out, std:
     }
     if (out.uses_rotax_912()) {
         out.bus_voltage = 14.0;
+        out.has_wipers = false;
+        out.canopy_continuous = true;
+        out.starts_cold_and_dark = true;
         for (const char *key : {"left_tank_capacity_gal", "right_tank_capacity_gal", "oil_capacity_quarts",
                                 "max_flaps_deg", "max_flap_speed_kt", "parking_height_m",
                                 "nose_gear_forward_m", "main_gear_aft_m", "main_gear_half_track_m"}) {
@@ -176,6 +191,20 @@ bool load_one(const std::filesystem::path &directory, AircraftPackage &out, std:
                 error = std::string("rotax_912_uls_v1 requires ") + key; return false;
             }
         }
+    }
+    if (version_2) {
+        auto opt_bool = [&](const char *key, bool &target) {
+            const auto text = get(key);
+            if (text.empty()) return true;
+            if (!parse_bool(text, target)) {
+                error = std::string(key) + " must be true/false or 1/0";
+                return false;
+            }
+            return true;
+        };
+        if (!opt_bool("has_wipers", out.has_wipers) ||
+            !opt_bool("canopy_continuous", out.canopy_continuous) ||
+            !opt_bool("starts_cold_and_dark", out.starts_cold_and_dark)) return false;
     }
     out.root = root;
     const std::string model_dir = get("flight_model_dir");
@@ -241,6 +270,21 @@ bool load_one(const std::filesystem::path &directory, AircraftPackage &out, std:
             error = "invalid visual node mapping"; return false;
         }
         out.nodes.emplace(key.substr(5), value);
+    } else if (version_2 && key.rfind("material.", 0) == 0) {
+        const std::string mat_name = key.substr(9);
+        std::string lower = value;
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        int cls = -1;
+        if (lower == "leather" || lower == "0") cls = 0;
+        else if (lower == "panel" || lower == "1") cls = 1;
+        else if (lower == "fabric" || lower == "abs" || lower == "2") cls = 2;
+        else if (lower == "metal" || lower == "3") cls = 3;
+        if (mat_name.empty() || mat_name.size() > 100 || cls < 0) {
+            error = "invalid material class mapping (expected leather, panel, fabric, or metal)";
+            return false;
+        }
+        out.material_classes.emplace(mat_name, cls);
     }
     return true;
 }

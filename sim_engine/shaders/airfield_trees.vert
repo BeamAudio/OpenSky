@@ -23,6 +23,7 @@ uniform float u_batch_fade;
 uniform float u_near_cut_m = 0.0;
 uniform vec4 u_veg_fade = vec4(1550.0, 2100.0, 650.0, 950.0);
 uniform vec3 u_tier_hi = vec3(450.0, 1950.0, 5900.0);
+uniform int u_veg_quality = 1;
 uniform vec3 u_sun = vec3(0.4, 0.8, 0.4);
 uniform vec4 u_dem_bounds = vec4(0.0, 0.0, 1.0, 1.0);
 uniform int u_dem_enabled = 0;
@@ -81,7 +82,7 @@ void main() {
     float keep_u = clamp(fract(seed * 7.131 + 0.13) * 0.68 + macro_u * 0.22 + h_bias, 0.0, 1.0);
     float t_max = (tier == 0) ? u_tier_hi.x : (tier == 1 ? u_tier_hi.y : u_tier_hi.z);
     float t_min = (tier == 0) ? u_tier_hi.x * 0.45 : (tier == 1 ? u_tier_hi.x * 0.75 : u_tier_hi.y * 0.75);
-    float fade_span = clamp((t_max - t_min) * 0.35, 140.0, 900.0);
+    float fade_span = clamp((t_max - t_min) * 0.42, 180.0, 1600.0);
     float tree_hi = (t_min + fade_span) + (t_max - (t_min + fade_span)) * keep_u;
     float tree_lo = max(t_min * 0.70, tree_hi - fade_span);
     float dist_fade = 1.0 - smoothstep(tree_lo, tree_hi, dist);
@@ -98,7 +99,7 @@ void main() {
 
     // Gently sink dissolving far-horizon crowns only (never shrink/sprout during batch crossfades!).
     float H = t.pos_h.w * mix(0.60, 1.0, smoothstep(0.0, 0.85, dist_fade));
-    float far_w = mix(1.0, 1.24, smoothstep(900.0, 3600.0, dist));
+    float far_w = mix(1.0, (u_veg_quality <= 0) ? 1.52 : 1.46, smoothstep(140.0, max(450.0, u_tier_hi.y * 0.85), dist));
     // Tight species bounding radius in unit tree space (covers irregular boughs & width variation).
     bool new_broad = (sp >= 8 && sp <= 10) || sp == 13;
     float rad_u = (low_shrub ? 0.94 : (new_broad ? 0.90 : ((sp == 0 || sp == 4) ? 0.86 :

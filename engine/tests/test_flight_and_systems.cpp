@@ -346,6 +346,60 @@ void test_geared_rotax_systems_profile() {
     std::cout << "[PASS] Rotax profile: independent ignition and starter, automatic mixture, tank valves, generator and coolant\n";
 }
 
+void test_ground_balance_and_damping() {
+    auto verify_ground_stability = [](const std::string &dir, bool rotax_idle) {
+        FlightModel flight;
+        flight.set_ground_provider([](double, double) { return FlightGround{537.0, 0.62, 0.36, true}; });
+        FlightEnvironment weather{};
+        weather.terrain_elev_m = 537.0;
+        weather.air_temp_c = 20.0;
+        weather.relative_humidity = 0.55;
+        weather.qnh_hpa = 1013.25;
+        weather.wind_east_mps = 8.0; // ~15.5 kt crosswind
+        weather.wind_north_mps = 2.0;
+        flight.set_environment(weather);
+        FlightEngineInputs engine{};
+        engine.running = true;
+        engine.pressure_compensated_mixture = rotax_idle;
+        engine.idle_rpm = rotax_idle ? 1400.0 : 600.0;
+        flight.set_engine(engine);
+        FlightControls controls{};
+        controls.throttle = 0.0;
+        controls.mixture = 1.0;
+        controls.brake_left = controls.brake_right = 1.0;
+        flight.set_controls(controls);
+        assert(flight.load(dir));
+        assert(flight.initialize(42.5225, 0.4811, 538.3, 360.0, 0.0, true));
+
+        double max_abs_roll = 0.0;
+        for (int i = 0; i < 360; ++i) {
+            assert(flight.advance(1.0 / 60.0));
+            const FlightState &s = flight.state();
+            max_abs_roll = std::max(max_abs_roll, std::abs(s.roll_deg));
+            assert(s.on_ground && s.wheel_wow[0] && s.wheel_wow[1] && s.wheel_wow[2]);
+        }
+        assert(max_abs_roll < 2.0);
+
+        // Release brakes and roll at taxi throttle with gentle steering input; balance stays solid.
+        controls.brake_left = controls.brake_right = 0.0;
+        controls.throttle = 0.32;
+        controls.rudder = 0.25;
+        flight.set_controls(controls);
+        for (int i = 0; i < 240; ++i) {
+            assert(flight.advance(1.0 / 60.0));
+            max_abs_roll = std::max(max_abs_roll, std::abs(flight.state().roll_deg));
+            assert(flight.state().on_ground);
+        }
+        assert(max_abs_roll < 2.2);
+    };
+    verify_ground_stability("game/aircraft/c172s", false);
+    if (FILE *fp = std::fopen("OpenSky-Aircraft/P2002-Sierra/build/p2002_sierra/flight/flight.xml", "r")) {
+        std::fclose(fp);
+        verify_ground_stability("OpenSky-Aircraft/P2002-Sierra/build/p2002_sierra/flight", true);
+    }
+    std::cout << "[PASS] Ground balance & strut damping in 15 kt crosswind + taxi for C172S & P2002\n";
+}
+
 void inspect_sierra_cold_start(const std::string &flight_model_dir) {
     constexpr double dt = 1.0 / 120.0;
     PistonAircraftSystems systems;
@@ -482,5 +536,6 @@ int main(int argc, char **argv) {
     test_closed_throttle_never_stalls_engine();
     test_ownership_care_and_cold_start_systems();
     test_geared_rotax_systems_profile();
+    test_ground_balance_and_damping();
     return 0;
 }

@@ -1,0 +1,14 @@
+---
+layout: default
+---
+<article style="padding-bottom:3.5rem">
+  <header class="page-head">
+    <span class="mono"><time datetime="{{ page.date | date_to_xmlschema }}">{{ page.date | date: "%Y-%m-%d" }}</time> · {{ page.category | default: "Vlog" }}</span>
+    <h1>{{ page.title }}</h1>
+    {% if page.description %}<p class="muted" style="max-width:44rem;margin:.7rem 0 0">{{ page.description }}</p>{% endif %}
+  </header>
+  <div class="prose">
+    {{ content }}
+  </div>
+  <p style="margin-top:2.4rem"><a href="{{ '/releases/' | relative_url }}">← Back to Releases &amp; Vlog</a></p>
+</article>

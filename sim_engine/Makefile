@@ -43,6 +43,11 @@ SRCS := \
 	src/audio_engine.cpp \
 	src/aircraft_package.cpp \
 	src/aircraft_hud.cpp \
+	src/aircraft_flight_control.cpp \
+	src/aircraft_avionics.cpp \
+	src/aircraft_rain_fx.cpp \
+	src/aircraft_renderer.cpp \
+	src/cockpit_interaction.cpp \
 	src/game_frontend.cpp \
 	src/aircraft_session.cpp \
 	src/fleet_profile.cpp \
@@ -51,6 +56,10 @@ SRCS := \
 	src/runtime_checks.cpp \
 	src/update_checker.cpp \
 	src/weather_dynamics.cpp \
+	src/app_cli.cpp \
+	src/sim_app.cpp \
+	src/qa_modes.cpp \
+	src/promo_capture.cpp \
 	src/main.cpp \
 	../engine/src/c172_systems.cpp \
 	../engine/src/flight_model_jsb.cpp \

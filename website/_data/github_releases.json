@@ -1,0 +1,323 @@
+{
+  "repo": "BeamAudio/OpenSky",
+  "latest_core": {
+    "tag": "v0.3.6",
+    "version": "0.3.6",
+    "name": "OpenSky: The Open Flight Simulator 0.3.6",
+    "channel": "core",
+    "prerelease": false,
+    "published_at": "2026-12-03",
+    "url": "https://github.com/BeamAudio/OpenSky/releases/tag/v0.3.6",
+    "summary": "OpenSky is a free, open-source flight simulator designed for visual flight rules (VFR) that also supports instrument flying. A physics-based weather model simulates wind, clouds, turbulence, and preci\u2026",
+    "assets": [
+      {
+        "name": "OpenSky-0.3.6-win64-catalonia-coast.zip",
+        "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/OpenSky-0.3.6-win64-catalonia-coast.zip",
+        "size_mb": 1158.0
+      },
+      {
+        "name": "OpenSky-0.3.6-win64-catalonia-pyrenees.zip",
+        "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/OpenSky-0.3.6-win64-catalonia-pyrenees.zip",
+        "size_mb": 459.6
+      },
+      {
+        "name": "OpenSky-0.3.6-win64-navarra-basque.zip",
+        "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/OpenSky-0.3.6-win64-navarra-basque.zip",
+        "size_mb": 569.6
+      },
+      {
+        "name": "OpenSky-0.3.6-win64.zip",
+        "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/OpenSky-0.3.6-win64.zip",
+        "size_mb": 1571.1
+      }
+    ],
+    "videos": [
+      {
+        "name": "opensky-promo-release-0.3.6.mp4",
+        "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/opensky-promo-release-0.3.6.mp4",
+        "size_mb": 50.3
+      }
+    ]
+  },
+  "releases": [
+    {
+      "tag": "v0.3.6",
+      "version": "0.3.6",
+      "name": "OpenSky: The Open Flight Simulator 0.3.6",
+      "channel": "core",
+      "prerelease": false,
+      "published_at": "2026-12-03",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/tag/v0.3.6",
+      "summary": "OpenSky is a free, open-source flight simulator designed for visual flight rules (VFR) that also supports instrument flying. A physics-based weather model simulates wind, clouds, turbulence, and preci\u2026",
+      "assets": [
+        {
+          "name": "OpenSky-0.3.6-win64-catalonia-coast.zip",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/OpenSky-0.3.6-win64-catalonia-coast.zip",
+          "size_mb": 1158.0
+        },
+        {
+          "name": "OpenSky-0.3.6-win64-catalonia-pyrenees.zip",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/OpenSky-0.3.6-win64-catalonia-pyrenees.zip",
+          "size_mb": 459.6
+        },
+        {
+          "name": "OpenSky-0.3.6-win64-navarra-basque.zip",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/OpenSky-0.3.6-win64-navarra-basque.zip",
+          "size_mb": 569.6
+        },
+        {
+          "name": "OpenSky-0.3.6-win64.zip",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/OpenSky-0.3.6-win64.zip",
+          "size_mb": 1571.1
+        }
+      ],
+      "videos": [
+        {
+          "name": "opensky-promo-release-0.3.6.mp4",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/opensky-promo-release-0.3.6.mp4",
+          "size_mb": 50.3
+        }
+      ]
+    },
+    {
+      "tag": "v0.3.5",
+      "version": "0.3.5",
+      "name": "OpenSky VFR v0.3.5",
+      "channel": "core",
+      "prerelease": false,
+      "published_at": "2026-12-02",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/tag/v0.3.5",
+      "summary": "OpenSky now generates weather across Iberia from its own simulation clock and bundled elevation and coastline data. The World map shows cloud cover and surface rain from the model that drives flight w\u2026",
+      "assets": [],
+      "videos": [
+        {
+          "name": "opensky-promo-regional_scenery_035.mp4",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.5/opensky-promo-regional_scenery_035.mp4",
+          "size_mb": 12.0
+        },
+        {
+          "name": "opensky-promo-weather_cloud_structure_035.mp4",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.5/opensky-promo-weather_cloud_structure_035.mp4",
+          "size_mb": 2.5
+        },
+        {
+          "name": "opensky-promo-weather_fields_035.mp4",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.5/opensky-promo-weather_fields_035.mp4",
+          "size_mb": 4.5
+        },
+        {
+          "name": "opensky-promo-weather_iberia_map_035.mp4",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.5/opensky-promo-weather_iberia_map_035.mp4",
+          "size_mb": 4.5
+        },
+        {
+          "name": "opensky-promo-weather_release_035-cinematic.mp4",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.5/opensky-promo-weather_release_035-cinematic.mp4",
+          "size_mb": 84.3
+        },
+        {
+          "name": "opensky-promo-weather_windshield_035.mp4",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.5/opensky-promo-weather_windshield_035.mp4",
+          "size_mb": 49.2
+        },
+        {
+          "name": "opensky-promo-weather_wind_035.mp4",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.5/opensky-promo-weather_wind_035.mp4",
+          "size_mb": 7.2
+        }
+      ]
+    },
+    {
+      "tag": "v0.3.4",
+      "version": "0.3.4",
+      "name": "OpenSky VFR v0.3.4",
+      "channel": "core",
+      "prerelease": false,
+      "published_at": "2026-11-29",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/tag/v0.3.4",
+      "summary": "- Mouse-wheel cockpit zoom. Scroll inside the cockpit to inspect instruments at a narrower FOV, or widen the view again. The saved Cockpit FOV setting is untouched; R or a view change restores it.",
+      "assets": [],
+      "videos": []
+    },
+    {
+      "tag": "v0.3.3",
+      "version": "0.3.3",
+      "name": "OpenSky VFR v0.3.3",
+      "channel": "core",
+      "prerelease": false,
+      "published_at": "2026-11-28",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/tag/v0.3.3",
+      "summary": "- 3\u00d7 terrain LOD default: terrainlodpercent default raised from 100% to 300% (Balanced / High), 75% \u2192 225% (Laptop) and 225% \u2192 450% (Max). Settings \u2192 Terrain mesh distance now spans 50\u2013450%.",
+      "assets": [],
+      "videos": []
+    },
+    {
+      "tag": "v0.3.2",
+      "version": "0.3.2",
+      "name": "OpenSky VFR v0.3.2",
+      "channel": "aircraft",
+      "prerelease": false,
+      "published_at": "2026-11-27",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/tag/v0.3.2",
+      "summary": "- Weather-Coupled 3D Volumetric Clouds: Unified 3D Perlin-Worley / Worley cloud density field coupled directly to the solved mesoscale weather field (0.56L1 + 0.44L2 mid-cloud steering wind), with 60 \u2026",
+      "assets": [],
+      "videos": [
+        {
+          "name": "opensky-engine-01-load-balancing.mp4",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.2/opensky-engine-01-load-balancing.mp4",
+          "size_mb": 16.3
+        },
+        {
+          "name": "opensky-engine-02-tile-loading.mp4",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.2/opensky-engine-02-tile-loading.mp4",
+          "size_mb": 24.9
+        },
+        {
+          "name": "opensky-engine-03-weather-cloud-terrain.mp4",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.2/opensky-engine-03-weather-cloud-terrain.mp4",
+          "size_mb": 12.3
+        },
+        {
+          "name": "opensky-engine-04-aircraft-systems.mp4",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.2/opensky-engine-04-aircraft-systems.mp4",
+          "size_mb": 15.7
+        },
+        {
+          "name": "opensky-engine-05-aircraft-physics.mp4",
+          "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.2/opensky-engine-05-aircraft-physics.mp4",
+          "size_mb": 49.7
+        }
+      ]
+    },
+    {
+      "tag": "v0.3.1",
+      "version": "0.3.1",
+      "name": "OpenSky VFR 0.3.1 (Windows & Linux Cross-Platform Release)",
+      "channel": "core",
+      "prerelease": false,
+      "published_at": "2026-11-27",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/tag/v0.3.1",
+      "summary": "OpenSky VFR 0.3.1 cross-platform release for Windows x64 and Linux amd64.",
+      "assets": [],
+      "videos": []
+    },
+    {
+      "tag": "v0.3.0",
+      "version": "0.3.0",
+      "name": "OpenSky VFR 0.3.0 (Northern Spain & Linux .deb Installers)",
+      "channel": "core",
+      "prerelease": false,
+      "published_at": "2026-11-26",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/tag/v0.3.0",
+      "summary": "OpenSky VFR 0.3.0 desktop .deb release packages (main simulator + individual Northern Spain regional scenery packs).",
+      "assets": [],
+      "videos": []
+    }
+  ],
+  "videos": [
+    {
+      "title": "OpenSky: The Open Flight Simulator 0.3.6",
+      "tag": "v0.3.6",
+      "channel": "core",
+      "published_at": "2026-12-03",
+      "name": "opensky-promo-release-0.3.6.mp4",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/opensky-promo-release-0.3.6.mp4"
+    },
+    {
+      "title": "OpenSky VFR v0.3.5",
+      "tag": "v0.3.5",
+      "channel": "core",
+      "published_at": "2026-12-02",
+      "name": "opensky-promo-regional_scenery_035.mp4",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.5/opensky-promo-regional_scenery_035.mp4"
+    },
+    {
+      "title": "OpenSky VFR v0.3.5",
+      "tag": "v0.3.5",
+      "channel": "core",
+      "published_at": "2026-12-02",
+      "name": "opensky-promo-weather_cloud_structure_035.mp4",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.5/opensky-promo-weather_cloud_structure_035.mp4"
+    },
+    {
+      "title": "OpenSky VFR v0.3.5",
+      "tag": "v0.3.5",
+      "channel": "core",
+      "published_at": "2026-12-02",
+      "name": "opensky-promo-weather_fields_035.mp4",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.5/opensky-promo-weather_fields_035.mp4"
+    },
+    {
+      "title": "OpenSky VFR v0.3.5",
+      "tag": "v0.3.5",
+      "channel": "core",
+      "published_at": "2026-12-02",
+      "name": "opensky-promo-weather_iberia_map_035.mp4",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.5/opensky-promo-weather_iberia_map_035.mp4"
+    },
+    {
+      "title": "OpenSky VFR v0.3.5",
+      "tag": "v0.3.5",
+      "channel": "core",
+      "published_at": "2026-12-02",
+      "name": "opensky-promo-weather_release_035-cinematic.mp4",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.5/opensky-promo-weather_release_035-cinematic.mp4"
+    },
+    {
+      "title": "OpenSky VFR v0.3.5",
+      "tag": "v0.3.5",
+      "channel": "core",
+      "published_at": "2026-12-02",
+      "name": "opensky-promo-weather_windshield_035.mp4",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.5/opensky-promo-weather_windshield_035.mp4"
+    },
+    {
+      "title": "OpenSky VFR v0.3.5",
+      "tag": "v0.3.5",
+      "channel": "core",
+      "published_at": "2026-12-02",
+      "name": "opensky-promo-weather_wind_035.mp4",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.5/opensky-promo-weather_wind_035.mp4"
+    },
+    {
+      "title": "OpenSky VFR v0.3.2",
+      "tag": "v0.3.2",
+      "channel": "aircraft",
+      "published_at": "2026-11-27",
+      "name": "opensky-engine-01-load-balancing.mp4",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.2/opensky-engine-01-load-balancing.mp4"
+    },
+    {
+      "title": "OpenSky VFR v0.3.2",
+      "tag": "v0.3.2",
+      "channel": "aircraft",
+      "published_at": "2026-11-27",
+      "name": "opensky-engine-02-tile-loading.mp4",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.2/opensky-engine-02-tile-loading.mp4"
+    },
+    {
+      "title": "OpenSky VFR v0.3.2",
+      "tag": "v0.3.2",
+      "channel": "aircraft",
+      "published_at": "2026-11-27",
+      "name": "opensky-engine-03-weather-cloud-terrain.mp4",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.2/opensky-engine-03-weather-cloud-terrain.mp4"
+    },
+    {
+      "title": "OpenSky VFR v0.3.2",
+      "tag": "v0.3.2",
+      "channel": "aircraft",
+      "published_at": "2026-11-27",
+      "name": "opensky-engine-04-aircraft-systems.mp4",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.2/opensky-engine-04-aircraft-systems.mp4"
+    },
+    {
+      "title": "OpenSky VFR v0.3.2",
+      "tag": "v0.3.2",
+      "channel": "aircraft",
+      "published_at": "2026-11-27",
+      "name": "opensky-engine-05-aircraft-physics.mp4",
+      "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.2/opensky-engine-05-aircraft-physics.mp4"
+    }
+  ]
+}

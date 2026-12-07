@@ -840,7 +840,9 @@ bool WorldObjects::load_colored_glb(const std::string &path, GlbMeshData &out, b
         GLint wrap = img_clamp[ii] ? GL_CLAMP_TO_EDGE : GL_REPEAT;
         glTextureParameteri(tex, GL_TEXTURE_WRAP_S, wrap);
         glTextureParameteri(tex, GL_TEXTURE_WRAP_T, wrap);
-        glTextureParameterf(tex, GL_TEXTURE_MAX_ANISOTROPY, 4.0f);
+        float max_aniso = 4.0f;
+        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &max_aniso);
+        glTextureParameterf(tex, GL_TEXTURE_MAX_ANISOTROPY, std::clamp(max_aniso, 4.0f, 16.0f));
         stbi_image_free(pix);
         img_tex[ii] = tex;
         out.owned_textures.push_back(tex);

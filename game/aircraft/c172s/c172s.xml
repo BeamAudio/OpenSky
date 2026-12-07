@@ -85,8 +85,8 @@
       <static_friction>1</static_friction>
       <dynamic_friction>0.75</dynamic_friction>
       <rolling_friction>0.015</rolling_friction>
-      <spring_coeff unit="LBS/FT">900</spring_coeff>
-      <damping_coeff unit="LBS/FT/SEC">59</damping_coeff>
+      <spring_coeff unit="LBS/FT">1300</spring_coeff>
+      <damping_coeff unit="LBS/FT/SEC">195</damping_coeff>
       <max_steer unit="DEG">30</max_steer>
       <brake_group>NONE</brake_group>
       <retractable>0</retractable>
@@ -100,8 +100,8 @@
       <static_friction>1</static_friction>
       <dynamic_friction>0.75</dynamic_friction>
       <rolling_friction>0.015</rolling_friction>
-      <spring_coeff unit="LBS/FT">1350</spring_coeff>
-      <damping_coeff unit="LBS/FT/SEC">75</damping_coeff>
+      <spring_coeff unit="LBS/FT">1900</spring_coeff>
+      <damping_coeff unit="LBS/FT/SEC">320</damping_coeff>
       <max_steer unit="DEG">0</max_steer>
       <brake_group>LEFT</brake_group>
       <retractable>0</retractable>
@@ -115,8 +115,8 @@
       <static_friction>1</static_friction>
       <dynamic_friction>0.75</dynamic_friction>
       <rolling_friction>0.015</rolling_friction>
-      <spring_coeff unit="LBS/FT">1350</spring_coeff>
-      <damping_coeff unit="LBS/FT/SEC">75</damping_coeff>
+      <spring_coeff unit="LBS/FT">1900</spring_coeff>
+      <damping_coeff unit="LBS/FT/SEC">320</damping_coeff>
       <max_steer unit="DEG">0</max_steer>
       <brake_group>RIGHT</brake_group>
       <retractable>0</retractable>
@@ -130,8 +130,8 @@
       <static_friction>0.65</static_friction>
       <dynamic_friction>0.55</dynamic_friction>
       <rolling_friction>0.15</rolling_friction>
-      <spring_coeff unit="LBS/FT">450</spring_coeff>
-      <damping_coeff unit="LBS/FT/SEC">50</damping_coeff>
+      <spring_coeff unit="LBS/FT">650</spring_coeff>
+      <damping_coeff unit="LBS/FT/SEC">110</damping_coeff>
       <max_steer unit="DEG">0</max_steer>
       <brake_group>NONE</brake_group>
       <retractable>0</retractable>

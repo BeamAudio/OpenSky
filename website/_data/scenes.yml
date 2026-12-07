@@ -1,0 +1,12 @@
+- name: Benasque
+  image: /assets/images/ultra-benasque.webp
+  description: "A flight into the Ésera valley, Aragón."
+- name: "La Seu d’Urgell"
+  image: /assets/images/ultra-la-seu-durgell.webp
+  description: "Fields and foothills along the Segre valley."
+- name: Picos de Europa
+  image: /assets/images/ultra-picos-de-europa.webp
+  description: "A pass toward the limestone ridges."
+- name: Ría de Vigo
+  image: /assets/images/ultra-ria-de-vigo.webp
+  description: "Atlantic water and the wooded Galician coast."

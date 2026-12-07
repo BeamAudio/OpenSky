@@ -1866,11 +1866,15 @@ bool PackReader::query_runway(double lat_deg, double lon_deg, double &out_elev_m
             const bool grass = surface.starts_with("GRS") || surface.starts_with("grs") ||
                                surface.starts_with("grass") || surface.starts_with("turf");
             const bool gravel = surface.starts_with("GVL") || surface.starts_with("grav");
-            if (!paved) out_elev_m = sample_elevation(lat_deg, lon_deg) - .35;
+            if (!paved) {
+                const double clat = lat_a * (1.0 - tc) + lat_b * tc;
+                const double clon = lon_a * (1.0 - tc) + lon_b * tc;
+                out_elev_m = sample_elevation(clat, clon) - .35;
+            }
             if (paved)       { out_mu = 0.82; out_rough = 0.025; }
-            else if (gravel) { out_mu = 0.66; out_rough = 0.16; }
-            else if (grass)  { out_mu = 0.62; out_rough = 0.18; }
-            else             { out_mu = 0.58; out_rough = 0.24; }
+            else if (gravel) { out_mu = 0.66; out_rough = 0.10; }
+            else if (grass)  { out_mu = 0.62; out_rough = 0.12; }
+            else             { out_mu = 0.58; out_rough = 0.16; }
             out_id = a.id;
             return true;
         };
@@ -1881,6 +1885,87 @@ bool PackReader::query_runway(double lat_deg, double lon_deg, double &out_elev_m
             for (const AirportRunway &rw : a.runways)
                 if (query(rw.lat_a, rw.lon_a, rw.elev_a_m, rw.lat_b, rw.lon_b,
                           rw.elev_b_m, rw.width_m, rw.surface)) return true;
+        }
+    }
+    return false;
+}
+
+bool PackReader::query_airport_pad(double lat_deg, double lon_deg, double &out_elev_m, double &out_mu, double &out_rough) const {
+    const double d2m = 1.5 / world_frame_->metres_lat;
+    const double d2e = 1.5 / world_frame_->metres_lon;
+    auto smooth_elev = [&](double lat, double lon) {
+        return 0.25 * (sample_elevation(lat - d2m, lon - d2e) + sample_elevation(lat - d2m, lon + d2e) +
+                       sample_elevation(lat + d2m, lon - d2e) + sample_elevation(lat + d2m, lon + d2e));
+    };
+    auto surface_props = [](const std::string &surface, double &mu, double &rough) {
+        std::string s = surface;
+        for (char &ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        const bool paved = s.starts_with("asp") || s.starts_with("con") || s.starts_with("bit") || s.starts_with("pav");
+        const bool gravel = s.starts_with("gvl") || s.starts_with("grav");
+        if (paved) { mu = 0.82; rough = 0.03; }
+        else if (gravel) { mu = 0.66; rough = 0.08; }
+        else { mu = 0.64; rough = 0.09; }
+    };
+    for (const auto &a : airports_) {
+        if (std::abs(lat_deg - a.lat) > 0.035 || std::abs(lon_deg - a.lon) > 0.045) continue;
+        for (const auto &gf : a.ground_features) {
+            if (gf.kind == AirportGroundFeature::Kind::Apron && gf.points_lat_lon.size() >= 4) {
+                bool inside = false;
+                const size_t n = gf.points_lat_lon.size();
+                for (size_t i = 0, j = n - 1; i < n; j = i++) {
+                    const double xi = (gf.points_lat_lon[i].second - lon_deg) * world_frame_->metres_lon;
+                    const double yi = (gf.points_lat_lon[i].first - lat_deg) * world_frame_->metres_lat;
+                    const double xj = (gf.points_lat_lon[j].second - lon_deg) * world_frame_->metres_lon;
+                    const double yj = (gf.points_lat_lon[j].first - lat_deg) * world_frame_->metres_lat;
+                    if (((yi > 0.0) != (yj > 0.0)) && (0.0 < (xj - xi) * (-yi) / ((yj - yi) + 1e-12) + xi))
+                        inside = !inside;
+                }
+                if (inside) {
+                    surface_props(gf.surface == "unknown" ? a.surface : gf.surface, out_mu, out_rough);
+                    out_elev_m = smooth_elev(lat_deg, lon_deg);
+                    return true;
+                }
+            } else if (gf.kind == AirportGroundFeature::Kind::Taxiway && gf.points_lat_lon.size() >= 2) {
+                const double rad = std::max(8.0, gf.width_m * 0.75);
+                for (size_t i = 1; i < gf.points_lat_lon.size(); ++i) {
+                    const double ax = (gf.points_lat_lon[i - 1].second - lon_deg) * world_frame_->metres_lon;
+                    const double ay = (gf.points_lat_lon[i - 1].first - lat_deg) * world_frame_->metres_lat;
+                    const double bx = (gf.points_lat_lon[i].second - lon_deg) * world_frame_->metres_lon;
+                    const double by = (gf.points_lat_lon[i].first - lat_deg) * world_frame_->metres_lat;
+                    const double dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+                    if (len2 < 1.0) continue;
+                    const double t = std::clamp((-ax * dx - ay * dy) / len2, 0.0, 1.0);
+                    if (std::hypot(ax + t * dx, ay + t * dy) <= rad) {
+                        surface_props(gf.surface == "unknown" ? a.surface : gf.surface, out_mu, out_rough);
+                        out_elev_m = smooth_elev(lat_deg, lon_deg);
+                        return true;
+                    }
+                }
+            }
+        }
+        auto near_strip = [&](double la, double loa, double lb, double lob, double w, const std::string &surf) {
+            const double ax = (loa - lon_deg) * world_frame_->metres_lon;
+            const double ay = (la - lat_deg) * world_frame_->metres_lat;
+            const double bx = (lob - lon_deg) * world_frame_->metres_lon;
+            const double by = (lb - lat_deg) * world_frame_->metres_lat;
+            const double dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+            if (len2 < 100.0) return false;
+            const double len = std::sqrt(len2);
+            const double t = (-ax * dx - ay * dy) / len2;
+            if (t < -40.0 / len || t > 1.0 + 40.0 / len) return false;
+            const double tc = std::clamp(t, 0.0, 1.0);
+            if (std::hypot(ax + tc * dx, ay + tc * dy) <= std::max(55.0, w * 0.5 + 42.0)) {
+                surface_props(surf, out_mu, out_rough);
+                out_elev_m = smooth_elev(lat_deg, lon_deg);
+                return true;
+            }
+            return false;
+        };
+        if (a.runways.empty()) {
+            if (near_strip(a.rwy_lat_a, a.rwy_lon_a, a.rwy_lat_b, a.rwy_lon_b, a.rwy_width_m, a.surface)) return true;
+        } else {
+            for (const auto &rw : a.runways)
+                if (near_strip(rw.lat_a, rw.lon_a, rw.lat_b, rw.lon_b, rw.width_m, rw.surface)) return true;
         }
     }
     return false;

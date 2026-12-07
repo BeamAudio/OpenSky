@@ -206,18 +206,18 @@ public:
         decision_.limit_terrain_workers = thermal_p >= 0.65f || cpu_work_ms > 10.0;
         decision_.gpu_ema_ms = gpu_ema_ms_;
 
-        if (reduced_detail_ || cpu_work_ms > 7.5 || pressure_ > 0.65f || gpu_ema_ms_ > soft_budget_ms) {
-            decision_.max_uploads = (frame % 4 == 0) ? 1 : 0;
-            decision_.upload_budget_ms = 0.35;
-        } else if (pressure_ > 0.35f || gpu_ema_ms_ > soft_budget_ms - 1.2 || cpu_work_ms > 6.0) {
+        if (reduced_detail_ || pressure_ > 0.78f || gpu_ema_ms_ > soft_budget_ms + 0.5) {
             decision_.max_uploads = (frame % 2 == 0) ? 1 : 0;
-            decision_.upload_budget_ms = 0.38;
-        } else if (queued_jobs > 16 && pressure_ < 0.25f && gpu_ema_ms_ < soft_budget_ms - 2.0 && cpu_work_ms < 5.5) {
-            decision_.max_uploads = 2;
-            decision_.upload_budget_ms = 0.65;
-        } else {
-            decision_.max_uploads = 1;
             decision_.upload_budget_ms = 0.40;
+        } else if (pressure_ > 0.45f || gpu_ema_ms_ > soft_budget_ms - 0.8 || cpu_work_ms > 7.5) {
+            decision_.max_uploads = (queued_jobs > 0) ? 2 : 1;
+            decision_.upload_budget_ms = 0.50;
+        } else if (queued_jobs > 8 && pressure_ < 0.35f && gpu_ema_ms_ < soft_budget_ms - 1.5 && cpu_work_ms < 6.5) {
+            decision_.max_uploads = 4;
+            decision_.upload_budget_ms = 0.85;
+        } else {
+            decision_.max_uploads = 2;
+            decision_.upload_budget_ms = 0.55;
         }
         return pixels_;
     }

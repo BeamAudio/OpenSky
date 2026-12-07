@@ -1,0 +1,12 @@
+- name: Exterior
+  image: /assets/images/opensky-p2002-sierra-exterior.webp
+  width: 3840
+  height: 2160
+- name: Instrument panel & avionics
+  image: /assets/images/opensky-p2002-sierra-cockpit.png
+  width: 1920
+  height: 1080
+- name: Weather & canopy rain FX
+  image: /assets/images/opensky-p2002-sierra-cabin.png
+  width: 1920
+  height: 1080

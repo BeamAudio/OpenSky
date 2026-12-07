@@ -275,6 +275,8 @@ public:
 
     // Check if aircraft wheel is on any OurAirports runway (returns runway elevation + friction mu)
     bool query_runway(double lat_deg, double lon_deg, double &out_elev_m, double &out_mu, double &out_rough, std::string &out_id) const;
+    // Check if aircraft wheel is on a mapped airport apron, taxiway, or graded parking shoulder.
+    bool query_airport_pad(double lat_deg, double lon_deg, double &out_elev_m, double &out_mu, double &out_rough) const;
 
     struct ObjectCollisionHit {
         bool hit = false;

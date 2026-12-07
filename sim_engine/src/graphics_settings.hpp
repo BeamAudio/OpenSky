@@ -25,8 +25,8 @@ struct WindshieldFxPreset {
 
 inline constexpr std::array kWindshieldFxPresets{
     WindshieldFxPreset{"Standard", 256, 160},
-    WindshieldFxPreset{"High", 384, 240},
-    WindshieldFxPreset{"Ultra", 512, 320},
+    WindshieldFxPreset{"High", 512, 256},
+    WindshieldFxPreset{"Ultra", 768, 384},
 };
 inline constexpr int kWindshieldFxPresetCount = static_cast<int>(kWindshieldFxPresets.size());
 inline constexpr int kBalancedTerrainDistance = 275;

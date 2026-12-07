@@ -86,7 +86,8 @@ public:
         float time_sec,
         const Vec4 &wx_fx = {0.0f, 0.0f, 0.0f, 0.0f},
         float step_scale = 1.0f,
-        GLuint previous_field = 0, GLuint previous_local_field = 0, float field_blend = 1.0f
+        GLuint previous_field = 0, GLuint previous_local_field = 0, float field_blend = 1.0f,
+        float max_domain_rain_mm_hr = 0.0f
     );
     // Draw a native-resolution cockpit over the reconstructed world image.
     void begin_native_cockpit_pass();
@@ -131,6 +132,7 @@ private:
     GLint u_cld_advect_ = -1;
     GLint u_cld_field_blend_ = -1;
     GLint u_cld_fphase_ = -1;
+    GLint u_cld_shaft_q_ = -1, u_cld_domain_rain_ = -1;
     uint32_t cloud_frame_idx_ = 0;
     GLint u_post_exp_ = -1, u_post_sun_uv_ = -1, u_post_warm_ = -1;
     GLint u_post_inv_vp_ = -1, u_post_prev_vp_ = -1, u_post_camera_delta_ = -1;

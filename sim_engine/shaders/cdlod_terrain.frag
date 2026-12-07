@@ -130,6 +130,37 @@ float upwind_relief(vec2 en, float distance_m) {
     return smoothstep(4.0, 36.0, ridge) * coverage;
 }
 
+void sample_canopy_carpet(vec2 en, float dist, out vec2 dome_g, out float dome_h, out float leaf_mask) {
+    // Two non-aligned rotated crown scales (~5.3 m near, ~12-14 m far) avoid Worley row tiling
+    // while giving all mid/far slopes densely packed sunlit crowns at 3 L1-cached taps per octave.
+    const float du = 0.011;
+    float far_t = smoothstep(550.0, 3400.0, dist);
+    float c0 = 0.0, ce = 0.0, cn = 0.0, leaf_acc = 0.0;
+    if (far_t < 0.99) {
+        vec2 uv_a = rot27(en) * 0.0115;
+        vec2 ba = texture(u_micro_detail, uv_a).ba;
+        float ce_a = texture(u_micro_detail, uv_a + rot27(vec2(du, 0.0))).b;
+        float cn_a = texture(u_micro_detail, uv_a + rot27(vec2(0.0, du))).b;
+        c0 = ba.x; ce = ce_a; cn = cn_a; leaf_acc = ba.y;
+    }
+    if (far_t > 0.01) {
+        const mat2 rot_b = mat2(0.7986, -0.6018, 0.6018, 0.7986);
+        vec2 uv_b = (rot_b * en) * vec2(0.0052, 0.0046);
+        vec2 bb = texture(u_micro_detail, uv_b).ba;
+        float ce_b = texture(u_micro_detail, uv_b + vec2(0.7986, -0.6018) * du).b;
+        float cn_b = texture(u_micro_detail, uv_b + vec2(0.6018, 0.7986) * du).b;
+        c0 = mix(c0, bb.x, far_t);
+        ce = mix(ce, ce_b, far_t);
+        cn = mix(cn, cn_b, far_t);
+        leaf_acc = mix(leaf_acc, bb.y, far_t);
+    }
+    float horizon_damp = 1.0 - smoothstep(3200.0, 12000.0, dist) * 0.45;
+    float slope_gain = mix(4.0, 2.6, far_t) * horizon_damp;
+    dome_g = vec2(c0 - ce, cn - c0) * slope_gain;
+    dome_h = c0;
+    leaf_mask = leaf_acc;
+}
+
 // iGPU-tuned interlocking crown volume + smooth 2-tap LiDAR canopy normal perturbation.
 // Uses the real PNOA orthophoto + existing micro_detail/surf textures (zero extra VRAM, 2-3 taps max!).
 void apply_canopy_volume(inout vec3 albedo, inout vec3 normal, float strength, float canopy_h01,
@@ -140,7 +171,7 @@ void apply_canopy_volume(inout vec3 albedo, inout vec3 normal, float strength, f
     if (strength <= 0.01) return;
     vec3 crown_n = normal;
     // 1. Smooth 2-tap forward-difference LiDAR canopy gradient (blended smoothly across parent/child transitions)
-    float lidar_range = (u_veg_detail >= 3) ? 4500.0 : (u_veg_detail == 2 ? 1600.0 : (u_veg_detail == 1 ? 900.0 : 0.0));
+    float lidar_range = (u_veg_detail >= 3) ? 4500.0 : (u_veg_detail == 2 ? 1800.0 : (u_veg_detail == 1 ? 950.0 : 0.0));
     if (v_dist < lidar_range) {
         float near_grad = 1.0 - smoothstep(lidar_range * 0.45, lidar_range, v_dist);
         float step_u = 1.0 / 129.0;
@@ -169,29 +200,29 @@ void apply_canopy_volume(inout vec3 albedo, inout vec3 normal, float strength, f
         crown_n = normalize(mix(normal, lidar_n, strength * near_grad * 0.72));
     }
 
-    // 2. Distance-selected interlocking forest-mass & tree-pack crown relief (1-2 fetches instead of 3!)
-    vec2 dome_g;
-    float dome_h;
-    float leaf_mask;
+    // 2. Near-field parallax foliage (< crown_par_range) crossfading into unified dense canopy carpet (.. 18 km) across all tiers.
+    vec2 dome_g = vec2(0.0);
+    float dome_h = 0.5;
+    float leaf_mask = 0.5;
     float horizon_range = clamp(sqrt(max(u_cam_alt_m, 100.0) * 12756274.0), 80000.0, 180000.0);
-    float detail_fade_end = (u_veg_detail >= 3) ? horizon_range : 8500.0;
-    float dist_fade = 1.0 - smoothstep(2400.0, detail_fade_end, v_dist);
-    float crown_par_range = (u_veg_detail >= 3) ? 3200.0 : (u_veg_detail == 2 ? 1200.0 : (u_veg_detail == 1 ? 650.0 : 0.0));
+    float dist_fade = 1.0 - smoothstep(2400.0, horizon_range, v_dist);
+    float crown_par_range = (u_veg_detail >= 3) ? 950.0 : (u_veg_detail == 2 ? 780.0 : (u_veg_detail == 1 ? 650.0 : 0.0));
+    float carpet_w = 0.0;
     if (v_dist < crown_par_range) {
-        vec2 uv_near = rot27(v_world_en) * 0.082;
+        vec2 uv_near = rot27(v_world_en) * 0.024;
         vec4 m_near = texture(u_micro_detail, uv_near);
         vec2 ray = rot27(vec2(view_dir.x, -view_dir.z)) / max(abs(view_dir.y), 0.42);
-        vec2 crown_p = texture(u_micro_detail, uv_near - ray * (0.024 * m_near.b)).ba;
-        float close_leaf = 1.0 - smoothstep(140.0, 850.0, v_dist);
-        dome_g = (m_near.rg - vec2(0.5)) * (1.30 + 0.35 * close_leaf);
+        vec2 crown_p = texture(u_micro_detail, uv_near - ray * (0.016 * m_near.b)).ba;
+        float close_leaf = 1.0 - smoothstep(140.0, 900.0, v_dist);
+        dome_g = (m_near.rg - vec2(0.5)) * (1.55 + 0.45 * close_leaf);
         dome_h = mix(m_near.b, crown_p.x, 0.72);
         leaf_mask = crown_p.y;
-        // Ground-sight volumetric foliage shading (active out to 480 m across entire airfields!):
+        // Ground-sight volumetric foliage shading (active out to 540 m across entire airfields!):
         // Uses 3D triplanar multi-shell leaf-cluster parallax + deep bough shadow cavities +
         // shaded vertical bark/trunk understory (NEVER brown dead-leaf grass_albedo.jpg!).
-        float ground_foliage = (1.0 - smoothstep(140.0, 480.0, v_dist)) * strength;
+        float ground_foliage = (1.0 - smoothstep(160.0, 540.0, v_dist)) * strength;
         if (ground_foliage > 0.02) {
-            float close_f = 1.0 - smoothstep(35.0, 220.0, v_dist);
+            float close_f = 1.0 - smoothstep(40.0, 260.0, v_dist);
             float side_w = smoothstep(0.05, 0.38, 1.0 - crown_n.y);
             // Triplanar projection along steep deformed tree walls eliminates top-down ortho stretch!
             vec2 top_p = rot27(v_world_en);
@@ -200,15 +231,15 @@ void apply_canopy_volume(inout vec3 albedo, inout vec3 normal, float strength, f
             vec2 par_dir = mix(rot27(vec2(view_dir.x, -view_dir.z)),
                                vec2(view_dir.x * 0.74 - view_dir.z * 0.67, view_dir.y), side_w);
 
-            // 2-shell parallax-occluded leafy bough clusters (~2.2m boughs + ~0.55m leaf tufts)
-            vec4 bough0 = texture(u_micro_detail, proj_p * 0.22);
-            vec2 p_shell1 = proj_p - par_dir * ((1.0 - bough0.b) * (0.48 * (0.45 + 0.55 * close_f)));
-            vec4 bough1 = texture(u_micro_detail, p_shell1 * 0.68 + vec2(0.17, 0.43));
-            vec4 twig   = texture(u_micro_detail, rot27(p_shell1) * 1.95);
+            // 2-shell parallax-occluded leafy bough clusters (~2m boughs + ~0.6m leaf tufts)
+            vec4 bough0 = texture(u_micro_detail, proj_p * 0.14);
+            vec2 p_shell1 = proj_p - par_dir * ((1.0 - bough0.b) * (0.55 * (0.45 + 0.55 * close_f)));
+            vec4 bough1 = texture(u_micro_detail, p_shell1 * 0.42 + vec2(0.17, 0.43));
+            vec4 twig   = texture(u_micro_detail, rot27(p_shell1) * 1.65);
 
             // Distinct rounded leafy bough height & crisp shadow gaps between clusters
             float cluster_h = clamp(bough0.b * 0.48 + bough1.b * 0.36 + twig.b * 0.16, 0.0, 1.0);
-            float cavity_ao = mix(0.28, 1.32, smoothstep(0.18, 0.82, cluster_h));
+            float cavity_ao = mix(0.56, 1.20, smoothstep(0.18, 0.82, cluster_h));
             // Per-bough 3D normal perturbation so sunlit bough faces pop vividly from dark foliage recesses!
             vec2 bough_n = (bough0.rg - 0.5) * 1.45 + (bough1.rg - 0.5) * 1.85 + (twig.rg - 0.5) * (1.25 * close_f);
             dome_g += bough_n * (ground_foliage * (1.0 + 0.55 * side_w));
@@ -221,7 +252,7 @@ void apply_canopy_volume(inout vec3 albedo, inout vec3 normal, float strength, f
             // Shaded under-canopy skirt + dark vertical tree-trunk / woody stem bands on bottom 2.2 m!
             float skirt = (1.0 - smoothstep(0.35, 2.35, v_canopy_h)) * smoothstep(0.08, 0.45, v_canopy_h) * (0.35 + 0.65 * side_w);
             float trunk_wave = smoothstep(0.68, 0.90, vnoise(vec2((v_world_en.x + v_world_en.y) * 0.85, (v_elev_m + v_canopy_h) * 0.12)));
-            vec3 understory = mix(leafy_col * 0.34, vec3(0.068, 0.050, 0.034), trunk_wave * 0.78);
+            vec3 understory = mix(leafy_col * 0.48, vec3(0.068, 0.050, 0.034), trunk_wave * 0.78);
             leafy_col = mix(leafy_col, understory, skirt * (0.65 + 0.30 * close_f));
 
             // Subtle fine leaf grain at close walkaround range (<90m)
@@ -232,12 +263,18 @@ void apply_canopy_volume(inout vec3 albedo, inout vec3 normal, float strength, f
             }
             albedo = mix(albedo, leafy_col, ground_foliage * 0.94);
         }
-    } else if (v_dist < ((u_veg_detail >= 3) ? 18000.0 : 14000.0)) {
-        vec4 m_far = texture(u_micro_detail, v_world_en * 0.024);
-        dome_g = (m_far.rg - vec2(0.5)) * 0.92;
-        dome_h = m_far.b;
-        leaf_mask = m_far.a;
-    } else if (u_veg_detail >= 3 && v_dist < horizon_range) {
+        carpet_w = smoothstep(crown_par_range * 0.48, crown_par_range * 0.96, v_dist);
+        if (carpet_w > 0.01) {
+            vec2 cg; float ch, cl;
+            sample_canopy_carpet(v_world_en, v_dist, cg, ch, cl);
+            dome_g = mix(dome_g, cg, carpet_w);
+            dome_h = mix(dome_h, ch, carpet_w);
+            leaf_mask = mix(leaf_mask, cl, carpet_w);
+        }
+    } else if (v_dist < 18000.0) {
+        sample_canopy_carpet(v_world_en, v_dist, dome_g, dome_h, leaf_mask);
+        carpet_w = 1.0;
+    } else if (v_dist < horizon_range) {
         // Horizon HLOD: a mip-filtered canopy relief field gives forested slopes
         // a soft 3D mass at pixel scale while retaining the photographed PNOA hue.
         float screen_world = max(length(canopy_dx), length(canopy_dy)) * 0.0015;
@@ -247,22 +284,27 @@ void apply_canopy_volume(inout vec3 albedo, inout vec3 normal, float strength, f
         dome_g = (macro_canopy.rg - vec2(0.5)) * 0.58;
         dome_h = macro_canopy.b;
         leaf_mask = macro_canopy.a;
-    } else {
-        dome_g = vec2(0.0);
-        dome_h = 0.5;
-        leaf_mask = 0.5;
     }
-    float dome_soft = mix(1.0, 0.42, smoothstep(600.0, 2000.0, v_dist));
-    crown_n = normalize(crown_n + vec3(dome_g.x, 0.0, dome_g.y) * (strength * 0.65 * dist_fade * dome_soft));
+    float far_soft_w = smoothstep(3200.0, 12000.0, v_dist);
+    float dome_soft = mix(mix(1.0, 0.48, smoothstep(600.0, 2000.0, v_dist)),
+                          mix(1.0, 0.48, far_soft_w), carpet_w);
+    crown_n = normalize(crown_n + vec3(dome_g.x, 0.0, dome_g.y) * (strength * 0.78 * dist_fade * dome_soft));
     normal = crown_n;
 
-    // Soft canopy-skirt terrain blending + directional sunlit crown tops + backlit foliage scatter
+    // Soft canopy-skirt terrain blending + directional sunlit crown tops + backlit foliage scatter + leafy grain
     float crown_edge = smoothstep(0.05, 0.24, canopy_h01);
-    float sun_crown = clamp(dot(crown_n, sun_dir) * 0.55 + 0.45, 0.20, 1.14);
-    float under_ao = mix(0.76, 1.12, smoothstep(0.18, 0.86, dome_h) * (0.48 + 0.52 * crown_edge));
+    float sun_crown = clamp(dot(crown_n, sun_dir) * 0.55 + 0.45, 0.18, 1.18);
+    float par_ao = mix(0.80, 1.14, smoothstep(0.16, 0.86, dome_h) * (0.50 + 0.50 * crown_edge));
+    float carpet_ao = mix(mix(0.76, 1.16, smoothstep(0.16, 0.86, dome_h) * (0.55 + 0.45 * crown_edge)),
+                          mix(0.84, 1.10, smoothstep(0.18, 0.86, dome_h)), far_soft_w * 0.65);
+    float under_ao = mix(par_ao, carpet_ao, carpet_w);
+    float leaf_grain = clamp((leaf_mask - dome_h * 0.65) * 0.36, -0.13, 0.13);
     float backlight = max(dot(view_dir, sun_dir), 0.0) * smoothstep(0.0, 0.42, sun_dir.y);
-    float det_cap = mix(0.22, 0.14, smoothstep(600.0, 1600.0, v_dist));
-    float detail = clamp((under_ao * (0.86 + 0.28 * sun_crown) - 1.0) + leaf_mask * backlight * 0.11, -det_cap, det_cap);
+    float det_cap = mix(mix(0.20, 0.13, smoothstep(600.0, 1800.0, v_dist)),
+                        mix(0.20, 0.11, far_soft_w), carpet_w);
+    float detail = clamp((under_ao * (0.90 + 0.22 * sun_crown) - 1.0) +
+                         leaf_grain * (0.22 * (1.0 - far_soft_w * 0.55)) +
+                         leaf_mask * backlight * 0.10, -det_cap, det_cap);
     albedo *= (1.0 + detail * strength * dist_fade);
 }
 
@@ -319,8 +361,8 @@ void ground_relief(inout vec3 albedo, inout vec3 normal, float vegetation, float
         vec2 ray_en = vec2(view_dir.x, -view_dir.z) / max(abs(view_dir.y), 0.35);
         par_en -= clamp(ray_en, vec2(-2.2), vec2(2.2)) * ((1.0 - h_g) * 0.085 * eye_w);
     }
-    vec2 uv_macro = rot27(par_en) * .42;
-    vec2 uv_micro = par_en * 2.15;
+    vec2 uv_macro = rot27(par_en) * (grass_w > .5 ? 1.15 : .42);
+    vec2 uv_micro = par_en * (grass_w > .5 ? 3.25 : 2.15);
     float break_tile = textureLod(u_cloud_noise, par_en * .018, 0.0).r;
 
     vec3 mat_col;
@@ -331,9 +373,9 @@ void ground_relief(inout vec3 albedo, inout vec3 normal, float vegetation, float
         vec3 g1 = texture(u_grass_albedo, uv_micro).rgb;
         vec3 n0 = texture(u_grass_normal, uv_macro).rgb * 2.0 - 1.0;
         vec3 n1 = texture(u_grass_normal, uv_micro).rgb * 2.0 - 1.0;
-        float mb = mix(.42, .72, break_tile);
+        float mb = mix(.45, .75, break_tile);
         mat_col = mix(g0, g1, mb);
-        mat_nrm = normalize(mix(n0, n1, .68));
+        mat_nrm = normalize(mix(n0, n1, .65));
         ref_luma = .244;
     } else {
         vec3 r0 = texture(u_gravel_albedo, uv_macro * .85).rgb;
@@ -347,23 +389,24 @@ void ground_relief(inout vec3 albedo, inout vec3 normal, float vegetation, float
     }
 
     float src_luma = max(.015, dot(mat_col, vec3(.2126, .7152, .0722)));
-    float lo_c = mix(.88, .58, eye_w);
-    float hi_c = mix(1.12, 1.44, eye_w);
-    float detail_gain = clamp(src_luma / ref_luma, lo_c, hi_c);
-    // Crisp multi-scale grass-tuft & blade grain + velvety grazing sheen on close turf
+    float lo_c = mix(.92, grass_w > .5 ? .84 : .64, eye_w);
+    float hi_c = mix(1.08, grass_w > .5 ? 1.16 : 1.36, eye_w);
+    float luma_scale = (grass_w > .5) ? (1.0 + (src_luma / ref_luma - 1.0) * 0.42) : (src_luma / ref_luma);
+    float detail_gain = clamp(luma_scale, lo_c, hi_c);
+    // Crisp high-frequency grass-blade grain + velvety grazing sheen on close turf (no dark Worley patches!)
     float blade_sheen = 0.0;
     if (grass_w > .5 && eye_w > .04) {
         float tuft = texture(u_micro_detail, par_en * 0.48).b;
-        float blade = vnoise(par_en * 6.4);
-        float fine_b = vnoise(rot27(par_en) * 14.0);
-        detail_gain *= mix(1.0, (0.74 + 0.52 * tuft) * (0.84 + 0.22 * blade + 0.12 * fine_b), eye_w * 0.78);
+        float blade = vnoise(par_en * 6.8);
+        float fine_b = vnoise(rot27(par_en) * 16.0);
+        detail_gain *= mix(1.0, (0.90 + 0.13 * blade + 0.08 * fine_b + 0.06 * (tuft - 0.5)), eye_w * 0.72);
         float graz = pow(1.0 - clamp(dot(normal, -view_dir), 0.0, 1.0), 2.8);
-        blade_sheen = graz * eye_w * (0.14 + 0.12 * tuft);
+        blade_sheen = graz * eye_w * (0.10 + 0.08 * tuft);
     }
     vec3 pasture_tint = (grass_w > .5)
-        ? mix(vec3(0.86, 0.96, 0.84), vec3(1.04, 1.09, 0.84), break_tile)
-        : clamp(mat_col / vec3(src_luma), vec3(.82), vec3(1.20));
-    vec3 textured_albedo = albedo * detail_gain * mix(vec3(1.0), pasture_tint, eye_w * .60);
+        ? mix(vec3(0.93, 1.01, 0.92), vec3(1.01, 1.03, 0.92), break_tile)
+        : clamp(mat_col / vec3(src_luma), vec3(.84), vec3(1.18));
+    vec3 textured_albedo = albedo * detail_gain * mix(vec3(1.0), pasture_tint, eye_w * (grass_w > .5 ? .36 : .55));
 
     // Grass-runway visual landmarks: mowed 4.2m strips + worn C172 dual main-gear wheel ruts (+-1.35m)
     if (grass_rwy > 0.02) {
@@ -384,7 +427,7 @@ void ground_relief(inout vec3 albedo, inout vec3 normal, float vegetation, float
     }
     textured_albedo += textured_albedo * vec3(0.32, 0.40, 0.18) * blade_sheen;
     albedo = mix(albedo, textured_albedo, near_ground);
-    float nrm_strength = mix(.26, .88, eye_w);
+    float nrm_strength = mix(.20, grass_w > .5 ? .50 : .78, eye_w);
     normal = normalize(normal + vec3(mat_nrm.x, 0.0, mat_nrm.y) * (near_ground * nrm_strength));
 }
 
@@ -457,7 +500,7 @@ void main() {
         float veg_fast = clamp(max(forest_fast, green_fast * (1.0 - rock_fast)), 0.0, 1.0);
         vec3 fast_albedo = ortho;
         // Skip u_sat_arr lookup on dense forest canopy or distant atmospheric haze (ortho + LiDAR canopy volume supplies detail).
-        if (forest_fast < 0.82 && v_dist < 10500.0) {
+        if (forest_fast < (u_veg_detail == 0 ? 0.50 : 0.82) && v_dist < 10500.0) {
             int layer_fast = (rock_fast > 0.42) ? ((v_elev_m > 1650.0) ? 13 : 12) :
                              (forest_fast > 0.28) ? ((v_elev_m > 1080.0) ? 9 : 6) :
                              (green_fast > 0.42) ? 2 : 4;
@@ -499,16 +542,20 @@ void main() {
                 normal_fast = normalize(normal_fast + vec3(mn.x, 0.0, mn.y) * (near_w_fast * 0.32 * (1.0 - forest_fast * 0.65)));
             }
         }
-        // Slope-anchored rock normal + subtle zero-mean grain for sharp uninhabited ridges/cliffs aloft.
-        if (u_quality >= 1 && water_mask_fast < 0.20 && v_dist < 2600.0) {
-            float cliff_w = smoothstep(0.16, 0.36, slope_fast) * (1.0 - smoothstep(1400.0, 2600.0, v_dist));
+        // Slope-anchored rock normal + ARM cavity AO for crisp ridges/cliffs aloft on F2 (skipped on F1).
+        if (u_quality >= 1 && water_mask_fast < 0.20 && v_dist < 5200.0) {
+            float cliff_w = smoothstep(0.16, 0.36, slope_fast) * (1.0 - smoothstep(2600.0, 5200.0, v_dist));
             if (cliff_w > 0.02) {
-                vec2 r_uv = rot27(v_world_en) * 0.055;
-                vec3 rn = texture(u_rock_normal, r_uv).rgb * 2.0 - 1.0;
+                vec2 r_uv = (abs(world_n.z) >= abs(world_n.x))
+                    ? vec2(v_world_en.x * 0.018, v_elev_m * 0.024)
+                    : vec2(v_world_en.y * 0.018, v_elev_m * 0.024);
+                vec4 rn_arm = texture(u_rock_normal, r_uv);
+                vec2 rn = rn_arm.xy * 2.0 - 1.0;
+                float rock_ao = smoothstep(0.45, 0.98, rn_arm.b);
                 vec3 ra = texture(u_rock_albedo, r_uv).rgb;
                 float r_luma = dot(ra, vec3(0.2126, 0.7152, 0.0722));
-                fast_albedo *= mix(1.0, clamp(1.0 + (r_luma - 0.36) * 0.32, 0.88, 1.12), cliff_w * 0.82);
-                normal_fast = normalize(normal_fast + vec3(rn.x, 0.0, rn.y) * (cliff_w * 0.56));
+                fast_albedo *= mix(1.0, clamp(0.84 + (r_luma - 0.36) * 0.36, 0.80, 1.16) * mix(0.68, 1.08, rock_ao), cliff_w * 0.85);
+                normal_fast = normalize(normal_fast + vec3(rn.x, rn.y * 0.55, -rn.y * 0.65) * (cliff_w * 0.72));
             }
         }
 
@@ -689,6 +736,7 @@ void main() {
     vec3 virt_nrm = vec3(0.0, 0.0, 1.0);
     float detail_ratio = 1.0;
     vec3 crag_n_add = vec3(0.0);
+    float rock_cavity_ao = 1.0;
     float snow_mask = 0.0;
     float pat_scale_active = 200.0;
     vec2 uv_warp = vec2(n_macro - 0.5, n_meso - 0.5) * 0.09;
@@ -753,14 +801,14 @@ void main() {
         // u_sat_arr provides ONLY subtle sub-texel grain (+/-7%) — NEVER overwrites or embosses fake autogen blotches!
         float sat_luma = dot(sat_hp, vec3(0.299, 0.587, 0.114));
         float urban_tame = clamp(max(smoothstep(0.02, 0.18, surf.a), is_urban ? 0.90 : 0.0), 0.0, 1.0) * (1.0 - w_rock) * (1.0 - w_forest);
-        float sat_gain = mix(0.10, 0.24, smoothstep(600.0, 14000.0, v_dist)) * mix(1.0, 0.12, urban_tame);
-        detail_ratio = clamp(1.0 + (sat_luma - 0.50) * (sat_gain * 1.15), 0.88, 1.14);
-        vec3 sat_mult = clamp(vec3(1.0) + (sat_hp - vec3(0.50)) * sat_gain, vec3(0.88), vec3(1.12));
-        base_col = mix(base_col, base_col * sat_mult, sat_fade * 0.45);
+        float sat_gain = mix(0.04, 0.10, smoothstep(900.0, 14000.0, v_dist)) * mix(1.0, 0.12, urban_tame);
+        detail_ratio = clamp(1.0 + (sat_luma - 0.50) * (sat_gain * 1.10), 0.92, 1.08);
+        vec3 sat_mult = clamp(vec3(1.0) + (sat_hp - vec3(0.50)) * sat_gain, vec3(0.93), vec3(1.07));
+        base_col = mix(base_col, base_col * sat_mult, sat_fade * 0.36);
 
-        float dx_n = (s0.r - s1.r) * 0.35 + (sat_hp.r - 0.50) * 0.28;
-        float dy_n = (s0.g - s1.g) * 0.35 + (sat_hp.g - 0.50) * 0.28;
-        float slope_n_boost = 0.45 + 0.55 * smoothstep(0.08, 0.30, slope);
+        float dx_n = (s0.r - s1.r) * 0.13 + (sat_hp.r - 0.50) * 0.08;
+        float dy_n = (s0.g - s1.g) * 0.13 + (sat_hp.g - 0.50) * 0.08;
+        float slope_n_boost = 0.35 + 0.65 * smoothstep(0.08, 0.30, slope);
         virt_nrm = normalize(vec3(dx_n * slope_n_boost, dy_n * slope_n_boost, 1.0));
     }
 
@@ -773,8 +821,8 @@ void main() {
             float urban_zone = clamp(smoothstep(0.03, 0.18, surf.a), 0.0, 1.0) * (1.0 - w_rock) * (1.0 - w_forest);
             float veg_mix = clamp(w_meadow * 1.15 + w_forest * 0.95 + green_dom * 0.45, 0.0, 1.0) * (1.0 - w_rock) * (1.0 - urban_zone * 0.85);
 
-            vec2 uv_a = v_world_en * 0.22 + uv_warp * 0.04;
-            vec2 uv_b = rot27(v_world_en * 0.72);
+            vec2 uv_a = v_world_en * (veg_mix > 0.35 ? 0.72 : 0.32) + uv_warp * 0.04;
+            vec2 uv_b = rot27(v_world_en * (veg_mix > 0.35 ? 1.95 : 0.88));
             bool use_grass = (veg_mix > 0.35 && urban_zone < 0.45);
             vec3 det_alb = use_grass ? texture(u_grass_albedo, uv_a).rgb : texture(u_gravel_albedo, uv_a).rgb;
             vec3 micro_n = (use_grass ? texture(u_grass_normal, uv_a).rgb : texture(u_gravel_normal, uv_a).rgb) * 2.0 - 1.0;
@@ -787,9 +835,9 @@ void main() {
             }
 
             // Gentle zero-mean luminance micro-grain (+/-12% max) preserves 100% of real aerial photograph colors & field textures!
-            float det_luma = dot(det_alb, vec3(0.30, 0.59, 0.11)) / (use_grass ? 0.195 : 0.205);
-            float micro_mod = clamp(1.0 + (det_luma - 1.0) * 0.24, 0.88, 1.12);
-            float det_strength = close_w * (0.22 + 0.18 * near_w) * (1.0 - urban_zone * 0.65);
+            float det_luma = dot(det_alb, vec3(0.30, 0.59, 0.11)) / (use_grass ? 0.235 : 0.205);
+            float micro_mod = clamp(1.0 + (det_luma - 1.0) * 0.18, 0.90, 1.10);
+            float det_strength = close_w * (0.20 + 0.16 * near_w) * (1.0 - urban_zone * 0.65);
             base_col *= mix(1.0, micro_mod, det_strength);
 
             virt_nrm.xy += micro_n.xy * (close_w * (0.28 + 0.24 * near_w) * (1.0 - urban_zone * 0.70)) * (1.0 - w_cliff * 0.60);
@@ -816,9 +864,10 @@ void main() {
         base_col = mix(base_col, base_col * vec3(0.93, 0.97, 1.02), w_forest * 0.12 * (1.0 - water_mask));
     }
 
-    // 5. Natural Ortho-Anchored Pyrenean Limestone Cliffs (subtle rock strata relief on steep faces, zero fake painted stripes!)
+    // 5. Volumetric Mountain Rock PBR & Triplanar Normal Maps (zero UV stretch across cliffs, crevice AO & mineral specular)
     float crag_dist_w = clamp(1.0 - v_dist / 58000.0, 0.0, 1.0);
-    float mtn_rock_w = max(w_cliff, smoothstep(0.18, 0.38, slope)) * crag_dist_w;
+    float rock_flank = smoothstep(0.15, 0.36, slope) * smoothstep(620.0, 1220.0, v_elev_m) * (1.0 - w_forest * 0.78);
+    float mtn_rock_w = clamp(max(max(w_cliff, rock_flank), smoothstep(0.20, 0.40, slope)), 0.0, 1.0) * crag_dist_w;
     if (mtn_rock_w > 0.01) {
         float rib1 = n_meso;
         float rib_dx = 0.0, rib_dz = 0.0;
@@ -826,30 +875,90 @@ void main() {
             float f_sc = (v_dist > 8000.0) ? 0.0085 : 0.016;
             vec2 fuv = vec2(v_world_en.x * f_sc + v_world_en.y * (f_sc * 0.65), v_elev_m * (f_sc * 0.85) + n_macro * 1.8);
             rib1 = vnoise(fuv);
-            rib_dx = (vnoise(fuv + vec2(0.16, 0.0)) - rib1) * 2.8;
-            rib_dz = (vnoise(fuv + vec2(0.0, 0.16)) - rib1) * 2.2;
+            rib_dx = (vnoise(fuv + vec2(0.16, 0.0)) - rib1) * 3.1;
+            rib_dz = (vnoise(fuv + vec2(0.0, 0.16)) - rib1) * 2.5;
         }
-        crag_n_add = vec3(rib_dx, 0.0, rib_dz) * mtn_rock_w * 0.65;
+        crag_n_add = vec3(rib_dx, 0.0, rib_dz) * (mtn_rock_w * 0.72);
 
-        if (w_cliff > 0.06) {
-            float cliff_lod = clamp(log2(max(300.0, v_dist) * 0.0033), 0.0, 3.2);
-            float cliff_sc = exp2(floor(cliff_lod * 0.65));
-            vec2 cwarp = vec2(n_macro - 0.5, n_meso - 0.5) * 0.16;
-            vec2 cliff_uv = vec2((v_world_en.x * 0.78 + v_world_en.y * 0.62) * (0.016 / cliff_sc), v_elev_m * (0.024 / cliff_sc)) + cwarp;
-            vec3 cliff_tex = textureLod(u_rock_albedo, cliff_uv, fract(cliff_lod * 0.65)).rgb;
-            vec3 cliff_nrm = textureLod(u_rock_normal, cliff_uv, fract(cliff_lod * 0.65)).rgb * 2.0 - 1.0;
-            pbr_rough = mix(pbr_rough, 0.64, w_cliff);
-            float cliff_luma = clamp(dot(cliff_tex, vec3(0.2126, 0.7152, 0.0722)) / 0.161, 0.72, 1.32);
+        float rock_pbr_w = clamp(max(w_cliff, rock_flank), 0.0, 1.0) * (1.0 - water_mask);
+        if (rock_pbr_w > 0.04) {
+            // Smooth quadratic triplanar blend across E/W cliffs, N/S cliffs, and rocky alpine caps (hardware mipmapped).
+            vec3 tri = abs(world_n);
+            tri = tri * tri;
+            tri /= max(1e-4, tri.x + tri.y + tri.z);
+            vec2 cw = vec2(n_macro - 0.5, n_meso - 0.5) * 0.20;
+            float rock_freq = mix(0.046, 0.015, smoothstep(900.0, 6500.0, v_dist));
+            vec2 uv_x = vec2(v_world_en.y * rock_freq, v_elev_m * (rock_freq * 1.45)) + cw;
+            vec2 uv_z = vec2(v_world_en.x * rock_freq, v_elev_m * (rock_freq * 1.45)) + cw.yx;
+            vec2 uv_y = rot27(v_world_en) * rock_freq + cw;
 
+            vec3 cliff_tex = vec3(0.0);
+            vec4 cliff_na = vec4(0.0);
+            vec3 tri_n_world = vec3(0.0);
+            float tri_sum = 0.0;
+            if (tri.x > 0.10) {
+                vec4 sx = texture(u_rock_normal, uv_x);
+                vec3 ax = texture(u_rock_albedo, uv_x).rgb;
+                vec2 nx_v = sx.xy * 2.0 - 1.0;
+                float nxz = sqrt(max(0.05, 1.0 - dot(nx_v, nx_v)));
+                cliff_tex += ax * tri.x;
+                cliff_na += sx * tri.x;
+                tri_n_world += vec3(sign(world_n.x) * (nxz - 0.5) * 0.45, nx_v.y, nx_v.x) * tri.x;
+                tri_sum += tri.x;
+            }
+            if (tri.z > 0.10) {
+                vec4 sz = texture(u_rock_normal, uv_z);
+                vec3 az = texture(u_rock_albedo, uv_z).rgb;
+                vec2 nz_v = sz.xy * 2.0 - 1.0;
+                float nzz = sqrt(max(0.05, 1.0 - dot(nz_v, nz_v)));
+                cliff_tex += az * tri.z;
+                cliff_na += sz * tri.z;
+                tri_n_world += vec3(nz_v.x, nz_v.y, sign(world_n.z) * (nzz - 0.5) * 0.45) * tri.z;
+                tri_sum += tri.z;
+            }
+            if (tri.y > 0.10) {
+                vec4 sy = texture(u_rock_normal, uv_y);
+                vec3 ay = texture(u_rock_albedo, uv_y).rgb;
+                vec2 ny_v = sy.xy * 2.0 - 1.0;
+                cliff_tex += ay * tri.y;
+                cliff_na += sy * tri.y;
+                tri_n_world += vec3(ny_v.x, 0.0, -ny_v.y) * tri.y;
+                tri_sum += tri.y;
+            }
+            float inv_ts = 1.0 / max(1e-4, tri_sum);
+            cliff_tex *= inv_ts;
+            cliff_na *= inv_ts;
+            tri_n_world *= inv_ts;
+
+            // Macro mountain crag & boulder relief octave (<18 km) for sculptural ledges across entire peaks
+            if (v_dist < 18000.0) {
+                vec2 uv_m = (tri.x >= tri.z) ? (uv_x * 0.27 + vec2(0.31, 0.19)) : (uv_z * 0.27 + vec2(0.19, 0.31));
+                vec4 sm = texture(u_rock_normal, uv_m);
+                vec2 nm_v = sm.xy * 2.0 - 1.0;
+                float macro_w = 1.0 - smoothstep(6000.0, 18000.0, v_dist);
+                tri_n_world += ((tri.x >= tri.z) ? vec3(0.0, nm_v.y, nm_v.x) : vec3(nm_v.x, nm_v.y, 0.0)) * (0.70 * macro_w);
+                cliff_na.ba = mix(cliff_na.ba, sm.ba, 0.42 * macro_w);
+            }
+
+            float rock_ao = smoothstep(0.40, 0.96, cliff_na.b); // packed rock_arm.r
+            float rock_rough_v = cliff_na.a;                    // packed rock_arm.g
+            float rock_pbr_rough = clamp(0.34 + 0.58 * smoothstep(0.58, 0.96, rock_rough_v), 0.34, 0.92);
+            pbr_rough = mix(pbr_rough, rock_pbr_rough, rock_pbr_w * crag_dist_w);
+            rock_cavity_ao = mix(1.0, mix(0.52, 1.12, rock_ao), rock_pbr_w * crag_dist_w * (1.0 - smoothstep(14000.0, 48000.0, v_dist) * 0.55));
+
+            float nrm_fade_rock = 1.0 - smoothstep(14000.0, 52000.0, v_dist) * 0.60;
+            crag_n_add += tri_n_world * (rock_pbr_w * crag_dist_w * 1.50 * nrm_fade_rock);
+
+            float cliff_luma = clamp(dot(cliff_tex, vec3(0.2126, 0.7152, 0.0722)) / 0.161, 0.68, 1.32) * mix(0.78, 1.08, rock_ao);
             float strata_warm = smoothstep(0.28, 0.74, vnoise(vec2(v_elev_m * 0.018 + n_macro * 1.2, v_world_en.x * 0.001)));
-            vec3 weathered_rock = mix(vec3(0.41, 0.42, 0.43), vec3(0.50, 0.42, 0.31), strata_warm * 0.45) * cliff_luma;
-            crag_n_add += vec3(cliff_nrm.x, 0.0, -cliff_nrm.y) * (w_cliff * crag_dist_w * 0.85);
+            // True linear Pyrenees limestone / granite rock albedo (avoids chalky 0.41 linear washout!)
+            vec3 weathered_rock = mix(vec3(0.145, 0.150, 0.160), vec3(0.21, 0.17, 0.13), strata_warm * 0.45) * cliff_luma;
 
-            // Blend gently with real IGN PNOA rock orthophoto so cliffs never look artificially painted!
-            vec3 harmonized_rock = mix(ortho * cliff_luma, weathered_rock, 0.28 * smoothstep(0.26, 0.52, slope));
-            base_col = mix(base_col, harmonized_rock, w_cliff * crag_dist_w * 0.55 * smoothstep(0.22, 0.46, slope));
+            // Anchor color to real IGN PNOA rock ortho while letting carved limestone & mineral PBR read clearly
+            vec3 harmonized_rock = mix(ortho * cliff_luma, weathered_rock, 0.28 * smoothstep(0.22, 0.50, slope));
+            base_col = mix(base_col, harmonized_rock, rock_pbr_w * crag_dist_w * 0.62 * smoothstep(0.16, 0.42, slope));
         }
-        base_col *= mix(1.0, clamp(0.92 + (rib1 - 0.5) * 0.22, 0.82, 1.14), mtn_rock_w * 0.45);
+        base_col *= mix(1.0, clamp(0.90 + (rib1 - 0.5) * 0.28, 0.80, 1.16), mtn_rock_w * 0.48);
     }
 
     // 6. Subtle Far Forest Canopy Bump beyond Far-LOD 3D Impostors (3.5..58km) + Horizon Village Hints beyond 18km!
@@ -931,7 +1040,7 @@ void main() {
     float nrm_str = clamp(far_nrm_fade * 1.25 + mid_fade * 0.65 + ultra_fade * 0.55, 0.0, 2.05) * (1.0 - water_mask);
     vec3 final_n = normalize(vec3(
         world_n.x + virt_nrm.x * nrm_str + crag_n_add.x,
-        world_n.y,
+        world_n.y + crag_n_add.y * (1.0 - water_mask),
         world_n.z - virt_nrm.y * nrm_str + crag_n_add.z
     ));
     ground_relief(base_col, final_n, green_dom * (1.0 - forest_floor), water_mask, view_dir);
@@ -1101,7 +1210,7 @@ void main() {
 
     float rt_sh = sample_rt_sun_shadow(v_world_pos, final_n, light_dir);
     float sh_tot = mtn_shadow * cld_sh * canopy_parallax_vis * rt_sh;
-    float ao_eff = mix(cavity_ao, 1.0, water_mask);
+    float ao_eff = mix(cavity_ao * rock_cavity_ao, 1.0, water_mask);
 
     vec3 lit = base_col * (amb_col * ao_eff + sun_col * (ndl * sh_tot * ao_eff)) +
                sun_col * (ggx_s * ndl_raw * sh_tot * 0.65);

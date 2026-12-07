@@ -217,7 +217,8 @@ bool aircraft_catalog_check() {
                                "exterior_model=exterior.glb\ncockpit_model=cockpit.glb\n";
     const std::string v2_geometry = "left_tank_capacity_gal=13.2\nright_tank_capacity_gal=13.2\n"
         "oil_capacity_quarts=3.2\nmax_flaps_deg=38\nmax_flap_speed_kt=67\nparking_height_m=1.14\n"
-        "nose_gear_forward_m=1.31\nmain_gear_aft_m=0.31\nmain_gear_half_track_m=0.925\n";
+        "nose_gear_forward_m=1.31\nmain_gear_aft_m=0.31\nmain_gear_half_track_m=0.925\n"
+        "has_wipers=false\ncanopy_continuous=true\nstarts_cold_and_dark=true\nmaterial.SeatTrim=leather\n";
     if (!stage(installed, "legacy", common + "version=1\nid=legacy\nsystems_profile=c172s\n") ||
         !stage(user, "legacy-duplicate", common + "version=1\nid=Legacy\nsystems_profile=c172s\n") ||
         !stage(user, "valid-rotax", common + "version=2\nid=p2002_sierra\nsystems_profile=rotax_912_uls_v1\nmin_sim_version=0.3.0\n" + v2_geometry) ||
@@ -229,6 +230,8 @@ bool aircraft_catalog_check() {
     const auto &rotax = result.packages.back();
     return legacy.id == "legacy" && legacy.systems_profile == "single_piston_v1" &&
            rotax.id == "p2002_sierra" && rotax.uses_rotax_912() && rotax.bus_voltage == 14.0 &&
+           !rotax.has_wipers && rotax.canopy_continuous && rotax.starts_cold_and_dark &&
+           rotax.material_classes.count("SeatTrim") == 1 && rotax.material_classes.at("SeatTrim") == 0 &&
            rotax.min_sim_version == "0.3.0" &&
            rotax.max_flap_speed_kt == 67.0 && std::abs(rotax.parking.main_half_track_m - 0.925) < 1e-8;
 }
@@ -410,6 +413,20 @@ bool weather_input_checks(const PackReader &pack) {
         weather.sample_published_at(0.0, 0.0, 100.0)) return false;
     const auto off_grid = weather.sample_at(0.0, 0.0, 100.0, check_sun, 0.0);
     if (std::hypot(off_grid.wind_east_mps, off_grid.wind_north_mps) < 1.0) return false;
+
+    WeatherInitialCondition ic{};
+    ic.active = true;
+    ic.wind_dir_from_deg = 280.0f;
+    ic.wind_speed_mps = 15.0f;
+    ic.cloud_cov = 0.45f;
+    ic.cells.push_back(WeatherCellSeed{0.0f, 0.0f, 4000.0f, 25.0f, 0.90f, 4.5f, true});
+    weather.set_initial_condition(ic);
+    weather.update_field(check_sun, 1.0, true);
+    const auto forced_air = weather.sample_published_at(home->lat, home->lon, home->elev_m + 350.0);
+    if (weather.model_source() != WeatherSource::Manual || !forced_air ||
+        forced_air->precipitation_mm_hr < 8.0 || weather.max_domain_precip_mm_hr() < 10.0f)
+        return false;
+    weather.clear_initial_condition();
 
     weather.set_manual_weather_override(false);
     weather.update_field(check_sun, 30.0, true);

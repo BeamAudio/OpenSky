@@ -231,19 +231,31 @@ void main() {
         float dist_m = length(rel);
         if (dist_m < 1200.0) {
             float ao_occ = 0.0;
-            float rad_px = clamp(12.0 / max(1.0, sqrt(dist_m * 0.14)), 2.5, 14.0);
+            float rad_px = clamp(15.0 / max(1.0, sqrt(dist_m * 0.12)), 3.0, 18.0);
             vec2 texel = 1.0 / max(vec2(1.0), vec2(textureSize(u_scene_depth, 0)));
             float ang0 = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
-            for (int k = 0; k < 2; ++k) {
-                float a = ang0 + float(k) * 1.5707963;
-                vec2 offs = vec2(cos(a), sin(a)) * (rad_px * texel * (0.45 + 0.55 * float(k)));
-                float sd_pos = min(textureLod(u_scene_depth, clamp(v_uv + offs, vec2(0.001), vec2(0.999)), 0.0).r, d_here * 1.28);
-                float sd_neg = min(textureLod(u_scene_depth, clamp(v_uv - offs, vec2(0.001), vec2(0.999)), 0.0).r, d_here * 1.28);
+            for (int k = 0; k < 4; ++k) {
+                float a = ang0 + float(k) * 0.78539816;
+                vec2 offs = vec2(cos(a), sin(a)) * (rad_px * texel * (0.35 + 0.22 * float(k)));
+                float sd_pos = min(textureLod(u_scene_depth, clamp(v_uv + offs, vec2(0.001), vec2(0.999)), 0.0).r, d_here * 1.32);
+                float sd_neg = min(textureLod(u_scene_depth, clamp(v_uv - offs, vec2(0.001), vec2(0.999)), 0.0).r, d_here * 1.32);
                 float cav = max(0.0, 0.5 * (sd_pos + sd_neg) - d_here) / max(1e-5, d_here);
-                ao_occ += smoothstep(0.004, 0.08, cav);
+                ao_occ += smoothstep(0.003, 0.075, cav);
             }
-            float ao_f = 1.0 - clamp(ao_occ * 0.24, 0.0, 0.44) * (1.0 - smoothstep(450.0, 1200.0, dist_m));
-            scene *= mix(vec3(ao_f), vec3(0.84, 0.90, 1.0) * ao_f + vec3(0.16, 0.10, 0.0) * ao_f, 0.15);
+            float ao_f = 1.0 - clamp(ao_occ * 0.135, 0.0, 0.48) * (1.0 - smoothstep(450.0, 1200.0, dist_m));
+            // Short screen-space contact shadow march (< 280m) tightening curb/wheel/rock grounding
+            if (dist_m < 280.0 && u_sun_dir.y > 0.05) {
+                vec2 s_ray = normalize(u_sun_uv_vis.xy - v_uv + vec2(1e-5)) * (u_sun_uv_vis.z >= 0.0 ? 1.0 : -1.0);
+                float cs_occ = 0.0;
+                for (int s = 1; s <= 4; ++s) {
+                    vec2 suv = clamp(v_uv + s_ray * (texel * (2.5 * float(s))), vec2(0.001), vec2(0.999));
+                    float d_s = textureLod(u_scene_depth, suv, 0.0).r;
+                    float dd = (d_s - d_here) / max(1e-5, d_here);
+                    if (dd > 0.002 && dd < 0.045) cs_occ = max(cs_occ, smoothstep(0.002, 0.025, dd));
+                }
+                ao_f *= 1.0 - cs_occ * 0.18 * (1.0 - smoothstep(140.0, 280.0, dist_m));
+            }
+            scene *= mix(vec3(ao_f), vec3(0.84, 0.90, 1.0) * ao_f + vec3(0.16, 0.10, 0.0) * ao_f, 0.16);
         }
         vec2 world_en = u_cam_en + vec2(rel.x, -rel.z);
         float csh = cs_shadow(world_en, u_cam_alt_m + rel.y);
@@ -283,7 +295,7 @@ void main() {
                 decay *= 0.86;
             }
             float shaft_mask = smoothstep(0.55, 0.05, radius) * (1.0 - cld.a * 0.65);
-            hdr += u_haze_warm * (shaft * 0.014 * shaft_mask * u_sun_uv_vis.z * u_sun_uv_vis.w);
+            hdr += u_haze_warm * (shaft * 0.022 * shaft_mask * u_sun_uv_vis.z * u_sun_uv_vis.w);
         }
     }
 

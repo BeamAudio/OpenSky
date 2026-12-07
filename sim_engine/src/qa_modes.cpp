@@ -1367,6 +1367,12 @@ for (int w = 0; !win_.should_close() && (cfg_.promo_only || w < max_qa_warm); w+
     }
 }
 scenic_preparing_ = false;
+if (!cfg_.cockpit_qa) {
+    const int vg_q = ac_hud_.graphics_settings().vegetation_detail == 0
+        ? ((quality_ == 0) ? 0 : (quality_ == 1 ? 2 : 3))
+        : std::clamp(ac_hud_.graphics_settings().vegetation_detail - 1, 0, 3);
+    vegetation_.prepare_near(pack_, lat, lon, vg_q);
+}
 if (win_.should_close()) return;
 if (cfg_.promo_only) profiler_.set_scene(fname);
 const std::string p = save_capture ? cfg_.autotest_dir + "/" + fname : std::string{};

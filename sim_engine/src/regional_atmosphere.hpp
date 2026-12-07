@@ -286,6 +286,10 @@ public:
     // the advancing simulation clock in small 0.25 s steps.
     void configure_map_export(bool accelerated) { map_export_step_sec_ = accelerated ? 900.0f : 0.25f; }
     float map_export_step_sec() const { return map_export_step_sec_; }
+    void configure_timelapse(float step_sec) {
+        timelapse_step_sec_ = std::max(0.0f, step_sec);
+        synchronous_solver_ = timelapse_step_sec_ > 0.0f || solver_seed_.has_value();
+    }
     void request_outlook();
     void cancel_outlook();
     WeatherOutlook outlook() const;
@@ -526,6 +530,7 @@ private:
     std::optional<uint32_t> solver_seed_;
     bool synchronous_solver_ = false;
     float map_export_step_sec_ = 0.0f;
+    float timelapse_step_sec_ = 0.0f;
     std::string domain_id_, active_region_id_;
     WeatherOutlook outlook_; // guarded by weather_job_mtx_
     uint64_t outlook_request_id_ = 0;

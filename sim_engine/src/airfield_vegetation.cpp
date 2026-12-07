@@ -58,18 +58,17 @@ struct VegTierConfig {
 };
 
 VegTierConfig veg_tier_config(int veg_detail) {
-    // Eliminate sparse distant Tier-2 billboards across every preset; pack Tier 0+1 densely near
-    // the aircraft while cdlod_terrain renders a dense multi-scale canopy carpet out to the horizon.
+    // Focus real/proxy trees on the close low-altitude ring and dissolve seamlessly into deformed parallax terrain.
     if (veg_detail <= 0) {
-        return {440, 820, 0, 5.6f, 6.0f, 200, 15000, 0.0f, 360.0f, 760.0f, 0.0f, 380.0f, 720.0f, 360.0f, 660.0f, 750.0f, 180.0f, 120.0f};
+        return {300, 480, 0, 5.4f, 6.0f, 180, 9000, 0.0f, 280.0f, 460.0f, 0.0f, 280.0f, 460.0f, 260.0f, 480.0f, 520.0f, 150.0f, 95.0f};
     }
     if (veg_detail == 1) {
-        return {580, 1100, 0, 5.8f, 6.0f, 220, 22000, 0.0f, 500.0f, 1020.0f, 0.0f, 520.0f, 960.0f, 480.0f, 880.0f, 950.0f, 200.0f, 150.0f};
+        return {360, 580, 0, 5.4f, 6.0f, 200, 14000, 0.0f, 340.0f, 560.0f, 0.0f, 340.0f, 560.0f, 320.0f, 560.0f, 620.0f, 165.0f, 110.0f};
     }
     if (veg_detail == 2) {
-        return {720, 1380, 0, 5.4f, 5.8f, 240, 36000, 0.0f, 640.0f, 1280.0f, 0.0f, 660.0f, 1220.0f, 620.0f, 1150.0f, 1100.0f, 240.0f, 180.0f};
+        return {620, 940, 0, 4.6f, 4.8f, 340, 54000, 440.0f, 580.0f, 890.0f, 0.0f, 440.0f, 880.0f, 440.0f, 760.0f, 840.0f, 220.0f, 180.0f};
     }
-    return {880, 1750, 0, 5.2f, 5.4f, 280, 72000, 0.0f, 800.0f, 1650.0f, 0.0f, 820.0f, 1580.0f, 760.0f, 1480.0f, 1250.0f, 300.0f, 220.0f};
+    return {920, 1420, 0, 4.2f, 4.4f, 460, 96000, 680.0f, 860.0f, 1340.0f, 0.0f, 680.0f, 1320.0f, 580.0f, 1050.0f, 1120.0f, 270.0f, 250.0f};
 }
 
 int catalan_crown(double lat, double lon, float elevation, float north_drop, float pick) {
@@ -123,21 +122,23 @@ bool load_tree_glb_append(const std::string &path, std::vector<float> &verts,
         const cgltf_mesh &m = data->meshes[mi];
         for (size_t pi = 0; pi < m.primitives_count; ++pi) {
             const cgltf_primitive &pr = m.primitives[pi];
-            const cgltf_accessor *pos_a = nullptr, *nrm_a = nullptr, *uv_a = nullptr;
+            const cgltf_accessor *pos_a = nullptr, *nrm_a = nullptr, *uv_a = nullptr, *col_a = nullptr;
             for (size_t ai = 0; ai < pr.attributes_count; ++ai) {
                 if (pr.attributes[ai].type == cgltf_attribute_type_position) pos_a = pr.attributes[ai].data;
                 else if (pr.attributes[ai].type == cgltf_attribute_type_normal) nrm_a = pr.attributes[ai].data;
                 else if (pr.attributes[ai].type == cgltf_attribute_type_texcoord) uv_a = pr.attributes[ai].data;
+                else if (pr.attributes[ai].type == cgltf_attribute_type_color) col_a = pr.attributes[ai].data;
             }
             if (!pos_a) continue;
-            const uint32_t base_v = static_cast<uint32_t>(verts.size() / 8);
+            const uint32_t base_v = static_cast<uint32_t>(verts.size() / 12);
             const size_t vc = pos_a->count;
             for (size_t v = 0; v < vc; ++v) {
-                float p[3] = {0, 0, 0}, n[3] = {0, 1, 0}, t[2] = {0, 0};
+                float p[3] = {0, 0, 0}, n[3] = {0, 1, 0}, t[2] = {0, 0}, c[4] = {1, 1, 1, 1};
                 cgltf_accessor_read_float(pos_a, v, p, 3);
                 if (nrm_a) cgltf_accessor_read_float(nrm_a, v, n, 3);
                 if (uv_a) cgltf_accessor_read_float(uv_a, v, t, 2);
-                verts.insert(verts.end(), {p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1]});
+                if (col_a) cgltf_accessor_read_float(col_a, v, c, 4);
+                verts.insert(verts.end(), {p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], c[0], c[1], c[2], c[3]});
             }
             if (pr.indices) {
                 const size_t ic = pr.indices->count;
@@ -164,18 +165,178 @@ AirfieldVegetation::~AirfieldVegetation() {
     generation_.fetch_add(1, std::memory_order_acq_rel);
     cv_.notify_all();
     if (worker_.joinable()) worker_.join();
+    release_hq_resources();
     for (GLuint &b : ssbo_) { if (b) { glDeleteBuffers(1, &b); b = 0; } }
     for (GLuint &b : vol_idx_ssbo_) { if (b) { glDeleteBuffers(1, &b); b = 0; } }
     if (vao_) glDeleteVertexArrays(1, &vao_);
-    for (GLuint &b : tree3d_idx_ssbo_) { if (b) { glDeleteBuffers(1, &b); b = 0; } }
-    if (tree3d_ebo_) glDeleteBuffers(1, &tree3d_ebo_);
-    if (tree3d_vbo_) glDeleteBuffers(1, &tree3d_vbo_);
-    if (tree3d_vao_) glDeleteVertexArrays(1, &tree3d_vao_);
-    if (tree3d_prog_) glDeleteProgram(tree3d_prog_);
     if (leaf_albedo_) glDeleteTextures(1, &leaf_albedo_);
     if (leaf_normal_) glDeleteTextures(1, &leaf_normal_);
     if (bark_albedo_) glDeleteTextures(1, &bark_albedo_);
     if (prog_) glDeleteProgram(prog_);
+}
+
+GLuint AirfieldVegetation::load_bark_normal_tex(const std::string &bark_albedo_path) {
+    int w = 0, h = 0, ch = 0;
+    unsigned char *pix = stbi_load(bark_albedo_path.c_str(), &w, &h, &ch, 4);
+    if (!pix || w <= 0 || h <= 0) {
+        if (pix) stbi_image_free(pix);
+        return 0;
+    }
+    auto lum = [&](int x, int y) {
+        const int wx = (x % w + w) % w;
+        const int wy = (y % h + h) % h;
+        const unsigned char *p = &pix[(wy * w + wx) * 4];
+        return (0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2]) * (1.0f / 255.0f);
+    };
+    std::vector<unsigned char> nrm(static_cast<size_t>(w) * h * 4);
+    constexpr float kStrength = 2.8f;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const float gx = (lum(x + 1, y - 1) + 2.0f * lum(x + 1, y) + lum(x + 1, y + 1)) -
+                             (lum(x - 1, y - 1) + 2.0f * lum(x - 1, y) + lum(x - 1, y + 1));
+            const float gy = (lum(x - 1, y + 1) + 2.0f * lum(x, y + 1) + lum(x + 1, y + 1)) -
+                             (lum(x - 1, y - 1) + 2.0f * lum(x, y - 1) + lum(x + 1, y - 1));
+            const float dx = -gx * kStrength;
+            const float dy = -gy * kStrength;
+            const float inv = 1.0f / std::sqrt(dx * dx + dy * dy + 1.0f);
+            const size_t oi = (static_cast<size_t>(y) * w + x) * 4;
+            nrm[oi + 0] = static_cast<unsigned char>(std::clamp((dx * inv * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+            nrm[oi + 1] = static_cast<unsigned char>(std::clamp((dy * inv * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+            nrm[oi + 2] = static_cast<unsigned char>(std::clamp((inv * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+            nrm[oi + 3] = 255;
+        }
+    }
+    stbi_image_free(pix);
+    int mips = 1;
+    for (int m = std::max(w, h); m > 1; m >>= 1) ++mips;
+    GLuint tex = 0;
+    glCreateTextures(GL_TEXTURE_2D, 1, &tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTextureStorage2D(tex, mips, GL_RGBA8, w, h);
+    glTextureSubImage2D(tex, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, nrm.data());
+    glGenerateTextureMipmap(tex);
+    glTextureParameteri(tex, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTextureParameteri(tex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTextureParameteri(tex, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTextureParameteri(tex, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTextureParameterf(tex, GL_TEXTURE_MAX_ANISOTROPY, 4.0f);
+    return tex;
+}
+
+void AirfieldVegetation::release_hq_resources() {
+    for (GLuint &b : tree3d_idx_ssbo_) { if (b) { glDeleteBuffers(1, &b); b = 0; } }
+    if (tree3d_sh_idx_ssbo_[0]) {
+        for (GLuint &b : tree3d_sh_idx_ssbo_) { if (b) { glDeleteBuffers(1, &b); b = 0; } }
+    }
+    if (tree3d_ebo_) { glDeleteBuffers(1, &tree3d_ebo_); tree3d_ebo_ = 0; }
+    if (tree3d_vbo_) { glDeleteBuffers(1, &tree3d_vbo_); tree3d_vbo_ = 0; }
+    if (tree3d_vao_) { glDeleteVertexArrays(1, &tree3d_vao_); tree3d_vao_ = 0; }
+    if (tree3d_prog_) { glDeleteProgram(tree3d_prog_); tree3d_prog_ = 0; }
+    if (tree3d_sh_prog_) { glDeleteProgram(tree3d_sh_prog_); tree3d_sh_prog_ = 0; }
+    if (leaf_hq_albedo_) { glDeleteTextures(1, &leaf_hq_albedo_); leaf_hq_albedo_ = 0; }
+    if (leaf_hq_normal_) { glDeleteTextures(1, &leaf_hq_normal_); leaf_hq_normal_ = 0; }
+    if (bark_normal_) { glDeleteTextures(1, &bark_normal_); bark_normal_ = 0; }
+    tree3d_loaded_ = false;
+    hq_attempted_ = false;
+}
+
+void AirfieldVegetation::ensure_hq_resources() {
+    if (hq_attempted_ || assets_root_.empty() || shaders_root_.empty()) return;
+    hq_attempted_ = true;
+
+    leaf_hq_albedo_ = load_tex2d(assets_root_ + "/pbr/foliage_cluster_hq_albedo.png", true);
+    leaf_hq_normal_ = load_tex2d(assets_root_ + "/pbr/foliage_cluster_hq_normal.png", false);
+    bark_normal_ = load_bark_normal_tex(assets_root_ + "/pbr/bark_src_albedo.jpg");
+
+    tree3d_prog_ = compile_program_files(shaders_root_ + "/trees_3d.vert", shaders_root_ + "/trees_3d.frag");
+    if (tree3d_prog_) {
+        u3_vp_       = glGetUniformLocation(tree3d_prog_, "u_vp");
+        u3_cam_      = glGetUniformLocation(tree3d_prog_, "u_camera");
+        u3_time_     = glGetUniformLocation(tree3d_prog_, "u_sway_phase");
+        u3_wind_     = glGetUniformLocation(tree3d_prog_, "u_wind_en");
+        u3_batch_fade_ = glGetUniformLocation(tree3d_prog_, "u_batch_fade");
+        u3_base_     = glGetUniformLocation(tree3d_prog_, "u_base_offset");
+        u3_near_cut_ = glGetUniformLocation(tree3d_prog_, "u_near_cut_m");
+        u3_sun_      = glGetUniformLocation(tree3d_prog_, "u_sun");
+        u3_cool_     = glGetUniformLocation(tree3d_prog_, "u_haze_cool");
+        u3_warm_     = glGetUniformLocation(tree3d_prog_, "u_haze_warm");
+        u3_haze_     = glGetUniformLocation(tree3d_prog_, "u_haze_density");
+        u3_season_   = glGetUniformLocation(tree3d_prog_, "u_season");
+        u3_snowline_ = glGetUniformLocation(tree3d_prog_, "u_snowline_m");
+        u3_mb_       = glGetUniformLocation(tree3d_prog_, "u_mtn_bounds");
+        u3_f3_       = glGetUniformLocation(tree3d_prog_, "u_f3_traced_light");
+        u3_db_       = glGetUniformLocation(tree3d_prog_, "u_dem_bounds");
+        u3_dem_en_   = glGetUniformLocation(tree3d_prog_, "u_dem_enabled");
+        u3_cam_agl_  = glGetUniformLocation(tree3d_prog_, "u_cam_agl");
+        u3_veg_fade_ = glGetUniformLocation(tree3d_prog_, "u_veg_fade");
+        u3_tier_hi_  = glGetUniformLocation(tree3d_prog_, "u_tier_hi");
+        u3_sh_en_    = glGetUniformLocation(tree3d_prog_, "u_sun_shadow_enable");
+        u3_sh_vp_    = glGetUniformLocation(tree3d_prog_, "u_sun_shadow_vp");
+        u3_sh_b_     = glGetUniformLocation(tree3d_prog_, "u_sun_shadow_bounds");
+        u3_bark_nrm_en_ = glGetUniformLocation(tree3d_prog_, "u_bark_nrm_enabled");
+
+        tree3d_sh_prog_ = compile_program_files(shaders_root_ + "/trees_3d_shadow.vert",
+                                                shaders_root_ + "/trees_3d_shadow.frag");
+        if (tree3d_sh_prog_) {
+            u3s_vp_   = glGetUniformLocation(tree3d_sh_prog_, "u_vp");
+            u3s_cam_  = glGetUniformLocation(tree3d_sh_prog_, "u_camera");
+            u3s_time_ = glGetUniformLocation(tree3d_sh_prog_, "u_sway_phase");
+            u3s_wind_ = glGetUniformLocation(tree3d_sh_prog_, "u_wind_en");
+            u3s_base_ = glGetUniformLocation(tree3d_sh_prog_, "u_base_offset");
+            u3s_season_ = glGetUniformLocation(tree3d_sh_prog_, "u_season");
+        }
+
+        static const char *kTreeGlbs[kTree3dTypes] = {
+            "/models/vegetation/catalan_oak_3d.glb",
+            "/models/vegetation/catalan_stone_pine_3d.glb",
+            "/models/vegetation/catalan_conifer_3d.glb",
+            "/models/vegetation/catalan_plane_3d.glb",
+            "/models/vegetation/catalan_palm_3d.glb",
+            "/models/vegetation/catalan_willow_3d.glb",
+        };
+        std::vector<float> tverts;
+        std::vector<uint32_t> tidx;
+        bool ok3d = true;
+        for (int t = 0; t < kTree3dTypes; ++t) {
+            if (!load_tree_glb_append(assets_root_ + kTreeGlbs[t], tverts, tidx,
+                                      tree3d_meshes_[t].first_index, tree3d_meshes_[t].index_count)) {
+                ok3d = false;
+                break;
+            }
+        }
+        if (ok3d && !tverts.empty() && !tidx.empty()) {
+            glCreateVertexArrays(1, &tree3d_vao_);
+            glCreateBuffers(1, &tree3d_vbo_);
+            glCreateBuffers(1, &tree3d_ebo_);
+            glCreateBuffers(3, tree3d_idx_ssbo_);
+            glCreateBuffers(3, tree3d_sh_idx_ssbo_);
+            glNamedBufferStorage(tree3d_vbo_, static_cast<GLsizeiptr>(tverts.size() * sizeof(float)), tverts.data(), 0);
+            glNamedBufferStorage(tree3d_ebo_, static_cast<GLsizeiptr>(tidx.size() * sizeof(uint32_t)), tidx.data(), 0);
+            for (int i = 0; i < 3; ++i) {
+                glNamedBufferStorage(tree3d_idx_ssbo_[i], static_cast<GLsizeiptr>(max_instances * sizeof(uint32_t)),
+                                     nullptr, GL_DYNAMIC_STORAGE_BIT);
+                glNamedBufferStorage(tree3d_sh_idx_ssbo_[i], static_cast<GLsizeiptr>(max_instances * sizeof(uint32_t)),
+                                     nullptr, GL_DYNAMIC_STORAGE_BIT);
+            }
+            glVertexArrayVertexBuffer(tree3d_vao_, 0, tree3d_vbo_, 0, 12 * sizeof(float));
+            glVertexArrayElementBuffer(tree3d_vao_, tree3d_ebo_);
+            glEnableVertexArrayAttrib(tree3d_vao_, 0);
+            glVertexArrayAttribFormat(tree3d_vao_, 0, 3, GL_FLOAT, GL_FALSE, 0);
+            glVertexArrayAttribBinding(tree3d_vao_, 0, 0);
+            glEnableVertexArrayAttrib(tree3d_vao_, 1);
+            glVertexArrayAttribFormat(tree3d_vao_, 1, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float));
+            glVertexArrayAttribBinding(tree3d_vao_, 1, 0);
+            glEnableVertexArrayAttrib(tree3d_vao_, 2);
+            glVertexArrayAttribFormat(tree3d_vao_, 2, 2, GL_FLOAT, GL_FALSE, 6 * sizeof(float));
+            glVertexArrayAttribBinding(tree3d_vao_, 2, 0);
+            glEnableVertexArrayAttrib(tree3d_vao_, 3);
+            glVertexArrayAttribFormat(tree3d_vao_, 3, 4, GL_FLOAT, GL_FALSE, 8 * sizeof(float));
+            glVertexArrayAttribBinding(tree3d_vao_, 3, 0);
+            tree3d_loaded_ = true;
+        }
+    } else {
+        std::fprintf(stderr, "[VEG-3D] trees_3d shader unavailable; using volumetric fallback.\n");
+    }
 }
 
 GLuint AirfieldVegetation::load_tex2d(const std::string &path, bool srgb) {
@@ -204,6 +365,8 @@ GLuint AirfieldVegetation::load_tex2d(const std::string &path, bool srgb) {
 }
 
 bool AirfieldVegetation::init(const std::string &assets, const std::string &shaders) {
+    assets_root_ = assets;
+    shaders_root_ = shaders;
     prog_ = compile_program_files(shaders + "/airfield_trees.vert", shaders + "/airfield_trees.frag");
     if (!prog_) return false;
 
@@ -227,6 +390,9 @@ bool AirfieldVegetation::init(const std::string &assets, const std::string &shad
     u_dem_en_   = glGetUniformLocation(prog_, "u_dem_enabled");
     u_veg_fade_ = glGetUniformLocation(prog_, "u_veg_fade");
     u_tier_hi_  = glGetUniformLocation(prog_, "u_tier_hi");
+    u_sh_en_    = glGetUniformLocation(prog_, "u_sun_shadow_enable");
+    u_sh_vp_    = glGetUniformLocation(prog_, "u_sun_shadow_vp");
+    u_sh_b_     = glGetUniformLocation(prog_, "u_sun_shadow_bounds");
 
     leaf_albedo_ = load_tex2d(assets + "/pbr/foliage_cluster_albedo.png", true);
     leaf_normal_ = load_tex2d(assets + "/pbr/foliage_cluster_normal.png", false);
@@ -243,75 +409,6 @@ bool AirfieldVegetation::init(const std::string &assets, const std::string &shad
     for (int i = 0; i < 3; ++i) {
         glNamedBufferStorage(vol_idx_ssbo_[i], static_cast<GLsizeiptr>(sizeof(uint32_t) * max_instances),
                              nullptr, GL_DYNAMIC_STORAGE_BIT);
-    }
-
-    tree3d_prog_ = compile_program_files(shaders + "/trees_3d.vert", shaders + "/trees_3d.frag");
-    if (tree3d_prog_) {
-        u3_vp_       = glGetUniformLocation(tree3d_prog_, "u_vp");
-        u3_cam_      = glGetUniformLocation(tree3d_prog_, "u_camera");
-        u3_time_     = glGetUniformLocation(tree3d_prog_, "u_sway_phase");
-        u3_wind_     = glGetUniformLocation(tree3d_prog_, "u_wind_en");
-        u3_batch_fade_ = glGetUniformLocation(tree3d_prog_, "u_batch_fade");
-        u3_base_     = glGetUniformLocation(tree3d_prog_, "u_base_offset");
-        u3_near_cut_ = glGetUniformLocation(tree3d_prog_, "u_near_cut_m");
-        u3_sun_      = glGetUniformLocation(tree3d_prog_, "u_sun");
-        u3_cool_     = glGetUniformLocation(tree3d_prog_, "u_haze_cool");
-        u3_warm_     = glGetUniformLocation(tree3d_prog_, "u_haze_warm");
-        u3_haze_     = glGetUniformLocation(tree3d_prog_, "u_haze_density");
-        u3_season_   = glGetUniformLocation(tree3d_prog_, "u_season");
-        u3_snowline_ = glGetUniformLocation(tree3d_prog_, "u_snowline_m");
-        u3_mb_       = glGetUniformLocation(tree3d_prog_, "u_mtn_bounds");
-        u3_f3_       = glGetUniformLocation(tree3d_prog_, "u_f3_traced_light");
-        u3_db_       = glGetUniformLocation(tree3d_prog_, "u_dem_bounds");
-        u3_dem_en_   = glGetUniformLocation(tree3d_prog_, "u_dem_enabled");
-        u3_cam_agl_  = glGetUniformLocation(tree3d_prog_, "u_cam_agl");
-        u3_veg_fade_ = glGetUniformLocation(tree3d_prog_, "u_veg_fade");
-        u3_tier_hi_  = glGetUniformLocation(tree3d_prog_, "u_tier_hi");
-
-        static const char *kTreeGlbs[kTree3dTypes] = {
-            "/models/vegetation/catalan_oak_3d.glb",
-            "/models/vegetation/catalan_stone_pine_3d.glb",
-            "/models/vegetation/catalan_conifer_3d.glb",
-            "/models/vegetation/catalan_plane_3d.glb",
-            "/models/vegetation/catalan_palm_3d.glb",
-            "/models/vegetation/catalan_willow_3d.glb",
-        };
-        std::vector<float> tverts;
-        std::vector<uint32_t> tidx;
-        bool ok3d = true;
-        for (int t = 0; t < kTree3dTypes; ++t) {
-            if (!load_tree_glb_append(assets + kTreeGlbs[t], tverts, tidx,
-                                      tree3d_meshes_[t].first_index, tree3d_meshes_[t].index_count)) {
-                ok3d = false;
-                break;
-            }
-        }
-        if (ok3d && !tverts.empty() && !tidx.empty()) {
-            glCreateVertexArrays(1, &tree3d_vao_);
-            glCreateBuffers(1, &tree3d_vbo_);
-            glCreateBuffers(1, &tree3d_ebo_);
-            glCreateBuffers(3, tree3d_idx_ssbo_);
-            glNamedBufferStorage(tree3d_vbo_, static_cast<GLsizeiptr>(tverts.size() * sizeof(float)), tverts.data(), 0);
-            glNamedBufferStorage(tree3d_ebo_, static_cast<GLsizeiptr>(tidx.size() * sizeof(uint32_t)), tidx.data(), 0);
-            for (int i = 0; i < 3; ++i) {
-                glNamedBufferStorage(tree3d_idx_ssbo_[i], static_cast<GLsizeiptr>(max_instances * sizeof(uint32_t)),
-                                     nullptr, GL_DYNAMIC_STORAGE_BIT);
-            }
-            glVertexArrayVertexBuffer(tree3d_vao_, 0, tree3d_vbo_, 0, 8 * sizeof(float));
-            glVertexArrayElementBuffer(tree3d_vao_, tree3d_ebo_);
-            glEnableVertexArrayAttrib(tree3d_vao_, 0);
-            glVertexArrayAttribFormat(tree3d_vao_, 0, 3, GL_FLOAT, GL_FALSE, 0);
-            glVertexArrayAttribBinding(tree3d_vao_, 0, 0);
-            glEnableVertexArrayAttrib(tree3d_vao_, 1);
-            glVertexArrayAttribFormat(tree3d_vao_, 1, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float));
-            glVertexArrayAttribBinding(tree3d_vao_, 1, 0);
-            glEnableVertexArrayAttrib(tree3d_vao_, 2);
-            glVertexArrayAttribFormat(tree3d_vao_, 2, 2, GL_FLOAT, GL_FALSE, 6 * sizeof(float));
-            glVertexArrayAttribBinding(tree3d_vao_, 2, 0);
-            tree3d_loaded_ = true;
-        }
-    } else {
-        std::fprintf(stderr, "[VEG-3D] trees_3d shader unavailable; using volumetric fallback.\n");
     }
 
     stop_ = false;
@@ -383,7 +480,8 @@ void AirfieldVegetation::worker_loop() {
     }
 }
 
-void AirfieldVegetation::prepare(const PackReader &pack, const AirportInfo &airport, int veg_detail) {
+void AirfieldVegetation::prepare_near(const PackReader &pack, double lat_deg, double lon_deg, int veg_detail,
+                                        const char *label) {
     generation_.fetch_add(1, std::memory_order_acq_rel);
     {
         std::unique_lock<std::mutex> lk(mtx_);
@@ -392,7 +490,11 @@ void AirfieldVegetation::prepare(const PackReader &pack, const AirportInfo &airp
         cv_.wait(lk, [&]() { return !job_running_; });
     }
     const auto frame = pack.world_frame();
-    if (frame) prepare_at(pack, *frame, airport.lat, airport.lon, veg_detail, airport.id.c_str(), nullptr, 0);
+    if (frame) prepare_at(pack, *frame, lat_deg, lon_deg, veg_detail, label, nullptr, 0);
+}
+
+void AirfieldVegetation::prepare(const PackReader &pack, const AirportInfo &airport, int veg_detail) {
+    prepare_near(pack, airport.lat, airport.lon, veg_detail, airport.id.c_str());
 }
 
 void AirfieldVegetation::update_around(const PackReader &pack, double lat_deg, double lon_deg, float agl,
@@ -542,14 +644,14 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
                     g_n = static_cast<float>(pack.sample_elevation(lat + dlat_45, lon));
                     const float g_s = static_cast<float>(pack.sample_elevation(lat - dlat_45, lon));
                     const float slope = std::hypot(g_e - g_w, g_n - g_s) / 9.0f;
-                    if (slope > 1.05f) continue;
+                    if (slope > (veg_detail >= 2 ? 1.42f : 1.05f)) continue;
                     const float g_min = std::min({ground, g_e, g_w, g_n, g_s});
                     base_y = std::max(ground - 2.0f, std::min(ground - 0.28f, 0.55f * ground + 0.45f * g_min - 0.16f));
                 } else if (tier == 1) {
                     const float g_e = static_cast<float>(pack.sample_elevation(lat, lon + dlon_45));
                     g_n = static_cast<float>(pack.sample_elevation(lat + dlat_45, lon));
                     const float slope = std::hypot(g_e - ground, g_n - ground) / 4.5f;
-                    if (slope > 1.15f) continue;
+                    if (slope > (veg_detail >= 2 ? 1.50f : 1.15f)) continue;
                     base_y = ground - 0.45f;
                 }
 
@@ -635,7 +737,7 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
             const float g_n = static_cast<float>(pack.sample_elevation(lat + dlat_45, lon));
             const float g_s = static_cast<float>(pack.sample_elevation(lat - dlat_45, lon));
             const float slope = std::hypot(g_e - g_w, g_n - g_s) / 9.0f;
-            if (slope > 1.20f) continue;
+            if (slope > (veg_detail >= 2 ? 1.50f : 1.20f)) continue;
 
             const Vec3 pnoa = pack.sample_imagery_rgb(lat, lon, veg_detail >= 2);
             if (veg_z > 0 && veg_z <= 13) {
@@ -710,12 +812,85 @@ void AirfieldVegetation::prepare_at(const PackReader &pack, const PackReader::Wo
     }
 }
 
+void AirfieldVegetation::draw_shadow_casters(const Mat4 &light_vp, Vec3 camera_enu,
+                                             Vec3 sun_center_rel, float sun_rad_m,
+                                             float agl, float sway_phase, Vec2 wind_en, int veg_detail, int season) {
+    if (veg_detail < 2) return;
+    const VegTierConfig cfg = veg_tier_config(veg_detail);
+    if (!prog_ || count_ <= 0 || agl > cfg.agl_hi + 20.0f) return;
+    ensure_hq_resources();
+    if (!tree3d_sh_prog_ || !tree3d_loaded_ || !tree3d_vao_ || !tree3d_sh_idx_ssbo_[0]) return;
+
+    const float near_hi2 = (cfg.near_cut + 25.0f) * (cfg.near_cut + 25.0f);
+    const float sh_ctr_e = camera_enu.x + sun_center_rel.x;
+    const float sh_ctr_n = camera_enu.z - sun_center_rel.z;
+    const float sh_lim2 = (sun_rad_m + 18.0f) * (sun_rad_m + 18.0f);
+
+    for (auto &b : tree3d_sh_buckets_) b.clear();
+    const int n_avail = std::min(count_, static_cast<int>(active_trees_.size()));
+    for (int i = 0; i < n_avail; ++i) {
+        const TreeVolGpu &t = active_trees_[i];
+        const float se = t.east - sh_ctr_e;
+        const float sn = t.north - sh_ctr_n;
+        if (se * se + sn * sn > sh_lim2) continue;
+        const float dx = t.east - camera_enu.x;
+        const float dy = t.ground_y - camera_enu.y;
+        const float dz = t.north - camera_enu.z;
+        if (dx * dx + dy * dy + dz * dz > near_hi2) continue;
+        const int sp = static_cast<int>(std::floor(t.species_seed)) % 16;
+        if (sp == 3 || sp == 11) continue;
+        int archetype = 0;
+        if (sp == 8) archetype = 1;
+        else if (sp == 1 || sp == 6 || sp == 7) archetype = 2;
+        else if (sp == 4 || sp == 5 || sp == 13) archetype = 3;
+        else if (sp == 12) archetype = 4;
+        else if (sp == 2 || sp == 10) archetype = 5;
+        tree3d_sh_buckets_[archetype].push_back(static_cast<uint32_t>(i));
+    }
+
+    tree3d_sh_flat_idx_.clear();
+    for (int t = 0; t < kTree3dTypes; ++t) {
+        tree3d_sh_flat_idx_.insert(tree3d_sh_flat_idx_.end(), tree3d_sh_buckets_[t].begin(), tree3d_sh_buckets_[t].end());
+    }
+    if (tree3d_sh_flat_idx_.empty()) return;
+
+    sh_ring_ = (sh_ring_ + 1) % 3;
+    glNamedBufferSubData(tree3d_sh_idx_ssbo_[sh_ring_], 0,
+                         static_cast<GLsizeiptr>(tree3d_sh_flat_idx_.size() * sizeof(uint32_t)),
+                         tree3d_sh_flat_idx_.data());
+    glDisable(GL_CULL_FACE);
+    glBindTextureUnit(0, leaf_hq_albedo_ ? leaf_hq_albedo_ : leaf_albedo_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, ssbo_[active_ssbo_]);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, tree3d_sh_idx_ssbo_[sh_ring_]);
+    glUseProgram(tree3d_sh_prog_);
+    glUniformMatrix4fv(u3s_vp_, 1, GL_FALSE, light_vp.m);
+    glUniform3f(u3s_cam_, camera_enu.x, camera_enu.y, camera_enu.z);
+    glUniform1f(u3s_time_, sway_phase);
+    glUniform2f(u3s_wind_, wind_en.x, wind_en.y);
+    if (u3s_season_ >= 0) glUniform1i(u3s_season_, std::clamp(season, 0, 3));
+    glBindVertexArray(tree3d_vao_);
+    int offset = 0;
+    for (int t = 0; t < kTree3dTypes; ++t) {
+        const int cnt = static_cast<int>(tree3d_sh_buckets_[t].size());
+        if (cnt > 0 && tree3d_meshes_[t].index_count > 0) {
+            glUniform1i(u3s_base_, offset);
+            glDrawElementsInstanced(GL_TRIANGLES, static_cast<GLsizei>(tree3d_meshes_[t].index_count),
+                                    GL_UNSIGNED_INT,
+                                    reinterpret_cast<const void *>(static_cast<size_t>(tree3d_meshes_[t].first_index) * sizeof(uint32_t)),
+                                    cnt);
+            offset += cnt;
+        }
+    }
+    glBindVertexArray(0);
+}
+
 void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereState &atmo,
                               float agl, float sway_phase, double transition_time, Vec2 wind_en, int season, float snowline_m,
                               int veg_detail, float density_scale,
                               GLuint mtn_gi_tex, Vec4 mtn_gi_bounds,
                               GLuint dem_tex, const Vec4 &dem_bounds,
-                              const Frustum *frustum) {
+                              const Frustum *frustum,
+                              GLuint sun_sh_tex, const Mat4 *sun_sh_vp, Vec4 sun_sh_bounds) {
     {
         std::lock_guard<std::mutex> lk(mtx_);
         if (ready_upload_ && (transition_time - batch_fade_start_ >= kBatchFadeSeconds)) {
@@ -770,6 +945,8 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
             active_trees_ = std::move(upload);
         }
     }
+    if (veg_detail >= 2) ensure_hq_resources();
+    else release_hq_resources();
     const VegTierConfig cfg = veg_tier_config(veg_detail);
     const float batch_fade = static_cast<float>(std::clamp((transition_time - batch_fade_start_) / kBatchFadeSeconds, 0.0, 1.0));
     const int retiring = batch_fade < 1.0f ? static_cast<int>(active_trees_.size()) - count_ : 0;
@@ -788,19 +965,23 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
     frame_ring_ = (frame_ring_ + 1) % 3;
 
     glDisable(GL_CULL_FACE);
-    glBindTextureUnit(0, leaf_albedo_);
-    glBindTextureUnit(1, leaf_normal_);
+    const bool use_hq_atlas = (veg_detail >= 2 && leaf_hq_albedo_ && leaf_hq_normal_);
+    glBindTextureUnit(0, use_hq_atlas ? leaf_hq_albedo_ : leaf_albedo_);
+    glBindTextureUnit(1, use_hq_atlas ? leaf_hq_normal_ : leaf_normal_);
     glBindTextureUnit(2, bark_albedo_);
     if (mtn_gi_tex) glBindTextureUnit(3, mtn_gi_tex);
-    // F3-only near-ground traced lighting: DEM at unit 5 (units 0-3 = foliage/bark/mtn GI).
+    if (veg_detail >= 2 && bark_normal_) glBindTextureUnit(4, bark_normal_);
+    // F3-only near-ground traced lighting: DEM at unit 5 (units 0-4 = foliage/bark/mtn GI).
     // Do not touch unit 5 on F1/F2 so other passes' bindings are left alone.
     if (dem_tex) glBindTextureUnit(5, dem_tex);
+    const bool use_rt_sh = (veg_detail >= 2 && sun_sh_tex != 0 && sun_sh_vp != nullptr && sun_sh_bounds.w > 0.5f);
+    if (use_rt_sh) glBindTextureUnit(6, sun_sh_tex);
     const int f3_traced = (veg_detail >= 3 && dem_tex != 0) ? 1 : 0;
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, ssbo_[active_ssbo_]);
 
     // Single CPU pass: distance + frustum cull into 3D GLB buckets & volumetric/impostor index list.
     const float near_cut = cfg.near_cut;
-    const bool do_3d = (near_cut > 1.0f && tree3d_prog_ && tree3d_loaded_);
+    const bool do_3d = (veg_detail >= 2 && near_cut > 1.0f && tree3d_prog_ && tree3d_loaded_);
     if (do_3d) {
         for (auto &b : tree3d_buckets_) b.clear();
     }
@@ -808,7 +989,7 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
     const int n_current = std::min(draw_count, count_);
     const int n_avail = n_current + retiring;
     const float near_hi2 = (near_cut + 25.0f) * (near_cut + 25.0f);
-    const float near_lo2 = (near_cut > 30.0f) ? (near_cut - 30.0f) * (near_cut - 30.0f) : 0.0f;
+    const float near_lo2 = (near_cut > 125.0f) ? (near_cut - 115.0f) * (near_cut - 115.0f) : 0.0f;
     for (int draw_i = 0; draw_i < n_avail; ++draw_i) {
         const int i = draw_i < n_current ? draw_i : count_ + draw_i - n_current;
         const TreeVolGpu &t = active_trees_[i];
@@ -828,8 +1009,8 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
         s_frac -= std::floor(s_frac);
         const float keep_u = std::clamp(s_frac * 0.68f + macro_u * 0.22f + h_bias, 0.0f, 1.0f);
         const float t_max = (tier == 0) ? cfg.tier_hi0 : (tier == 1 ? cfg.tier_hi1 : cfg.tier_hi2);
-        const float t_min = (tier == 0) ? cfg.tier_hi0 * 0.45f : (tier == 1 ? cfg.tier_hi0 * 0.75f : cfg.tier_hi1 * 0.75f);
-        const float fade_span = std::clamp((t_max - t_min) * 0.42f, 180.0f, 1600.0f);
+        const float t_min = (tier == 0) ? cfg.tier_hi0 * 0.60f : (tier == 1 ? cfg.tier_hi0 * 0.85f : cfg.tier_hi1 * 0.82f);
+        const float fade_span = std::clamp((t_max - t_min) * 0.45f, 180.0f, 1600.0f);
         const float tree_hi = (t_min + fade_span) + (t_max - (t_min + fade_span)) * keep_u;
         const float tree_max_d = tree_hi + 20.0f;
         if (dist2 > tree_max_d * tree_max_d) continue;
@@ -890,6 +1071,12 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
             if (u3_cam_agl_ >= 0) glUniform1f(u3_cam_agl_, agl);
             if (u3_veg_fade_ >= 0) glUniform4f(u3_veg_fade_, vfade.x, vfade.y, vfade.z, vfade.w);
             if (u3_tier_hi_ >= 0) glUniform3f(u3_tier_hi_, cfg.tier_hi0, cfg.tier_hi1, cfg.tier_hi2);
+            if (u3_bark_nrm_en_ >= 0) glUniform1i(u3_bark_nrm_en_, bark_normal_ ? 1 : 0);
+            if (u3_sh_en_ >= 0) glUniform1i(u3_sh_en_, use_rt_sh ? 1 : 0);
+            if (use_rt_sh) {
+                if (u3_sh_vp_ >= 0) glUniformMatrix4fv(u3_sh_vp_, 1, GL_FALSE, sun_sh_vp->m);
+                if (u3_sh_b_ >= 0) glUniform4f(u3_sh_b_, sun_sh_bounds.x, sun_sh_bounds.y, sun_sh_bounds.z, sun_sh_bounds.w);
+            }
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, tree3d_idx_ssbo_[frame_ring_]);
             glBindVertexArray(tree3d_vao_);
             int offset = 0;
@@ -932,6 +1119,11 @@ void AirfieldVegetation::draw(const Mat4 &vp, Vec3 camera_enu, const AtmosphereS
         if (u_db_ >= 0) glUniform4f(u_db_, dem_bounds.x, dem_bounds.y, dem_bounds.z, dem_bounds.w);
         if (u_veg_fade_ >= 0) glUniform4f(u_veg_fade_, vfade.x, vfade.y, vfade.z, vfade.w);
         if (u_tier_hi_ >= 0) glUniform3f(u_tier_hi_, cfg.tier_hi0, cfg.tier_hi1, cfg.tier_hi2);
+        if (u_sh_en_ >= 0) glUniform1i(u_sh_en_, use_rt_sh ? 1 : 0);
+        if (use_rt_sh) {
+            if (u_sh_vp_ >= 0) glUniformMatrix4fv(u_sh_vp_, 1, GL_FALSE, sun_sh_vp->m);
+            if (u_sh_b_ >= 0) glUniform4f(u_sh_b_, sun_sh_bounds.x, sun_sh_bounds.y, sun_sh_bounds.z, sun_sh_bounds.w);
+        }
 
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, vol_idx_ssbo_[frame_ring_]);
         // 1 single instanced draw call: 4 verts (2 tris) per visible volumetric/impostor tree!

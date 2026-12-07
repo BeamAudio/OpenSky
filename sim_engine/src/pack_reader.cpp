@@ -2520,6 +2520,8 @@ void PackReader::fill_page_data(
     const int inner_n = height_n - 2;
     const double h_step = span_m / static_cast<double>(std::max(1, inner_n - 1));
     out_height.resize(static_cast<size_t>(height_n) * height_n);
+    thread_local std::vector<float> raw_height;
+    raw_height.resize(static_cast<size_t>(height_n) * height_n);
     {
         uint64_t z_key[24];
         std::shared_ptr<DecodedElevTile> z_tile[24];
@@ -2556,6 +2558,7 @@ void PackReader::fill_page_data(
                     val = a * static_cast<float>(1.0 - dy) + b * static_cast<float>(dy);
                     break;
                 }
+                raw_height[j * height_n + i] = val;
                 // Clamp submarine Terrarium bathymetry (<0 m) to sea level so coastal airfields never drop into ocean trenches.
                 out_height[j * height_n + i] = std::max(0.0f, val);
             }
@@ -2781,8 +2784,26 @@ void PackReader::fill_page_data(
         return a * (1.0f - dy) + b * dy;
     };
 
+    auto raw_h_at = [&](float u01, float v01) -> float {
+        float fx = 1.0f + u01 * static_cast<float>(inner_n - 1);
+        float fy = 1.0f + v01 * static_cast<float>(inner_n - 1);
+        int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, height_n - 2);
+        int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, height_n - 2);
+        float dx = fx - x0, dy = fy - y0;
+        float a = raw_height[y0 * height_n + x0] * (1.0f - dx) + raw_height[y0 * height_n + x0 + 1] * dx;
+        float b = raw_height[(y0 + 1) * height_n + x0] * (1.0f - dx) + raw_height[(y0 + 1) * height_n + x0 + 1] * dx;
+        return a * (1.0f - dy) + b * dy;
+    };
+
     out_norm_ao_rgba.resize(static_cast<size_t>(aux_res) * aux_res * 4);
     out_surf_rgba.resize(static_cast<size_t>(aux_res) * aux_res * 4);
+    thread_local std::vector<float> aux_hc, aux_sl;
+    thread_local std::vector<uint8_t> aux_seed;
+    const size_t aux_n = static_cast<size_t>(aux_res) * aux_res;
+    aux_hc.resize(aux_n);
+    aux_sl.resize(aux_n);
+    aux_seed.assign(aux_n, 0);
+    bool any_coastal = false;
 
     // 5. PMRF OSM Building Footprints -> surface_tex.a
     std::vector<uint8_t> bldg_alpha;
@@ -2825,13 +2846,44 @@ void PackReader::fill_page_data(
             float curv = (hc - avg_nb) / std::max(1.5f, aux_step_m * 0.22f);
             float cav_ao = std::clamp(0.55f + curv * 0.42f, 0.05f, 1.0f);
 
-            size_t di = (static_cast<size_t>(j) * aux_res + i) * 4;
-            size_t si = (static_cast<size_t>(j) * aux_res + i) * 3;
+            size_t idx_aux = static_cast<size_t>(j) * aux_res + i;
+            size_t di = idx_aux * 4;
+            size_t si = idx_aux * 3;
             float f_raw = raw_vegetation[si + 0] * (1.0f / 255.0f);
-            if (!vegetation_exclusions.empty() && vegetation_exclusions[static_cast<size_t>(j) * aux_res + i]) f_raw = 0.0f;
+            if (!vegetation_exclusions.empty() && vegetation_exclusions[idx_aux]) f_raw = 0.0f;
             float w_raw = raw_surf[si + 2] * (1.0f / 255.0f);
             float sl = std::hypot(gx, gy);
-            w_raw *= (1.0f - smoothstep_f(0.16f, 0.34f, sl));
+            w_raw *= (1.0f - smoothstep_f(0.24f, 0.46f, sl));
+            const float raw_h = raw_h_at(u01, v01);
+            const uint8_t bldg_a = bldg_alpha[idx_aux];
+            aux_hc[idx_aux] = hc;
+            aux_sl[idx_aux] = sl;
+            if (hc <= 0.20f) any_coastal = true;
+            const int oi = std::clamp(i * (ortho_res - 1) / std::max(1, aux_res - 1), 0, ortho_res - 1);
+            const int oj = std::clamp(j * (ortho_res - 1) / std::max(1, aux_res - 1), 0, ortho_res - 1);
+            const size_t osc = (static_cast<size_t>(oj) * ortho_res + oi) * 3;
+            const float or_f = rr[osc + 0] * (1.0f / 255.0f);
+            const float og_f = rr[osc + 1] * (1.0f / 255.0f);
+            const float ob_f = rr[osc + 2] * (1.0f / 255.0f);
+            const float o_luma = 0.299f * or_f + 0.587f * og_f + 0.114f * ob_f;
+            const bool is_veg_rgb_aux = (hc <= 0.15f)
+                ? (og_f > or_f + 0.032f && og_f > ob_f + 0.062f && o_luma > 0.16f)
+                : (og_f > or_f + 0.012f && og_f > ob_f + 0.020f);
+            const bool warm_dry_sand = (or_f - og_f > 0.045f && or_f - ob_f > 0.12f && o_luma > 0.24f);
+            const bool not_crop_or_soil = !is_veg_rgb_aux && !(og_f > ob_f + 0.045f && og_f > or_f + 0.02f) &&
+                                          !(hc > 0.15f ? (or_f > ob_f + 0.060f) : warm_dry_sand);
+            if (raw_h <= -0.02f && sl < 0.08f && bldg_a == 0 && (f_raw < 0.05f || hc <= 0.06f) && not_crop_or_soil) {
+                w_raw = 1.0f;
+            }
+            if ((w_raw >= 0.40f && hc <= 0.20f) ||
+                (hc <= 0.045f && sl <= 0.028f && bldg_a == 0 && (f_raw < 0.06f || (f_raw < 0.35f && !is_veg_rgb_aux)) &&
+                 !warm_dry_sand && !is_veg_rgb_aux && ob_f >= or_f * 0.72f)) {
+                aux_seed[idx_aux] = 2; // water seed
+            } else if (hc <= 0.12f && sl <= 0.048f && bldg_a == 0 && (f_raw < 0.08f || (hc <= 0.06f && sl <= 0.035f && f_raw < 0.38f && !is_veg_rgb_aux)) &&
+                       (hc <= 0.045f ? (!is_veg_rgb_aux && !warm_dry_sand)
+                                     : ob_f >= or_f * 0.78f)) {
+                aux_seed[idx_aux] = 1; // floodable shallow shoreline
+            }
 
             // Pre-bake 50km planetary 10-TOD horizon shadow + local cliff shadow + UNIVERSAL populated-zone 10-TOD shadows!
             float occ = 1.0f - sample_global_shadow(frame, east_m, north_m, phase10);
@@ -2889,6 +2941,106 @@ void PackReader::fill_page_data(
             out_surf_rgba[di + 1] = static_cast<uint8_t>(std::clamp((1.0f - occ) * 255.0f, 0.0f, 255.0f));
             out_surf_rgba[di + 2] = static_cast<uint8_t>(std::clamp(w_raw * 255.0f, 0.0f, 255.0f));
             out_surf_rgba[di + 3] = bldg_alpha[static_cast<size_t>(j) * aux_res + i];
+        }
+    }
+    // Extend coastal water cleanly across shallow sandbars/coves right up to shoreline terrain.
+    if (any_coastal) {
+        thread_local std::vector<int> bfs_q;
+        bfs_q.clear();
+        for (size_t k = 0; k < aux_n; ++k) {
+            if (aux_seed[k] == 2) bfs_q.push_back(static_cast<int>(k));
+        }
+        size_t head = 0;
+        while (head < bfs_q.size()) {
+            const int cur = bfs_q[head++];
+            const int cx = cur % aux_res;
+            const int cy = cur / aux_res;
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (dx == 0 && dy == 0) continue;
+                    const int nx = cx + dx, ny = cy + dy;
+                    if (nx < 0 || ny < 0 || nx >= aux_res || ny >= aux_res) continue;
+                    const size_t nidx = static_cast<size_t>(ny) * aux_res + nx;
+                    if (aux_seed[nidx] != 1) continue;
+                    aux_seed[nidx] = 2;
+                    bfs_q.push_back(static_cast<int>(nidx));
+                }
+            }
+        }
+        for (int idx : bfs_q) {
+            const size_t di = static_cast<size_t>(idx) * 4;
+            const uint8_t target = aux_hc[idx] <= 0.03f ? 245 : 210;
+            if (out_surf_rgba[di + 2] < target) out_surf_rgba[di + 2] = target;
+            out_surf_rgba[di + 0] = 0;
+        }
+    }
+
+    // 6. Populate crisp full-res 512x512 water/shore mask in ortho.a (zero extra VRAM, piggybacks on BC7 RGBA)
+    if (ortho_res > 1 && aux_res > 1) {
+        const float aux_scale = static_cast<float>(aux_res - 1) / static_cast<float>(ortho_res - 1);
+        for (int j = 0; j < ortho_res; ++j) {
+            const float fy = static_cast<float>(j) * aux_scale;
+            const int y0 = std::min(aux_res - 2, static_cast<int>(fy));
+            const float dy = fy - y0;
+            const int jc = j * ortho_res;
+            for (int i = 0; i < ortho_res; ++i) {
+                const float fx = static_cast<float>(i) * aux_scale;
+                const int x0 = std::min(aux_res - 2, static_cast<int>(fx));
+                const float dx = fx - x0;
+                const float w00 = (1.0f - dx) * (1.0f - dy), w10 = dx * (1.0f - dy);
+                const float w01 = (1.0f - dx) * dy, w11 = dx * dy;
+                const size_t a00 = static_cast<size_t>(y0) * aux_res + x0;
+                const size_t a10 = a00 + 1, a01 = a00 + aux_res, a11 = a01 + 1;
+
+                auto bilerp_u8 = [&](size_t ch) -> float {
+                    return (out_surf_rgba[a00 * 4 + ch] * w00 + out_surf_rgba[a10 * 4 + ch] * w10 +
+                            out_surf_rgba[a01 * 4 + ch] * w01 + out_surf_rgba[a11 * 4 + ch] * w11) * (1.0f / 255.0f);
+                };
+                const float f_prior = bilerp_u8(0);
+                const float w_prior = bilerp_u8(2);
+                const float b_prior = bilerp_u8(3);
+                const float hc_p = aux_hc[a00] * w00 + aux_hc[a10] * w10 + aux_hc[a01] * w01 + aux_hc[a11] * w11;
+                const float sl_p = aux_sl[a00] * w00 + aux_sl[a10] * w10 + aux_sl[a01] * w01 + aux_sl[a11] * w11;
+
+                const size_t sc = static_cast<size_t>(jc + i) * 3;
+                const float r = rr[sc + 0] * (1.0f / 255.0f);
+                const float g = rr[sc + 1] * (1.0f / 255.0f);
+                const float b = rr[sc + 2] * (1.0f / 255.0f);
+                const float luma = 0.299f * r + 0.587f * g + 0.114f * b;
+
+                const bool is_veg_rgb = (hc_p <= 0.20f)
+                    ? (g > r + 0.032f && g > b + 0.062f && luma > 0.16f)
+                    : (g > r + 0.008f && g > b + 0.015f);
+                const bool is_warm_beach = (r - g > 0.045f && r - b > 0.12f && luma > 0.24f);
+                const bool is_dry_bar = (luma > 0.18f && r > b + 0.030f);
+                const bool is_blue_water = (b > r + 0.018f && (g - b) < 0.026f && luma < 0.50f && !is_veg_rgb);
+                const bool is_dark_chan = (luma < 0.13f && b >= r * 0.98f && g <= r + 0.012f && !is_veg_rgb &&
+                                           (hc_p <= 0.20f || w_prior >= 0.74f));
+                const bool is_coastal_reef = (hc_p <= 0.10f && sl_p <= 0.045f && b_prior < 0.08f && f_prior < 0.35f &&
+                                              !is_veg_rgb && !is_warm_beach);
+
+                float w_px = w_prior;
+                if (hc_p <= 0.08f && sl_p <= 0.045f && (w_prior >= 0.38f || is_coastal_reef) && !is_veg_rgb &&
+                    !is_warm_beach) {
+                    // Preserve open sea continuity over shallow kelp reefs and glare patches without flooding golden beaches.
+                    w_px = std::max(w_prior, 0.90f);
+                } else if (hc_p > 0.6f) {
+                    if (f_prior > 0.10f || sl_p > 0.12f) {
+                        w_px *= (1.0f - smoothstep_f(0.08f, 0.24f, f_prior)) *
+                                (1.0f - smoothstep_f(0.10f, 0.20f, sl_p));
+                    }
+                    if ((is_veg_rgb || is_dry_bar) && !(w_prior >= 0.94f && !is_veg_rgb)) {
+                        w_px *= 0.14f;
+                    } else if (w_prior >= 0.70f && b_prior < 0.20f && is_dark_chan && f_prior < 0.12f && sl_p <= 0.12f) {
+                        w_px = std::max(w_px, 0.92f);
+                    } else if (w_prior >= 0.18f && w_prior < 0.92f && b_prior < 0.20f && is_blue_water &&
+                               f_prior < 0.12f && sl_p <= 0.12f) {
+                        w_px = std::max(w_px, smoothstep_f(0.18f, 0.34f, w_prior) * 0.92f);
+                    }
+                }
+                oo[static_cast<size_t>(jc + i) * 4 + 3] =
+                    static_cast<uint8_t>(std::clamp(w_px * 255.0f + 0.5f, 0.0f, 255.0f));
+            }
         }
     }
 }

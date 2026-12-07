@@ -93,7 +93,7 @@ void main() {
     // Ultra carries a cheap macro-canopy silhouette to the geometric horizon.
     // Other tiers keep the original 24 km vertex-work bound for the iGPU path.
     float horizon_range = clamp(sqrt(max(u_cam_alt_m, 100.0) * 12756274.0), 80000.0, 180000.0);
-    float canopy_range = (u_veg_detail >= 3) ? horizon_range : 24000.0;
+    float canopy_range = (u_veg_detail >= 3) ? horizon_range : (u_veg_detail == 2 ? 36000.0 : 24000.0);
     if (est_dist < canopy_range) {
         // Drape the existing orthophoto over the LiDAR canopy. Use the same
         // parent/child morph as the DEM so the canopy follows streamed detail.
@@ -107,7 +107,8 @@ void main() {
         // Crisp shoulder ramp so hedgerows & forest walls rise cleanly instead of melting into flat clay ramps.
         float canopy_cover = smoothstep(0.85, 2.65, canopy_m) *
                              (1.0 - smoothstep(0.18, 0.42, surface.b));
-        float forest_fade_start = (u_veg_detail >= 3) ? max(12000.0, horizon_range * 0.12) : 5500.0;
+        float forest_fade_start = (u_veg_detail >= 3) ? max(12000.0, horizon_range * 0.12)
+                                                      : (u_veg_detail == 2 ? 9500.0 : 5500.0);
         float forest_lod_weight = 1.0 - smoothstep(forest_fade_start, canopy_range, est_dist);
 
         // Cellular individual tree-crown domes (7.2 m spacing) break smooth LiDAR blobs into distinct
@@ -115,7 +116,9 @@ void main() {
         // Skip the 3x3 Voronoi cell search whenever vertices are outside near_crown range or lack canopy.
         float dome = 0.5;
         float bough_jag = 0.5;
-        float near_crown = (u_veg_detail >= 1) ? (1.0 - smoothstep(140.0, 620.0, est_dist)) : 0.0;
+        float near_crown = (u_veg_detail >= 1)
+            ? (1.0 - smoothstep(180.0, (u_veg_detail >= 3) ? 3600.0 : (u_veg_detail == 2 ? 2600.0 : 1600.0), est_dist))
+            : 0.0;
         if (canopy_cover > 0.005 && forest_lod_weight > 0.005 && near_crown > 0.002) {
             vec2 cell_p = world_en * (1.0 / 7.2);
             vec2 cell_i = floor(cell_p);
@@ -154,11 +157,11 @@ void main() {
             float macro_billow = mix(0.76, 1.12, macro);
             crown_billow = mix(crown_billow, macro_billow, smoothstep(7000.0, 18000.0, est_dist));
         }
-        float lift_gain = mix(0.66, 0.90, smoothstep(100.0, 680.0, est_dist));
-        // Wide seamless crossfade between ground-level volumetric trees and distant LiDAR terrain canopy.
-        float vol_veg_mask = (1.0 - smoothstep(max(120.0, u_veg_fade.x * 0.42), u_veg_fade.y * 0.94, est_dist)) *
-                             (1.0 - smoothstep(u_veg_fade.z * 0.85, u_veg_fade.w, u_cam_agl_m));
-        canopy_relief = canopy_m * lift_gain * canopy_cover * forest_lod_weight * crown_billow * (1.0 - vol_veg_mask);
+        float lift_gain = mix(0.68, 0.96, smoothstep(100.0, 620.0, est_dist));
+        // Keep exact ground under close 3D trees, then smoothly swell ground canopy across the 3D->parallax handoff.
+        float near_zone = (1.0 - smoothstep(u_veg_fade.x * 0.55, u_veg_fade.x * 1.18, est_dist)) *
+                          (1.0 - smoothstep(u_veg_fade.z * 0.70, u_veg_fade.w, u_cam_agl_m));
+        canopy_relief = canopy_m * lift_gain * canopy_cover * forest_lod_weight * crown_billow * (1.0 - near_zone);
 
         // Physically bend tall tree tops downwind in strong Cierzo / storm gusts!
         en_rel += u_wind_en * (0.028 * clamp(canopy_relief / 6.0, 0.0, 1.4) * (0.65 + 0.35 * wind_wave) * near_crown);

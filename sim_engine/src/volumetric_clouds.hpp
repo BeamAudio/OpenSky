@@ -58,7 +58,8 @@ public:
         WeatherSource source = WeatherSource::Default,
         const Vec3 &ground_albedo = {0.18f, 0.16f, 0.12f},
         float water_frac = 0.0f,
-        float cam_agl = 150.0f
+        float cam_agl = 150.0f,
+        float max_advect_dt = 2.0f
     );
     void reset_temporal_history() {
         history_valid_ = post_history_valid_ = prev_camera_valid_ = false;

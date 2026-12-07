@@ -37,6 +37,7 @@ flat out vec2 v_world_en;
 flat out float v_dist;
 flat out float v_dem_sun;
 flat out vec2 v_sway;
+flat out float v_far_w;
 
 float dem_sun_occ_vert(vec2 en, float h_msl, vec3 dir) {
     if (dir.y <= 0.01 || h_msl >= 4096.0) return 1.0;
@@ -81,14 +82,14 @@ void main() {
     float h_bias = smoothstep(5.0, 14.0, t.pos_h.w) * 0.28;
     float keep_u = clamp(fract(seed * 7.131 + 0.13) * 0.68 + macro_u * 0.22 + h_bias, 0.0, 1.0);
     float t_max = (tier == 0) ? u_tier_hi.x : (tier == 1 ? u_tier_hi.y : u_tier_hi.z);
-    float t_min = (tier == 0) ? u_tier_hi.x * 0.45 : (tier == 1 ? u_tier_hi.x * 0.75 : u_tier_hi.y * 0.75);
-    float fade_span = clamp((t_max - t_min) * 0.42, 180.0, 1600.0);
+    float t_min = (tier == 0) ? u_tier_hi.x * 0.60 : (tier == 1 ? u_tier_hi.x * 0.85 : u_tier_hi.y * 0.82);
+    float fade_span = clamp((t_max - t_min) * 0.45, 180.0, 1600.0);
     float tree_hi = (t_min + fade_span) + (t_max - (t_min + fade_span)) * keep_u;
     float tree_lo = max(t_min * 0.70, tree_hi - fade_span);
     float dist_fade = 1.0 - smoothstep(tree_lo, tree_hi, dist);
     float agl_hi_t = mix(u_veg_fade.z * 0.85 + (u_veg_fade.w - u_veg_fade.z) * 0.45, u_veg_fade.w, keep_u);
     float agl_fade = 1.0 - smoothstep(max(120.0, agl_hi_t - (u_veg_fade.w - u_veg_fade.z) * 0.55), agl_hi_t, u_cam_agl);
-    float near_fade = (!low_shrub && u_near_cut_m > 1.0) ? smoothstep(u_near_cut_m - 25.0, u_near_cut_m + 15.0, dist) : 1.0;
+    float near_fade = (!low_shrub && u_near_cut_m > 1.0) ? smoothstep(u_near_cut_m - 120.0, u_near_cut_m + 5.0, dist) : 1.0;
     float batch_eased = smoothstep(0.0, 1.0, u_batch_fade);
     float residency_fade = batch == 0 ? 1.0 : (batch == 1 ? batch_eased : 1.0 - batch_eased);
     float fade = dist_fade * agl_fade * near_fade * residency_fade;
@@ -97,9 +98,13 @@ void main() {
         return;
     }
 
-    // Gently sink dissolving far-horizon crowns only (never shrink/sprout during batch crossfades!).
-    float H = t.pos_h.w * mix(0.60, 1.0, smoothstep(0.0, 0.85, dist_fade));
-    float far_w = mix(1.0, (u_veg_quality <= 0) ? 1.52 : 1.46, smoothstep(140.0, max(450.0, u_tier_hi.y * 0.85), dist));
+    // Settle dissolving outer/elevated trees gently down INTO rising deformed fake canopy terrain.
+    float out_merge = clamp(1.0 - dist_fade * agl_fade, 0.0, 1.0);
+    base_cam.y -= out_merge * t.pos_h.w * 0.28;
+    float H = t.pos_h.w * mix(1.0, 0.64, out_merge);
+    float far_w = mix(1.0, (tier >= 2 ? 2.55 : (tier == 1 ? 1.88 : ((u_veg_quality <= 0) ? 1.66 : 1.54))),
+                    smoothstep(140.0, max(450.0, u_tier_hi.y * 0.65), dist));
+    v_far_w = far_w;
     // Tight species bounding radius in unit tree space (covers irregular boughs & width variation).
     bool new_broad = (sp >= 8 && sp <= 10) || sp == 13;
     float rad_u = (low_shrub ? 0.94 : (new_broad ? 0.90 : ((sp == 0 || sp == 4) ? 0.86 :

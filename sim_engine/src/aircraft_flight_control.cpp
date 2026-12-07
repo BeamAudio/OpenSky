@@ -257,8 +257,9 @@ void AircraftAndHud::step_autonomous_assist(double dt, double roll_cmd, double p
         ail_tgt = assist.aileron;
         elv_tgt = assist.elevator;
         rud_tgt = assist.rudder;
-        brk_l = assist.brake_left_add;
-        brk_r = assist.brake_right_add;
+        const bool no_diff_brk = systems_.is_rotax_912();
+        brk_l = no_diff_brk ? 0.0 : assist.brake_left_add;
+        brk_r = no_diff_brk ? 0.0 : assist.brake_right_add;
         if (!fs.on_ground && std::abs(pitch_cmd) < 0.14)
             st_.trim = std::clamp(st_.trim + assist.elevator * dt * 0.14, -0.55, 0.55);
     }

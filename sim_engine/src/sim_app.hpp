@@ -3,6 +3,7 @@
 #include "aircraft_hud.hpp"
 #include "aircraft_package.hpp"
 #include "airfield_vegetation.hpp"
+#include "ground_vegetation.hpp"
 #include "app_cli.hpp"
 #include "async_streamer.hpp"
 #include "audio_engine.hpp"
@@ -118,6 +119,7 @@ private:
     WorldObjects objects_;
     LivingTraffic living_traffic_;
     AirfieldVegetation vegetation_;
+    GroundVegetation ground_veg_;
     AudioEngine audio_;
     AircraftAndHud ac_hud_;
     GameFrontend frontend_;
@@ -169,6 +171,8 @@ private:
     float promo_cdlod_debug_alpha_ = 0.0f;
     std::vector<QuadKey> promo_resident_keys_;
     bool scenic_preparing_ = false;
+    float promo_max_advect_dt_ = 2.0f;
+    double promo_sway_time_ = -1.0;
     std::vector<uint64_t> airfield_pages_;
     int active_aniso_ = 8;
     std::filesystem::path profile_file_;

@@ -78,15 +78,35 @@ void main() {
         // Landing/taxi light or ship deck illumination
         base = vec3(0.96, 0.92, 0.80);
         emiss = vec3(3.2, 2.8, 2.0) * (v_lights.z * (0.65 + 2.2 * night_t));
+    } else if (v_part > 8.5) {
+        // High-altitude jet condensation contrails (translucent wispy plume fading behind engines)
+        float tail = clamp(1.0 - max(0.0, v_local_xz.y - 8.0) / 165.0, 0.0, 1.0);
+        float wisp = 0.55 + 0.45 * sin(v_local_xz.y * 0.45 - u_time * 8.0 + abs(v_local_xz.x) * 1.4);
+        if (v_lights.w * tail * wisp < 0.08) discard;
+        base = mix(vec3(0.86, 0.90, 0.96), vec3(1.0), 0.5) * max(0.25, day_t);
+        rough = 0.95; metal = 0.0;
+    } else if (v_part > 7.7) {
+        // Translucent spinning propeller blur disc on GA aircraft
+        float blade = 0.5 + 0.5 * sin(u_time * 42.0 + v_local_xz.x * 9.0 + v_lights.x * 18.0);
+        if (v_lights.w < 0.02 || blade < 0.25) discard;
+        base = vec3(0.22, 0.24, 0.26);
+        rough = 0.40;
+    } else if (v_part > 7.25 && v_part < 7.7) {
+        // Frothy white bow wave cushion at ship stem
+        float crest = smoothstep(0.08, 0.85, 1.0 - abs(v_local_xz.x) * 0.065) * v_lights.w;
+        if (crest < 0.12) discard;
+        base = mix(vec3(0.55, 0.68, 0.76), vec3(0.95, 0.97, 1.0), crest * day_t);
+        rough = 0.85; metal = 0.0;
     } else if (v_part > 6.5) {
-        // Procedural scrolling frothy Mediterranean wake behind moving ships (zero extra pass!)
-        float wave = 0.65 + 0.35 * sin(v_local_xz.y * 4.5 - u_time * 5.2 + abs(v_local_xz.x) * 3.0);
-        float edge = clamp(1.0 - abs(v_local_xz.x) * 0.75, 0.0, 1.0);
-        float tail = clamp(1.0 - max(0.0, v_local_xz.y - 0.45) * 0.52, 0.0, 1.0);
-        float foam = edge * tail * wave * v_lights.w;
+        // Procedural scrolling frothy Kelvin V-wake behind moving ships (zero extra pass!)
+        float aft = max(0.0, v_local_xz.y - 12.0) * 0.012;
+        float v_arm = exp(-pow(abs(abs(v_local_xz.x) - aft * 18.0), 1.4) * 0.06);
+        float wave = 0.62 + 0.38 * sin(v_local_xz.y * 0.35 - u_time * 4.8 + abs(v_local_xz.x) * 0.45);
+        float tail = clamp(1.0 - max(0.0, v_local_xz.y - 55.0) * 0.0085, 0.0, 1.0);
+        float foam = clamp((v_arm * 0.85 + exp(-abs(v_local_xz.x) * 0.09) * 0.45) * tail * wave * v_lights.w, 0.0, 1.0);
         vec3 sea_col = mix(vec3(0.03, 0.08, 0.13), u_haze_cool * 0.45, 0.30) * max(0.15, day_t);
         vec3 foam_col = mix(vec3(0.62, 0.72, 0.78), vec3(0.92, 0.95, 0.98), day_t);
-        base = mix(sea_col, foam_col, foam * 0.85);
+        base = mix(sea_col, foam_col, foam * 0.88);
         rough = 0.75;
         metal = 0.0;
     }

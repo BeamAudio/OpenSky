@@ -235,6 +235,11 @@ public:
         if (set && (!fdm_.state().on_ground || is_chocked_or_tied())) return;
         st_.parking_brake = set;
     }
+    void clear_owned_restraints() {
+        owned_mode_ = chocks_on_ = tie_downs_on_ = false;
+        systems_.set_pitot_cover(false);
+        st_.parking_brake = false;
+    }
     const nspain::PistonAircraftSystems &systems() const { return systems_; }
     nspain::PistonAircraftSystems &systems() { return systems_; }
     Vec3 cockpit_shake_pos() const { return cockpit_shake_pos_; }

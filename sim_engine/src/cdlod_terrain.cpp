@@ -1,4 +1,5 @@
 #include "cdlod_terrain.hpp"
+#include "airfield_vegetation.hpp"
 #include "../third_party/stb_image.h"
 
 #include <algorithm>
@@ -364,6 +365,86 @@ void CdlodTerrain::build_procedural_cloud_and_micro_tex() {
     glTextureParameteri(micro_detail_tex_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTextureParameteri(micro_detail_tex_, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTextureParameteri(micro_detail_tex_, GL_TEXTURE_WRAP_T, GL_REPEAT);
+
+    // 3. 6-layer climate-specific canopy relief+normal+leaf-porosity array (256x256 RGBA8 = 2.0 MB VRAM across F1..F3):
+    //    0=Atlantic Broadleaf, 1=Montane Scots/Fir Spires, 2=Subalpine Open Pine,
+    //    3=Mediterranean Stone Pine Umbrella, 4=Warm Dry Maquis/Garrigue, 5=Riparian Poplar/Willow.
+    if (max_tex_units_ >= 19) {
+        constexpr int BN = 256;
+        constexpr int BL = 6;
+        std::vector<float> hgrid(BN * BN);
+        std::vector<float> lgrid(BN * BN);
+        std::vector<uint8_t> brgba(static_cast<size_t>(BN) * BN * BL * 4);
+        for (int layer = 0; layer < BL; ++layer) {
+            for (int y = 0; y < BN; ++y) {
+                const float v = static_cast<float>(y) / BN;
+                for (int x = 0; x < BN; ++x) {
+                    const float u = static_cast<float>(x) / BN;
+                    float h = 0.5f, leaf = 0.5f;
+                    const float f_fine = fbm_tile(u, v, 14, 3, 7001u + layer * 97u);
+                    const float vn = vnoise_tile(u, v, 64, 7101u + layer * 97u);
+                    if (layer == 0) {
+                        const float w0 = worley_tile(u, v, 9, 7201u);
+                        const float w1 = worley_tile(u, v, 18, 7202u);
+                        h = std::clamp(std::pow(std::clamp(w0 * 0.68f + w1 * 0.32f, 0.0f, 1.0f), 0.72f) *
+                                       (0.78f + 0.28f * f_fine), 0.0f, 1.0f);
+                        leaf = std::clamp(h * (0.64f + 0.36f * vn), 0.0f, 1.0f);
+                    } else if (layer == 1) {
+                        const float w0 = worley_tile(u, v, 16, 7301u);
+                        const float star = 0.80f + 0.22f * std::sin((u * 8.0f + f_fine) * 6.28318f) *
+                                           std::cos((v * 8.0f - f_fine) * 6.28318f);
+                        h = std::clamp(std::pow(std::clamp((w0 * star - 0.16f) * 1.25f, 0.0f, 1.0f), 1.32f), 0.0f, 1.0f);
+                        leaf = std::clamp(h * (0.48f + 0.52f * vn), 0.0f, 1.0f);
+                    } else if (layer == 2) {
+                        const float w0 = worley_tile(u, v, 14, 7401u);
+                        const float g0 = fbm_tile(u, v, 5, 3, 7402u);
+                        const float c = std::clamp((w0 - 0.30f) * 1.55f * (0.65f + 0.55f * g0), 0.0f, 1.0f);
+                        h = std::clamp(std::pow(c, 1.10f) * (0.76f + 0.34f * vn), 0.0f, 1.0f);
+                        leaf = std::clamp(h * (0.42f + 0.58f * vn), 0.0f, 1.0f);
+                    } else if (layer == 3) {
+                        const float w0 = worley_tile(u, v, 11, 7501u);
+                        const float umb = 1.0f - std::pow(1.0f - std::clamp((w0 - 0.18f) * 1.32f, 0.0f, 1.0f), 2.15f);
+                        h = std::clamp(umb * (0.76f + 0.26f * f_fine), 0.0f, 1.0f);
+                        leaf = std::clamp(h * (0.56f + 0.44f * vnoise_tile(u, v, 96, 7505u)), 0.0f, 1.0f);
+                    } else if (layer == 4) {
+                        const float w0 = worley_tile(u, v, 26, 7601u);
+                        h = std::clamp((w0 - 0.36f) * 1.72f * (0.72f + 0.36f * vn), 0.0f, 1.0f);
+                        leaf = std::clamp(h * (0.45f + 0.55f * f_fine), 0.0f, 1.0f);
+                    } else {
+                        const float w0 = worley_tile(u * 1.25f, v * 0.85f, 18, 7701u);
+                        const float w1 = worley_tile(u, v, 24, 7702u);
+                        h = std::clamp(std::pow(std::clamp((w0 * 0.62f + w1 * 0.38f - 0.14f) * 1.28f, 0.0f, 1.0f), 0.95f) *
+                                       (0.76f + 0.30f * f_fine), 0.0f, 1.0f);
+                        leaf = std::clamp(h * (0.58f + 0.42f * vn), 0.0f, 1.0f);
+                    }
+                    hgrid[static_cast<size_t>(y) * BN + x] = h;
+                    lgrid[static_cast<size_t>(y) * BN + x] = leaf;
+                }
+            }
+            const size_t loff = static_cast<size_t>(layer) * BN * BN * 4;
+            for (int y = 0; y < BN; ++y) {
+                const int ym = (y + BN - 1) % BN, yp = (y + 1) % BN;
+                for (int x = 0; x < BN; ++x) {
+                    const int xm = (x + BN - 1) % BN, xp = (x + 1) % BN;
+                    const float gx = hgrid[y * BN + xm] - hgrid[y * BN + xp];
+                    const float gz = hgrid[yp * BN + x] - hgrid[ym * BN + x];
+                    const size_t di = loff + (static_cast<size_t>(y) * BN + x) * 4;
+                    brgba[di + 0] = static_cast<uint8_t>(std::clamp(0.5f + gx * 1.65f, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    brgba[di + 1] = static_cast<uint8_t>(std::clamp(0.5f + gz * 1.65f, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    brgba[di + 2] = static_cast<uint8_t>(std::clamp(hgrid[y * BN + x], 0.0f, 1.0f) * 255.0f + 0.5f);
+                    brgba[di + 3] = static_cast<uint8_t>(std::clamp(lgrid[y * BN + x], 0.0f, 1.0f) * 255.0f + 0.5f);
+                }
+            }
+        }
+        glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &canopy_biome_arr_);
+        glTextureStorage3D(canopy_biome_arr_, 8, GL_RGBA8, BN, BN, BL);
+        glTextureSubImage3D(canopy_biome_arr_, 0, 0, 0, 0, BN, BN, BL, GL_RGBA, GL_UNSIGNED_BYTE, brgba.data());
+        glGenerateTextureMipmap(canopy_biome_arr_);
+        glTextureParameteri(canopy_biome_arr_, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTextureParameteri(canopy_biome_arr_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTextureParameteri(canopy_biome_arr_, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTextureParameteri(canopy_biome_arr_, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    }
 }
 
 GLuint CdlodTerrain::load_water_states() const {
@@ -399,7 +480,9 @@ GLuint CdlodTerrain::load_water_states() const {
 }
 
 bool CdlodTerrain::init(const std::string &asset_root, const std::string &shader_root) {
+    asset_root_ = asset_root;
     water_states_path_ = asset_root + "/pbr/water_wave_states.png";
+    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &max_tex_units_);
     prog_ = compile_program_files(shader_root + "/cdlod_terrain.vert", shader_root + "/cdlod_terrain.frag");
     if (!prog_) return false;
     u_.vp              = glGetUniformLocation(prog_, "u_vp");
@@ -428,6 +511,9 @@ bool CdlodTerrain::init(const std::string &asset_root, const std::string &shader
     u_.sun_sh_enable   = glGetUniformLocation(prog_, "u_sun_shadow_enable");
     u_.sun_sh_vp       = glGetUniformLocation(prog_, "u_sun_shadow_vp");
     u_.sun_sh_bounds   = glGetUniformLocation(prog_, "u_sun_shadow_bounds");
+    u_.dgpu_mats_enabled = glGetUniformLocation(prog_, "u_dgpu_mats_enabled");
+    u_.canopy_biome_enabled = glGetUniformLocation(prog_, "u_canopy_biome_enabled");
+    u_.anchor_latlon   = glGetUniformLocation(prog_, "u_anchor_latlon");
 
     if (!load_sat_array_16(asset_root + "/pbr/sat_detail_atlas.jpg")) return false;
     if (!load_cloud_vol_3d(asset_root + "/pbr/cloud_vol_3d.png")) return false;
@@ -470,7 +556,7 @@ bool CdlodTerrain::init(const std::string &asset_root, const std::string &shader
     glNamedBufferStorage(vbo_, static_cast<GLsizeiptr>(verts.size() * sizeof(Vec2)), verts.data(), 0);
     glNamedBufferStorage(ebo_, static_cast<GLsizeiptr>(idx.size() * sizeof(uint16_t)), idx.data(), 0);
     for (int i = 0; i < 3; ++i) {
-        glNamedBufferData(inst_ssbo_[i], static_cast<GLsizeiptr>(MAX_VISIBLE_NODES * sizeof(NodeInstanceGpu)), nullptr, GL_STREAM_DRAW);
+        glNamedBufferData(inst_ssbo_[i], static_cast<GLsizeiptr>(MAX_VISIBLE_NODES * sizeof(CdlodNodeGpu)), nullptr, GL_STREAM_DRAW);
     }
 
     glVertexArrayVertexBuffer(vao_, 0, vbo_, 0, sizeof(Vec2));
@@ -489,6 +575,98 @@ bool CdlodTerrain::init(const std::string &asset_root, const std::string &shader
     return true;
 }
 
+void CdlodTerrain::release_dgpu_mat_arrays() {
+    if (dgpu_mat_alb_arr_) { glDeleteTextures(1, &dgpu_mat_alb_arr_); dgpu_mat_alb_arr_ = 0; }
+    if (dgpu_mat_nrm_arr_) { glDeleteTextures(1, &dgpu_mat_nrm_arr_); dgpu_mat_nrm_arr_ = 0; }
+    dgpu_mats_attempted_ = false;
+}
+
+void CdlodTerrain::ensure_dgpu_mat_arrays() {
+    if (dgpu_mats_attempted_ || max_tex_units_ < 18 || asset_root_.empty()) return;
+    dgpu_mats_attempted_ = true;
+
+    struct LayerSpec {
+        const char *alb;
+        const char *nrm;
+        const char *arm;
+    };
+    static constexpr LayerSpec kLayers[4] = {
+        {"/pbr/grass_albedo.jpg",  "/pbr/grass_normal.jpg",  "/pbr/grass_arm.jpg"},
+        {"/pbr/gravel_albedo.jpg", "/pbr/gravel_normal.jpg", nullptr},
+        {"/pbr/forest_albedo.jpg", "/pbr/forest_normal.jpg", "/pbr/forest_arm.jpg"},
+        {"/pbr/farm_albedo.jpg",   "/pbr/farm_normal.jpg",   "/pbr/farm_arm.jpg"},
+    };
+    constexpr int kRes = 1024;
+    int mips = 1;
+    for (int m = kRes; m > 1; m >>= 1) ++mips;
+
+    glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &dgpu_mat_alb_arr_);
+    glTextureStorage3D(dgpu_mat_alb_arr_, mips, GL_SRGB8_ALPHA8, kRes, kRes, 4);
+    glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &dgpu_mat_nrm_arr_);
+    glTextureStorage3D(dgpu_mat_nrm_arr_, mips, GL_RGBA8, kRes, kRes, 4);
+
+    std::vector<uint8_t> alb_buf(static_cast<size_t>(kRes) * kRes * 4);
+    std::vector<uint8_t> nrm_buf(static_cast<size_t>(kRes) * kRes * 4);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+
+    for (int layer = 0; layer < 4; ++layer) {
+        int aw = 0, ah = 0, ac = 0, nw = 0, nh = 0, nc = 0, mw = 0, mh = 0, mc = 0;
+        unsigned char *apix = stbi_load((asset_root_ + kLayers[layer].alb).c_str(), &aw, &ah, &ac, 4);
+        unsigned char *npix = stbi_load((asset_root_ + kLayers[layer].nrm).c_str(), &nw, &nh, &nc, 4);
+        unsigned char *mpix = kLayers[layer].arm
+            ? stbi_load((asset_root_ + kLayers[layer].arm).c_str(), &mw, &mh, &mc, 4)
+            : nullptr;
+
+        for (int y = 0; y < kRes; ++y) {
+            for (int x = 0; x < kRes; ++x) {
+                const size_t oi = (static_cast<size_t>(y) * kRes + x) * 4;
+                uint8_t r = 128, g = 128, b = 128;
+                if (apix && aw > 0 && ah > 0) {
+                    const int sx = (x * aw) / kRes, sy = (y * ah) / kRes;
+                    const unsigned char *p = apix + (static_cast<size_t>(sy) * aw + sx) * 4;
+                    r = p[0]; g = p[1]; b = p[2];
+                }
+                uint8_t nx = 128, ny = 128;
+                if (npix && nw > 0 && nh > 0) {
+                    const int sx = (x * nw) / kRes, sy = (y * nh) / kRes;
+                    const unsigned char *p = npix + (static_cast<size_t>(sy) * nw + sx) * 4;
+                    nx = p[0]; ny = p[1];
+                }
+                const float luma = (0.299f * r + 0.587f * g + 0.114f * b) * (1.0f / 255.0f);
+                uint8_t ao_b = static_cast<uint8_t>(std::clamp((0.68f + luma * 0.32f) * 255.0f, 96.0f, 255.0f));
+                uint8_t rough_b = (layer == 1) ? 215 : 228;
+                if (mpix && mw > 0 && mh > 0) {
+                    const int sx = (x * mw) / kRes, sy = (y * mh) / kRes;
+                    const unsigned char *p = mpix + (static_cast<size_t>(sy) * mw + sx) * 4;
+                    ao_b = p[0];
+                    rough_b = p[1];
+                }
+                const float ao01 = ao_b * (1.0f / 255.0f);
+                const float h01 = std::clamp(0.45f * luma + 0.55f * ao01, 0.0f, 1.0f);
+                alb_buf[oi + 0] = r; alb_buf[oi + 1] = g; alb_buf[oi + 2] = b;
+                alb_buf[oi + 3] = static_cast<uint8_t>(h01 * 255.0f + 0.5f);
+                nrm_buf[oi + 0] = nx; nrm_buf[oi + 1] = ny;
+                nrm_buf[oi + 2] = ao_b; nrm_buf[oi + 3] = rough_b;
+            }
+        }
+        if (apix) stbi_image_free(apix);
+        if (npix) stbi_image_free(npix);
+        if (mpix) stbi_image_free(mpix);
+        glTextureSubImage3D(dgpu_mat_alb_arr_, 0, 0, 0, layer, kRes, kRes, 1, GL_RGBA, GL_UNSIGNED_BYTE, alb_buf.data());
+        glTextureSubImage3D(dgpu_mat_nrm_arr_, 0, 0, 0, layer, kRes, kRes, 1, GL_RGBA, GL_UNSIGNED_BYTE, nrm_buf.data());
+    }
+
+    for (GLuint t : {dgpu_mat_alb_arr_, dgpu_mat_nrm_arr_}) {
+        glGenerateTextureMipmap(t);
+        glTextureParameteri(t, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTextureParameteri(t, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTextureParameteri(t, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTextureParameteri(t, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        glTextureParameterf(t, GL_TEXTURE_MAX_ANISOTROPY, 4.0f);
+    }
+    std::printf("[TERRAIN] Loaded dGPU 4-biome PBR+height material arrays (grass/gravel/forest/farm)\n");
+}
+
 void CdlodTerrain::shutdown() {
     if (prog_) { glDeleteProgram(prog_); prog_ = 0; }
     if (vao_) { glDeleteVertexArrays(1, &vao_); vao_ = 0; }
@@ -496,6 +674,7 @@ void CdlodTerrain::shutdown() {
     if (ebo_) { glDeleteBuffers(1, &ebo_); ebo_ = 0; }
     for (GLuint &b : inst_ssbo_) { if (b) { glDeleteBuffers(1, &b); b = 0; } }
     auto del_tex = [](GLuint &t) { if (t) { glDeleteTextures(1, &t); t = 0; } };
+    release_dgpu_mat_arrays();
     del_tex(water_states_tex_);
     water_states_load_attempted_ = false;
     del_tex(sat_array_tex_);
@@ -509,6 +688,7 @@ void CdlodTerrain::shutdown() {
     del_tex(cloud_vol_tex_);
     del_tex(cloud_detail_tex_);
     del_tex(micro_detail_tex_);
+    del_tex(canopy_biome_arr_);
     del_tex(lut_tex_);
 }
 
@@ -655,7 +835,7 @@ void CdlodTerrain::select_node(
                 } else if (want_split_render) {
                     prio = 1800.0f + sibling_boost +
                            static_cast<float>(8000.0 / (1.0 + cd_cam * 0.002 + std::max(0.0, cd_pred - cd_cam) * 0.0005)) +
-                           static_cast<float>(10 - ck.lod) * 35.0f;
+                           static_cast<float>(std::max(1, 11 - ck.lod)) * 35.0f;
                     prio += static_cast<float>(std::clamp(cd_cam - cd_pred, 0.0, 500.0) * 2.0);
                     if (cam_agl < 250.0 && ck.lod >= 8) prio += 1200.0f;
                 } else if (headroom && v_len > 15.0 && cd_cam < ahead_span + 600.0) {
@@ -663,7 +843,7 @@ void CdlodTerrain::select_node(
                     if (c_ray_d < std::max(450.0, chs * 1.1)) {
                         prio = 1150.0f +
                                static_cast<float>(2600.0 / (1.0 + cd_cam * 0.002 + c_ray_d * 0.005)) +
-                               static_cast<float>(10 - ck.lod) * 25.0f;
+                               static_cast<float>(std::max(1, 11 - ck.lod)) * 25.0f;
                     } else {
                         prio = 140.0f + static_cast<float>((chs * 2.0) / std::max(80.0, cd_pred * 1.2 + cd_cam * 0.5));
                     }
@@ -713,7 +893,7 @@ void CdlodTerrain::select_node(
 
     if (is_prefetch_only || !in_frustum) return;
 
-    NodeInstanceGpu inst{};
+    CdlodNodeGpu inst{};
     inst.min_e_rel = static_cast<float>(ce - hs - cam_e);
     inst.min_n_rel = static_cast<float>(cn - hs - cam_n);
     inst.size_m = static_cast<float>(size);
@@ -736,7 +916,8 @@ void CdlodTerrain::set_anisotropy(int max_aniso) {
     float max_hw = 1.0f;
     glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &max_hw);
     const float a = std::clamp(static_cast<float>(max_aniso), 1.0f, max_hw);
-    for (GLuint t : {sat_array_tex_, rock_albedo_tex_, rock_normal_tex_, grass_albedo_tex_, grass_normal_tex_, gravel_albedo_tex_, gravel_normal_tex_}) {
+    for (GLuint t : {sat_array_tex_, rock_albedo_tex_, rock_normal_tex_, grass_albedo_tex_,
+                     grass_normal_tex_, gravel_albedo_tex_, gravel_normal_tex_, dgpu_mat_alb_arr_, dgpu_mat_nrm_arr_}) {
         if (t) glTextureParameterf(t, GL_TEXTURE_MAX_ANISOTROPY, a);
     }
 }
@@ -759,7 +940,8 @@ void CdlodTerrain::update_and_render(
     float lod_scale,
     float debug_lod_alpha,
     GLuint sun_sh_tex, const Mat4 *sun_sh_vp, Vec4 sun_sh_bounds, float water_rain_mm_hr,
-    double fwd_east, double fwd_north
+    double fwd_east, double fwd_north,
+    double anchor_lat, double anchor_lon
 ) {
     visible_.clear();
     stats_ = {};
@@ -783,11 +965,14 @@ void CdlodTerrain::update_and_render(
     const double pred_e = cam_east_m + dir_e * lookahead_dist;
     const double pred_n = cam_north_m + dir_n * lookahead_dist;
 
-    // Retain L9 through the pattern on every profile. F1 controls its cost
-    // through the refinement radius and the visible patch budget.
+    const int eff_t = (terrain_detail < 0) ? quality : std::clamp(terrain_detail, 0, 3);
+    const int eff_v = (veg_detail < 0) ? quality : std::clamp(veg_detail, 0, 3);
+
+    // Keep F1 Balanced strictly <= L9 for Renoir 60 FPS gate; allow L10 (160m, 0.3125m/px) closeup on F2/F3.
     int max_lod = AsyncTerrainStreamer::MAX_LOD;
     if (cam_agl_m > 2200.0) max_lod = std::min(max_lod, 7);
     else if (cam_agl_m > 1150.0) max_lod = std::min(max_lod, 8);
+    else if (quality == 0 || eff_t < 2 || cam_agl_m > (quality >= 2 ? 580.0 : 360.0)) max_lod = std::min(max_lod, 9);
 
     const float profile_scale = quality == 0 ? 2.25f : (quality == 1 ? 2.80f : 3.45f);
     const float distance_scale = std::clamp(lod_distance_percent, 75, MAX_LOD_DISTANCE_PERCENT) / 100.0f;
@@ -795,7 +980,8 @@ void CdlodTerrain::update_and_render(
     for (int l = 1; l <= AsyncTerrainStreamer::MAX_LOD; l++) {
         const double quad_size = AsyncTerrainStreamer::WORLD_SPAN_M / static_cast<double>(1u << l);
         const float refinement = l >= 7 ? fine_scale : 1.0f;
-        lod_ranges_[l] = static_cast<float>(quad_size * profile_scale * distance_scale * refinement);
+        const float eff_dist_scale = (l >= 10) ? std::min(distance_scale, quality >= 2 ? 1.65f : 1.35f) : distance_scale;
+        lod_ranges_[l] = static_cast<float>(quad_size * profile_scale * eff_dist_scale * refinement);
     }
 
     const int draw_limit = quality > 0 && lod_distance_percent > 200 ? MAX_VISIBLE_NODES : 512;
@@ -808,7 +994,7 @@ void CdlodTerrain::update_and_render(
     if (visible_.empty()) return;
 
     // Sort front-to-back so hardware Early-Z rejects occluded back-slopes in mountainous terrain.
-    std::sort(visible_.begin(), visible_.end(), [](const NodeInstanceGpu &a, const NodeInstanceGpu &b) {
+    std::sort(visible_.begin(), visible_.end(), [](const CdlodNodeGpu &a, const CdlodNodeGpu &b) {
         const float ax = a.min_e_rel + a.size_m * 0.5f;
         const float az = a.min_n_rel + a.size_m * 0.5f;
         const float bx = b.min_e_rel + b.size_m * 0.5f;
@@ -817,7 +1003,7 @@ void CdlodTerrain::update_and_render(
     });
 
     inst_ring_ = (inst_ring_ + 1) % 3;
-    glNamedBufferSubData(inst_ssbo_[inst_ring_], 0, static_cast<GLsizeiptr>(visible_.size() * sizeof(NodeInstanceGpu)), visible_.data());
+    glNamedBufferSubData(inst_ssbo_[inst_ring_], 0, static_cast<GLsizeiptr>(visible_.size() * sizeof(CdlodNodeGpu)), visible_.data());
 
     glUseProgram(prog_);
     glUniformMatrix4fv(u_.vp, 1, GL_FALSE, vp.m);
@@ -829,21 +1015,31 @@ void CdlodTerrain::update_and_render(
     glUniform1f(u_.haze_density, haze_density);
     glUniform1f(u_.cloud_cov, cloud_coverage);
     glUniform1f(u_.time, time_sec);
-    const int eff_t = (terrain_detail < 0) ? quality : std::clamp(terrain_detail, 0, 3);
-    const int eff_v = (veg_detail < 0) ? quality : std::clamp(veg_detail, 0, 3);
-    const bool ultra_water = quality == 2 && eff_t >= 3;
-    if (ultra_water && !water_states_load_attempted_) {
+    const bool hq_water = quality >= 1 && eff_t >= 2;
+    if (hq_water && !water_states_load_attempted_) {
         water_states_load_attempted_ = true;
         water_states_tex_ = load_water_states();
-    } else if (quality == 0 && water_states_tex_ != 0) {
+    } else if (!hq_water && water_states_tex_ != 0) {
         glDeleteTextures(1, &water_states_tex_);
         water_states_tex_ = 0;
         water_states_load_attempted_ = false;
     }
-    glUniform1i(u_.water_states_enabled, ultra_water && water_states_tex_ != 0);
-    if (ultra_water) glUniform1f(u_.water_rain, water_rain_mm_hr);
-    if (ultra_water && water_states_tex_) glBindTextureUnit(15, water_states_tex_);
-    glUniform1f(u_.detail_strength, eff_t == 0 ? 0.94f : (terrain_detail >= 3 ? 1.10f : 1.0f));
+    glUniform1i(u_.water_states_enabled, hq_water && water_states_tex_ != 0);
+    if (hq_water) glUniform1f(u_.water_rain, water_rain_mm_hr);
+    if (hq_water && water_states_tex_) glBindTextureUnit(15, water_states_tex_);
+
+    const bool use_dgpu_mats = (quality >= 1 && eff_t >= 2);
+    if (use_dgpu_mats) ensure_dgpu_mat_arrays();
+    else release_dgpu_mat_arrays();
+    if (u_.dgpu_mats_enabled >= 0) {
+        glUniform1i(u_.dgpu_mats_enabled, (use_dgpu_mats && dgpu_mat_alb_arr_ && dgpu_mat_nrm_arr_) ? 1 : 0);
+    }
+    if (use_dgpu_mats && dgpu_mat_alb_arr_ && dgpu_mat_nrm_arr_) {
+        glBindTextureUnit(16, dgpu_mat_alb_arr_);
+        glBindTextureUnit(17, dgpu_mat_nrm_arr_);
+    }
+
+    glUniform1f(u_.detail_strength, eff_t == 0 ? 0.94f : (eff_t >= 3 ? 1.12f : 1.02f));
     glUniform2f(u_.wind_en, wind_en_mps.x, wind_en_mps.y);
     glUniform1i(u_.quality, eff_t);
     // F3 computes one authoritative cloud shadow in the post pass from the
@@ -852,12 +1048,10 @@ void CdlodTerrain::update_and_render(
     if (u_.solver_cloud_shadow >= 0) glUniform1i(u_.solver_cloud_shadow, quality >= 2 ? 1 : 0);
     if (u_.veg_detail >= 0) glUniform1i(u_.veg_detail, eff_v);
     if (u_.veg_fade >= 0) {
-        if (eff_v <= 0) glUniform4f(u_.veg_fade, 1000.0f, 1450.0f, 500.0f, 780.0f);
-        else if (eff_v == 1) glUniform4f(u_.veg_fade, 1450.0f, 2100.0f, 650.0f, 980.0f);
-        else if (eff_v == 2) glUniform4f(u_.veg_fade, 1800.0f, 2500.0f, 820.0f, 1220.0f);
-        else glUniform4f(u_.veg_fade, 3800.0f, 5000.0f, 1600.0f, 2200.0f);
+        const Vec4 vf = AirfieldVegetation::fade_params(eff_v);
+        glUniform4f(u_.veg_fade, vf.x, vf.y, vf.z, vf.w);
     }
-    const bool use_rt_sh = (quality >= 2 && sun_sh_tex != 0 && sun_sh_vp != nullptr && sun_sh_bounds.w > 0.5f);
+    const bool use_rt_sh = (quality >= 1 && sun_sh_tex != 0 && sun_sh_vp != nullptr && sun_sh_bounds.w > 0.5f);
     if (u_.sun_sh_enable >= 0) glUniform1i(u_.sun_sh_enable, use_rt_sh ? 1 : 0);
     if (use_rt_sh) {
         if (u_.sun_sh_vp >= 0) glUniformMatrix4fv(u_.sun_sh_vp, 1, GL_FALSE, sun_sh_vp->m);
@@ -888,6 +1082,15 @@ void CdlodTerrain::update_and_render(
     glBindTextureUnit(11, gravel_normal_tex_);
     glBindTextureUnit(12, gravel_albedo_tex_);
     glBindTextureUnit(13, refl_env_tex ? refl_env_tex : rock_albedo_tex_);
+    if (u_.anchor_latlon >= 0) {
+        glUniform2f(u_.anchor_latlon, static_cast<float>(anchor_lat), static_cast<float>(anchor_lon));
+    }
+    if (u_.canopy_biome_enabled >= 0) {
+        glUniform1i(u_.canopy_biome_enabled, canopy_biome_arr_ ? 1 : 0);
+    }
+    if (canopy_biome_arr_) {
+        glBindTextureUnit(18, canopy_biome_arr_);
+    }
 
     glBindVertexArray(vao_);
     glDrawElementsInstanced(GL_TRIANGLES, index_count_, GL_UNSIGNED_SHORT, nullptr, static_cast<GLsizei>(visible_.size()));

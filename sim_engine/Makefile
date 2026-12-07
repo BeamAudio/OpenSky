@@ -40,6 +40,7 @@ SRCS := \
 	src/world_objects.cpp \
 	src/living_traffic.cpp \
 	src/airfield_vegetation.cpp \
+	src/ground_vegetation.cpp \
 	src/audio_engine.cpp \
 	src/aircraft_package.cpp \
 	src/aircraft_hud.cpp \

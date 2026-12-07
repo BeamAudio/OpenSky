@@ -16,25 +16,7 @@ uniform int u_sun_shadow_enable = 0;
 uniform mat4 u_sun_shadow_vp;
 uniform vec4 u_sun_shadow_bounds = vec4(0.0, 0.0, 540.0, 0.0);
 
-float sample_rt_sun_shadow(vec3 rel_pos, vec3 N, vec3 L) {
-    if (u_sun_shadow_enable == 0) return 1.0;
-    float d = length(rel_pos.xz - u_sun_shadow_bounds.xy);
-    float fade = 1.0 - smoothstep(u_sun_shadow_bounds.z * 0.78, u_sun_shadow_bounds.z * 0.96, d);
-    if (fade <= 0.01) return 1.0;
-    vec3 pb = rel_pos + N * (0.28 + 0.55 * (1.0 - max(0.0, dot(N, L)))) + L * 0.18;
-    vec4 sc = u_sun_shadow_vp * vec4(pb, 1.0);
-    vec3 suv = sc.xyz / max(1e-5, sc.w);
-    suv.xy = suv.xy * 0.5 + 0.5;
-    if (any(lessThan(suv.xy, vec2(0.002))) || any(greaterThan(suv.xy, vec2(0.998))) || suv.z <= 0.0 || suv.z >= 1.0) return 1.0;
-    const float t = 1.15 / 2048.0;
-    float pcf = 0.25 * (
-        texture(u_sun_shadow, vec3(suv.xy + vec2(-0.7, -0.4) * t, suv.z)) +
-        texture(u_sun_shadow, vec3(suv.xy + vec2( 0.7,  0.4) * t, suv.z)) +
-        texture(u_sun_shadow, vec3(suv.xy + vec2(-0.4,  0.7) * t, suv.z)) +
-        texture(u_sun_shadow, vec3(suv.xy + vec2( 0.4, -0.7) * t, suv.z))
-    );
-    return mix(1.0, mix(0.18, 1.0, pcf), fade);
-}
+#include "sun_shadow.glsl"
 
 in vec3 v_world_pos;
 in vec3 v_nrm;

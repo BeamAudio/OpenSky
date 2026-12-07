@@ -1,12 +1,12 @@
 # OpenSky VFR 0.3.7 Release Notes
 
-**Promo video:** [OpenSky-0.3.7-promo.mp4](../../dist/OpenSky-0.3.7-promo.mp4) (`1080×1920`, `60 fps`, stereo audio; Dynamic climate across Gallinero, Mediano Reservoir, Zaragoza, and Castejón de Sos over `15 July 2026, 09:00:13–09:01:54 UTC`)
+**Promo video:** [OpenSky-0.3.7-promo.mp4](https://github.com/BeamAudio/OpenSky/releases/download/v0.3.7/OpenSky-0.3.7-promo.mp4) (`1080×1920`, `60 fps`, `105,010,873` bytes / `100.1 MiB`, SHA-256 `a1f0c7157165cd340b4da7d4ff8dd5f986e80d9f96fd0b9c5afced0cd80ea8c7`; stereo audio; Dynamic climate across Gallinero, Mediano Reservoir, Zaragoza, and Castejón de Sos over `15 July 2026, 09:00:13–09:01:54 UTC`)
 
 ## Highlights
 
 ### Format-2 Aircraft Packages & Native Rotax 912 ULS Systems
 - **Format-2 `aircraft.ini` & `rotax_912_uls_v1` profile** (`aircraft_package.*`, `c172_systems.*`, `flight_model_jsb.*`, `aircraft_hud.*`): native support for the carbureted Rotax 912 ULS with fixed-pitch reduction gearbox, independent left/right ignition circuits, separate starter, choke, automatic pressure-compensated mixture, 14 V / 18 A internal generator, coolant thermals, geared engine vs. propeller RPM, and configurable gear/parking geometry.
-- **Isolated per-addon fleet saves** (`aircraft-profiles/pack-<id>/fleet.ini`) with legacy profile migration, `--list-aircraft` discovery, and `--aircraft <id>` selection (standalone add-ons release separately: [OpenSky P2002 Sierra 0.2.0-beta](RELEASE_AIRCRAFT_P2002_0.2.0-beta.md) and [Northern Spain Terrain Pack 1.0](RELEASE_TERRAIN_NORTHERN_SPAIN_1.0.md)).
+- **Isolated per-addon fleet saves** (`aircraft-profiles/pack-<id>/fleet.ini`) with legacy profile migration, `--list-aircraft` discovery, and `--aircraft <id>` selection (standalone add-ons release separately: [OpenSky P2002 Sierra 0.2.0-beta](https://github.com/BeamAudio/OpenSky/releases/tag/aircraft-p2002-sierra-0.2.0-beta) and [Northern Spain Terrain Pack 1.0](https://github.com/BeamAudio/OpenSky/releases/tag/terrain-northern-spain-1.0)).
 
 ### Volumetric Rock PBR, Heading Prefetch & Ground Balance
 - **Volumetric mountain rock & cliff shading** (`terrain_pbr.png`, `cdlod_terrain.frag`): slope-adaptive normal mapping and rock micro-relief for Pyrenean and Cantabrian massifs.
@@ -39,7 +39,7 @@ All four benchmark routes sustain `>= 60 FPS` mean in `Balanced` (`F1`) on the n
 ## Downloads
 
 ### Linux (`x86_64` Debian / Ubuntu `.deb`)
-- **Core simulator + Aragón baseline**: `dist/opensky-vfr_0.3.7_amd64.deb` (`1.51 GiB`, built with `tools/package_deb.py --version 0.3.7 --pack-version 1.0`)
+- **Core simulator + Aragón baseline**: [opensky-vfr_0.3.7_amd64.deb](https://github.com/BeamAudio/OpenSky/releases/download/v0.3.7/opensky-vfr_0.3.7_amd64.deb) (`1.51 GiB`, built with `tools/package_deb.py --version 0.3.7 --pack-version 1.0`)
 - Standalone regional scenery (`1.0_all.deb`) and aircraft (`OpenSky-Aircraft-p2002_sierra-0.2.0-beta.zip`) channels ship independently. Install locally with:
   ```bash
   sudo apt install ./dist/opensky-vfr_0.3.7_amd64.deb
@@ -49,9 +49,10 @@ All four benchmark routes sustain `>= 60 FPS` mean in `Balanced` (`F1`) on the n
 Native Windows archives (`OpenSky-0.3.7-win64.zip`) are built on a native Windows host via `tools/package_windows.py` (`x86_64` MSYS2/MinGW toolchain + `libJSBSim.dll`).
 
 ### Checksums (SHA-256)
+Full asset digests are also published as `SHA256SUMS.txt` in the [v0.3.7 release assets](https://github.com/BeamAudio/OpenSky/releases/tag/v0.3.7).
 ```text
 4900eb949fc80c3f24df3ff7846fb667aae856baad4ec1fd02e0f6d286ca96e1  opensky-vfr_0.3.7_amd64.deb
-7359237ed7b11219bd5b0f4f25353534437476366dc5e8b3bb0113c31f9eee8b  OpenSky-0.3.7-promo.mp4
+a1f0c7157165cd340b4da7d4ff8dd5f986e80d9f96fd0b9c5afced0cd80ea8c7  OpenSky-0.3.7-promo.mp4
 ```
 
 ## Installation (Windows)
@@ -70,4 +71,4 @@ Native Windows archives (`OpenSky-0.3.7-win64.zip`) are built on a native Window
 - Natural Earth (Public Domain)
 - JSBSim 1.3.4 (LGPL, dynamically linked)
 
-See [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md) for full details.
+See [THIRD_PARTY_LICENSES.md](https://github.com/BeamAudio/OpenSky/blob/v0.3.7/THIRD_PARTY_LICENSES.md) for full details.

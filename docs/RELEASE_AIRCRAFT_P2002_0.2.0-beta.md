@@ -2,14 +2,14 @@
 
 `OpenSky-Aircraft-p2002_sierra-0.2.0-beta.zip` is an independent, user-installable aircraft add-on for OpenSky VFR. It installs into the per-user aircraft directory and never modifies or replaces base-game files.
 
-**Promo video:** `dist/OpenSky-Aircraft-p2002_sierra-0.2.0-beta-promo.mp4` (`1080×1920`, `60 fps`, `H.264`, `50.0 s`, `72,496,854` bytes, `48 kHz` stereo `AAC`; F3 Ultra daylight showcase starting cold-and-dark at `ES-0205` with systems startup, `AvionicsStack` glass GPS/autopilot checks, and Pyrenean departure).
+**Promo video:** [OpenSky-Aircraft-p2002_sierra-0.2.0-beta-promo.mp4](https://github.com/BeamAudio/OpenSky/releases/download/aircraft-p2002-sierra-0.2.0-beta/OpenSky-Aircraft-p2002_sierra-0.2.0-beta-promo.mp4) (`1080×1920`, `60 fps`, `H.264`, `50.0 s`, `129,068,305` bytes, SHA-256 `c6a5f802cdfd12f3d98289e9f0f64a7a3f6410310d0e403b16ef73d84f0a688c`, `48 kHz` stereo `AAC`; F3 Ultra daylight showcase starting cold-and-dark at `ES-0205` with systems startup, `AvionicsStack` glass GPS/autopilot checks, and Pyrenean departure).
 
 ## Release Artifact & Compatibility
 
-- **Archive:** `OpenSky-Aircraft-p2002_sierra-0.2.0-beta.zip` (`13,367,520` bytes / `12.7 MiB`)
+- **Archive:** [OpenSky-Aircraft-p2002_sierra-0.2.0-beta.zip](https://github.com/BeamAudio/OpenSky/releases/download/aircraft-p2002-sierra-0.2.0-beta/OpenSky-Aircraft-p2002_sierra-0.2.0-beta.zip) (`13,367,520` bytes / `12.7 MiB`; full digests in `SHA256SUMS.txt`)
 - **SHA-256:** `C50FCA6FB1A0A782A549B8B3D8ACF613E84BD0F2AF5C7F629B78E6E809B573E1`
 - **Package ID / Format:** `p2002_sierra` (`opensky-aircraft` format version `2`, `rotax_912_uls_v1` 14 V systems profile)
-- **Minimum Simulator Version:** OpenSky VFR `0.3.7`
+- **Minimum Simulator Version:** OpenSky VFR [0.3.7](https://github.com/BeamAudio/OpenSky/releases/tag/v0.3.7) (see the [core release notes](https://github.com/BeamAudio/OpenSky/blob/v0.3.7/docs/RELEASE_0.3.7.md/v0.3.7))
 - **License / Provenance:** Original geometry, cockpit art, and calibrated JSBSim model (`CC0-1.0`); manufacturer references are not redistributed.
 
 ## What Changed from `0.1.0-alpha` to `0.2.0-beta`

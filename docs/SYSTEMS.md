@@ -61,7 +61,7 @@ Input translation lives in `PlatformWindow`, with multi-device plug-and-play USB
 
 Python tools under `builder/` fetch or process permitted source data and bake packs, relief, cities, vegetation and water. The World Editor is a local UI over those build functions. `protocol/pack_format.h` and `.py` define the shared scenery format.
 
-Pack sidecars travel with their source region. Keep the C++ reader capable of opening installed formats when changing a producer. Add attribution and source-license records to generated pack metadata. The user-facing release baseline contains both Aragón and Catalunya, regardless of how future add-on regions are distributed.
+Pack sidecars travel with their source region. Keep the C++ reader capable of opening installed formats when changing a producer. Add attribution and source-license records to generated pack metadata. The core release bundles the Aragón baseline; Catalunya and other regions are distributed as independent regional packs.
 
 ## QA and profiling tools
 

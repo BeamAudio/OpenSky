@@ -17,8 +17,13 @@ layout(std430, binding = 1) readonly buffer VolIdxBuf {
 uniform mat4 u_vp;
 uniform vec3 u_camera;   // (cam_east, cam_alt_m, cam_north)
 uniform float u_cam_agl;
+uniform float u_sway_phase;
+uniform vec2 u_wind_en;
+uniform float u_batch_fade;
 uniform float u_near_cut_m = 0.0;
 uniform vec4 u_veg_fade = vec4(1550.0, 2100.0, 650.0, 950.0);
+uniform vec3 u_tier_hi = vec3(450.0, 1950.0, 5900.0);
+uniform int u_veg_quality = 1;
 uniform vec3 u_sun = vec3(0.4, 0.8, 0.4);
 uniform vec4 u_dem_bounds = vec4(0.0, 0.0, 1.0, 1.0);
 uniform int u_dem_enabled = 0;
@@ -31,6 +36,7 @@ flat out float v_ground_msl;
 flat out vec2 v_world_en;
 flat out float v_dist;
 flat out float v_dem_sun;
+flat out vec2 v_sway;
 
 float dem_sun_occ_vert(vec2 en, float h_msl, vec3 dir) {
     if (dir.y <= 0.01 || h_msl >= 4096.0) return 1.0;
@@ -57,22 +63,43 @@ void main() {
     float d2_xz = dot(base_cam.xz, base_cam.xz);
     base_cam.y -= d2_xz / 12756274.0; // Spherical Earth curvature drop matching terrain
 
-    int sp = int(floor(t.meta_col.w));
+    int code = int(floor(t.meta_col.w));
+    int batch = code / 48; // 0=retained, 1=arriving, 2=departing
+    int tier = (code / 16) % 3;
+    int sp = code % 16;
+    float seed = fract(t.meta_col.w);
+    t.meta_col.w = float(sp) + seed;
     bool low_shrub = sp == 3 || sp == 11;
     float dist = length(base_cam);
-    // Wide complementary crossfade matching cdlod_terrain.vert and trees_3d.vert!
-    float dist_fade = 1.0 - smoothstep(u_veg_fade.x, u_veg_fade.y, dist);
-    float agl_fade = 1.0 - smoothstep(u_veg_fade.z, u_veg_fade.w, u_cam_agl);
+    vec2 bend = clamp(u_wind_en, vec2(-16.0), vec2(16.0)) * 0.002;
+    float wave = 0.55 + 0.45 * sin(u_sway_phase + seed * 6.2831853);
+    float sway_fade = 1.0 - smoothstep(300.0, 480.0, dist);
+    v_sway = vec2(bend.x, -bend.y) * wave * sway_fade;
+    // Per-tree stochastic survival distance + macro spatial noise -> progressive density thinning per tier
+    float macro_u = 0.5 + 0.5 * sin(t.pos_h.x * 0.0017 + sin(t.pos_h.z * 0.0013) * 1.4)
+                              * cos(t.pos_h.z * 0.0019 - cos(t.pos_h.x * 0.0011) * 1.2);
+    float h_bias = smoothstep(5.0, 14.0, t.pos_h.w) * 0.28;
+    float keep_u = clamp(fract(seed * 7.131 + 0.13) * 0.68 + macro_u * 0.22 + h_bias, 0.0, 1.0);
+    float t_max = (tier == 0) ? u_tier_hi.x : (tier == 1 ? u_tier_hi.y : u_tier_hi.z);
+    float t_min = (tier == 0) ? u_tier_hi.x * 0.45 : (tier == 1 ? u_tier_hi.x * 0.75 : u_tier_hi.y * 0.75);
+    float fade_span = clamp((t_max - t_min) * 0.42, 180.0, 1600.0);
+    float tree_hi = (t_min + fade_span) + (t_max - (t_min + fade_span)) * keep_u;
+    float tree_lo = max(t_min * 0.70, tree_hi - fade_span);
+    float dist_fade = 1.0 - smoothstep(tree_lo, tree_hi, dist);
+    float agl_hi_t = mix(u_veg_fade.z * 0.85 + (u_veg_fade.w - u_veg_fade.z) * 0.45, u_veg_fade.w, keep_u);
+    float agl_fade = 1.0 - smoothstep(max(120.0, agl_hi_t - (u_veg_fade.w - u_veg_fade.z) * 0.55), agl_hi_t, u_cam_agl);
     float near_fade = (!low_shrub && u_near_cut_m > 1.0) ? smoothstep(u_near_cut_m - 25.0, u_near_cut_m + 15.0, dist) : 1.0;
-    float fade = dist_fade * agl_fade * near_fade;
+    float batch_eased = smoothstep(0.0, 1.0, u_batch_fade);
+    float residency_fade = batch == 0 ? 1.0 : (batch == 1 ? batch_eased : 1.0 - batch_eased);
+    float fade = dist_fade * agl_fade * near_fade * residency_fade;
     if (fade <= 0.01) {
         gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
 
-    // Gently sink distant crowns into the rising terrain-canopy height as they dissolve out.
-    float H = t.pos_h.w * mix(0.45, 1.0, smoothstep(0.0, 0.72, fade));
-    float far_w = mix(1.0, 1.18, smoothstep(800.0, 2200.0, dist));
+    // Gently sink dissolving far-horizon crowns only (never shrink/sprout during batch crossfades!).
+    float H = t.pos_h.w * mix(0.60, 1.0, smoothstep(0.0, 0.85, dist_fade));
+    float far_w = mix(1.0, (u_veg_quality <= 0) ? 1.52 : 1.46, smoothstep(140.0, max(450.0, u_tier_hi.y * 0.85), dist));
     // Tight species bounding radius in unit tree space (covers irregular boughs & width variation).
     bool new_broad = (sp >= 8 && sp <= 10) || sp == 13;
     float rad_u = (low_shrub ? 0.94 : (new_broad ? 0.90 : ((sp == 0 || sp == 4) ? 0.86 :
@@ -109,7 +136,7 @@ void main() {
     v_ground_msl = t.pos_h.y;
     v_world_en = t.pos_h.xz;
     v_dist = dist;
-    v_dem_sun = (u_dem_enabled == 1 && dist < 900.0)
+    v_dem_sun = (u_dem_enabled == 1 && dist < 1500.0)
         ? dem_sun_occ_vert(t.pos_h.xz, t.pos_h.y + H * 0.55, normalize(u_sun))
         : 1.0;
     gl_Position = u_vp * vec4(quad_pos, 1.0);

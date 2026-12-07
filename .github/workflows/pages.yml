@@ -5,7 +5,13 @@ on:
     branches: [main]
     paths:
       - website/**
+      - docs/RELEASE_*.md
+      - tools/sync_website_github.py
       - .github/workflows/pages.yml
+  release:
+    types: [published, edited, released]
+  schedule:
+    - cron: '0 6 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -23,6 +29,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Sync GitHub releases and commits
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/sync_website_github.py --check
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
       - name: Build the site

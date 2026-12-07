@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.7 (2026-12-04)
+
+[Release notes and promo video](docs/RELEASE_0.3.7.md) · [opensky-promo-release-0.3.7.mp4](docs/videos/releases/0.3.7/opensky-promo-release-0.3.7.mp4)
+
+- **Format-2 Aircraft Packages & Native Rotax 912 ULS Systems**: Added format-2 `aircraft.ini` support (`rotax_912_uls_v1`, configurable gear/parking geometry, independent ignition circuits, starter, choke, automatic pressure-compensated mixture, 14 V / 18 A generator, coolant thermals, and geared engine/prop RPM) plus isolated per-addon saves under `aircraft-profiles/pack-<id>/` (`--list-aircraft`, `--aircraft <id>`).
+- **Pre-Baked Ultra Water Wave & Rain States**: Added original offline FFT wave-state and raindrop-impact atlas (`game/assets/pbr/water_wave_states.png` via `tools/bake_water_states.py`) with weather-coupled directional sea-state interpolation and upwind terrain wind-sheltering in `cdlod_terrain.frag`.
+- **Data-Driven Regional Scenery & Atlas Support**: Added generic `<region_id>_style.json` parsing (`zones`, `vegetation_zones`, 3D `landmarks` + footprint exclusions), pack-bundled `<region_id>_atlas_{albedo,normal,orm}` loading, and cross-region overlapping city-chunk owner deduplication (`world_objects.cpp`).
+- **Smoother Streaming & Vegetation Residency**: Added pause-safe transition timing, imagery-only refinement crossfades (`Z<=15` → `Z>=16`), smooth distance-decay vegetation capping, and batch residency fades.
+- **F1 Balanced Renoir verification**: `pyrenees` 96.3 FPS (p95 18.88 ms), `zaragoza` 100.3 FPS (p95 21.15 ms), `mediano` 110.8 FPS (p95 17.11 ms), `stress_350kt` 111.5 FPS (p95 17.90 ms) — all ≥ 60 FPS with zero frames > 33.3 ms.
+
 ## 0.3.6 (2026-12-03)
 
 [Release notes and promo video](docs/RELEASE_0.3.6.md) · [opensky-promo-release-0.3.6.mp4](docs/videos/releases/0.3.6/opensky-promo-release-0.3.6.mp4)

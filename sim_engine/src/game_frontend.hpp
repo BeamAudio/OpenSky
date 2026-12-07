@@ -29,7 +29,8 @@ public:
 
     ~GameFrontend();
     bool init(const PackReader &pack, const std::string &shader_root, const std::string &asset_root,
-              std::filesystem::path profile_file, const AircraftPackage &aircraft);
+              std::filesystem::path profile_file, const AircraftPackage &aircraft,
+              const std::filesystem::path &legacy_profile_file = {});
     void draw_menu(AircraftAndHud &aircraft, SkyAndClouds &sky, const PlatformWindow &win,
                    bool preparing_airfield, int &time_of_day,
                    RegionalAtmosphere *reg_atmo = nullptr, double sim_time_sec = 0.0);

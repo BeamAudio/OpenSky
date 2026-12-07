@@ -13,7 +13,7 @@
 
 ## Strict Rules
 
-1. **Strict `aircraft.ini` format-1 manifest:** Keep only supported manifest keys, relative paths (no `..` or absolute paths), and canonical `node.exterior_*` / `node.cockpit_*` GLTF bindings. Do not add unsupported `systems.lua` or `cockpit.lua` scripts.
+1. **Strict `aircraft.ini` manifest (format 1 or 2):** Keep only supported manifest keys, relative paths (no `..` or absolute paths), and canonical `node.exterior_*` / `node.cockpit_*` GLTF bindings. Format 2 adds the `rotax_912_uls_v1` profile, gear/parking geometry and `min_sim_version`; see [MODDING.md](../docs/MODDING.md). Do not add unsupported `systems.lua` or `cockpit.lua` scripts.
 2. **Provenance & zero prohibited licenses:** Every asset under `game/assets/` and `game/aircraft/` MUST be original or openly licensed and documented in [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md). GPL aircraft models/XMLs/textures and Esri imagery are strictly prohibited.
-3. **Tiered asset discipline:** Keep `game/assets/pbr/` and `game/assets/models/` organized so `F1`/`F2` iGPU Balanced stays fast and lean in VRAM while `F3`/`F4` dGPU High/Ultra can load richer 3D architectural/vegetation models and higher-detail material atlases.
+3. **Tiered asset discipline:** Keep `game/assets/pbr/` and `game/assets/models/` organized so Balanced (`F1`) stays fast and lean in VRAM on iGPUs while High (`F2`) and Ultra (`F3`) can load richer 3D architectural/vegetation models and higher-detail material atlases.
 4. **No tracked binaries in `game/bin/`:** Never commit compiled `.dll` or `.so` files into `game/bin/`.

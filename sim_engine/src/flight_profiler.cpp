@@ -52,31 +52,57 @@ void sample_thermals(double &cpu_temp_c, double &gpu_temp_c, double &gpu_power_w
     using FnCollect = LONG(WINAPI *)(PdhHandle);
     using FnGetArrayW = LONG(WINAPI *)(PdhHandle, DWORD, DWORD *, DWORD *, PdhFmtItem *);
 
-    struct WinThermalPdh {
+    struct KmtAdapterInfo { UINT hAdapter; LUID AdapterLuid; UINT NumOfSources; BOOL bPresentMoveRegionsPreferred; };
+    struct KmtEnumAdapters2 { ULONG NumAdapters; KmtAdapterInfo *pAdapters; };
+    struct KmtAdapterPerfData {
+        UINT PhysicalAdapterIndex;
+        uint64_t MemoryFrequency;
+        uint64_t MaxMemoryFrequency;
+        uint64_t MaxMemoryFrequencyOC;
+        uint64_t MemoryBandwidth;
+        uint64_t PCIEBandwidth;
+        ULONG FanRPM;
+        ULONG Power;
+        ULONG Temperature;
+        uint8_t PowerStateOverride;
+    };
+    struct KmtQueryAdapterInfo { UINT hAdapter; UINT Type; void *pPrivateDriverData; UINT PrivateDriverDataSize; };
+    struct KmtCloseAdapter { UINT hAdapter; };
+    using FnEnumAdapters2 = LONG(WINAPI *)(KmtEnumAdapters2 *);
+    using FnQueryAdapterInfo = LONG(WINAPI *)(KmtQueryAdapterInfo *);
+    using FnCloseAdapter = LONG(WINAPI *)(KmtCloseAdapter *);
+
+    struct WinThermalSensors {
         bool init_done = false;
-        bool ready = false;
+        bool pdh_ready = false;
         PdhHandle query = nullptr;
         PdhHandle counter = nullptr;
         FnCollect collect = nullptr;
         FnGetArrayW get_array = nullptr;
+        FnEnumAdapters2 enum_adapters = nullptr;
+        FnQueryAdapterInfo query_adapter = nullptr;
+        FnCloseAdapter close_adapter = nullptr;
         double last_sample_s = -10.0;
-        double cached_c = -1.0;
+        double cached_cpu_c = -1.0;
+        double cached_gpu_c = -1.0;
     };
-    static WinThermalPdh s;
+    static WinThermalSensors s;
 
     const double now_s = PlatformWindow::now_sec();
-    if (s.init_done && (now_s - s.last_sample_s) < 1.0) {
-        if (s.cached_c > 0.0) {
-            cpu_temp_c = std::max(cpu_temp_c, s.cached_c);
-            gpu_temp_c = std::max(gpu_temp_c, s.cached_c);
-        }
+    if (s.init_done && (now_s - s.last_sample_s) < 0.5) {
+        if (s.cached_cpu_c > 0.0) cpu_temp_c = std::max(cpu_temp_c, s.cached_cpu_c);
+        if (s.cached_gpu_c > 0.0) gpu_temp_c = std::max(gpu_temp_c, s.cached_gpu_c);
         return;
     }
     s.last_sample_s = now_s;
     if (!s.init_done) {
         s.init_done = true;
-        HMODULE mod = LoadLibraryW(L"pdh.dll");
-        if (mod) {
+        if (HMODULE gdi = LoadLibraryW(L"gdi32.dll")) {
+            s.enum_adapters = reinterpret_cast<FnEnumAdapters2>(reinterpret_cast<void *>(GetProcAddress(gdi, "D3DKMTEnumAdapters2")));
+            s.query_adapter = reinterpret_cast<FnQueryAdapterInfo>(reinterpret_cast<void *>(GetProcAddress(gdi, "D3DKMTQueryAdapterInfo")));
+            s.close_adapter = reinterpret_cast<FnCloseAdapter>(reinterpret_cast<void *>(GetProcAddress(gdi, "D3DKMTCloseAdapter")));
+        }
+        if (HMODULE mod = LoadLibraryW(L"pdh.dll")) {
             auto open_q = reinterpret_cast<FnOpenQueryW>(reinterpret_cast<void *>(GetProcAddress(mod, "PdhOpenQueryW")));
             auto add_c = reinterpret_cast<FnAddCounterW>(reinterpret_cast<void *>(GetProcAddress(mod, "PdhAddEnglishCounterW")));
             if (!add_c) add_c = reinterpret_cast<FnAddCounterW>(reinterpret_cast<void *>(GetProcAddress(mod, "PdhAddCounterW")));
@@ -85,11 +111,37 @@ void sample_thermals(double &cpu_temp_c, double &gpu_temp_c, double &gpu_power_w
             if (open_q && add_c && s.collect && s.get_array &&
                 open_q(nullptr, 0, &s.query) == 0 &&
                 add_c(s.query, L"\\Thermal Zone Information(*)\\Temperature", 0, &s.counter) == 0) {
-                s.ready = true;
+                s.pdh_ready = true;
             }
         }
     }
-    if (!s.ready || s.collect(s.query) != 0) return;
+
+    double best_gpu_c = -1.0;
+    if (s.enum_adapters && s.query_adapter && s.close_adapter) {
+        KmtEnumAdapters2 ea{};
+        if (s.enum_adapters(&ea) == 0 && ea.NumAdapters > 0 && ea.NumAdapters <= 128) {
+            std::vector<KmtAdapterInfo> adapters(ea.NumAdapters);
+            ea.pAdapters = adapters.data();
+            if (s.enum_adapters(&ea) == 0) {
+                for (ULONG i = 0; i < ea.NumAdapters; ++i) {
+                    const UINT h = adapters[i].hAdapter;
+                    KmtAdapterPerfData perf{};
+                    perf.PhysicalAdapterIndex = 0;
+                    KmtQueryAdapterInfo q{h, 62u /* KMTQAITYPE_ADAPTERPERFDATA */, &perf, sizeof(perf)};
+                    if (s.query_adapter(&q) == 0 && perf.Temperature > 0) {
+                        const double c = static_cast<double>(perf.Temperature) * 0.1;
+                        if (c > 15.0 && c < 125.0) best_gpu_c = std::max(best_gpu_c, c);
+                    }
+                    KmtCloseAdapter ca{h};
+                    s.close_adapter(&ca);
+                }
+            }
+        }
+    }
+    s.cached_gpu_c = best_gpu_c;
+    if (best_gpu_c > 0.0) gpu_temp_c = std::max(gpu_temp_c, best_gpu_c);
+
+    if (!s.pdh_ready || s.collect(s.query) != 0) return;
     constexpr DWORD kPdhFmtDouble = 0x00000200;
     DWORD buf_sz = 0, item_cnt = 0;
     s.get_array(s.counter, kPdhFmtDouble, &buf_sz, &item_cnt, nullptr);
@@ -107,11 +159,8 @@ void sample_thermals(double &cpu_temp_c, double &gpu_temp_c, double &gpu_power_w
         else if (raw >= 2700.0 && raw <= 4100.0) c = raw * 0.1 - 273.15;
         if (c > 15.0 && c < 125.0) peak_c = std::max(peak_c, c);
     }
-    s.cached_c = peak_c;
-    if (peak_c > 0.0) {
-        cpu_temp_c = std::max(cpu_temp_c, peak_c);
-        gpu_temp_c = std::max(gpu_temp_c, peak_c);
-    }
+    s.cached_cpu_c = peak_c;
+    if (peak_c > 0.0) cpu_temp_c = std::max(cpu_temp_c, peak_c);
 }
 
 std::filesystem::path render_device() { return {}; }
@@ -445,7 +494,7 @@ double FlightProfiler::build_ms_per_page() const {
 double FlightProfiler::sample_package_temp_c() {
     double c = -1.0, g = -1.0, p = -1.0;
     sample_thermals(c, g, p);
-    return std::max(c, g);
+    return g > 0.0 ? g : c;
 }
 
 } // namespace nsim

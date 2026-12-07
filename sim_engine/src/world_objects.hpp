@@ -226,8 +226,16 @@ private:
         std::vector<CityChunkInfo> chunks;
         std::unordered_map<int64_t, std::vector<uint32_t>> macro_grid;
         std::unordered_map<int64_t, uint8_t> dense_cells;
+        std::string atlas_albedo_path, atlas_normal_path, atlas_orm_path;
+        GLuint atlas_alb = 0, atlas_nrm = 0, atlas_orm = 0;
+        bool atlas_attempted = false;
+        bool has_custom_style = false;
     };
     struct CityRegionData {
+        struct DecodedTex {
+            int w = 0, h = 0;
+            std::vector<uint8_t> rgba;
+        };
         std::vector<BldgGpu> distant_buildings;
         std::vector<DistantCityCell> distant_cells;
         double complete_radius_m = 0.0;
@@ -235,6 +243,8 @@ private:
         std::vector<uint32_t> indices;
         std::vector<CityChunkInfo> chunks;
         std::unordered_map<int64_t, std::vector<uint32_t>> macro_grid;
+        DecodedTex atlas_alb_img, atlas_nrm_img, atlas_orm_img;
+        bool atlas_decoded = false;
     };
     struct CityStream {
         CityRegionGpu *region = nullptr;
@@ -272,17 +282,19 @@ private:
         DrawCmd &out_cmd
     );
     GLuint load_tex2d(const std::string &path, bool srgb, bool repeat = true);
+    static GLuint upload_rgba_tex2d(const uint8_t *pix, int w, int h, bool srgb, bool repeat = true);
     bool load_baked_cities(const std::string &pack_dir);
     bool load_city_region_meta(CityRegionGpu &cr);
     static std::optional<CityRegionData> read_city_region(const PackReader &pack, const CityRegionGpu &cr,
-                                                       double cam_le, double cam_ln);
+                                                       double cam_le, double cam_ln, double stream_radius_m = 22000.0);
     static void gather_distant_city(const PackReader &pack, const CityRegionGpu &cr,
                                     double cam_le, double cam_ln, CityRegionData &data);
     void publish_city_region(CityRegionGpu &cr, CityRegionData &&data, double le, double ln, GLuint vbo, GLuint ebo);
     void reset_city_stream();
-    void unload_city_region_gpu(CityRegionGpu &cr);
+    void unload_city_region_gpu(CityRegionGpu &cr, bool keep_atlas = false);
     void update_city_region_transforms();
-    void ensure_city_regions_for_camera(double cam_east_m, double cam_north_m, bool preload = false, size_t upload_budget = 512 * 1024);
+    void ensure_city_regions_for_camera(double cam_east_m, double cam_north_m, bool preload = false,
+                                        size_t upload_budget = 512 * 1024, double stream_radius_m = 22000.0);
     bool is_dense_urban_en(double e, double n) const;
     std::vector<BldgGpu> build_buildings_cpu(const PackReader::WorldFrame &frame) const;
     std::vector<float> build_runways_cpu(const PackReader::WorldFrame &frame) const;

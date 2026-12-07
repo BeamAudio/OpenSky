@@ -33,6 +33,11 @@ set(SIM_SOURCES
     sim_engine/src/audio_engine.cpp
     sim_engine/src/aircraft_package.cpp
     sim_engine/src/aircraft_hud.cpp
+    sim_engine/src/aircraft_flight_control.cpp
+    sim_engine/src/aircraft_avionics.cpp
+    sim_engine/src/aircraft_rain_fx.cpp
+    sim_engine/src/aircraft_renderer.cpp
+    sim_engine/src/cockpit_interaction.cpp
     sim_engine/src/game_frontend.cpp
     sim_engine/src/aircraft_session.cpp
     sim_engine/src/fleet_profile.cpp
@@ -41,6 +46,10 @@ set(SIM_SOURCES
     sim_engine/src/runtime_checks.cpp
     sim_engine/src/update_checker.cpp
     sim_engine/src/weather_dynamics.cpp
+    sim_engine/src/app_cli.cpp
+    sim_engine/src/sim_app.cpp
+    sim_engine/src/qa_modes.cpp
+    sim_engine/src/promo_capture.cpp
     sim_engine/src/main.cpp
     engine/src/c172_systems.cpp
     engine/src/flight_model_jsb.cpp

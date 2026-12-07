@@ -26,6 +26,12 @@ def summarize(directory, requested_scenes):
     print("Startup stages (ms)")
     for row in startup:
         print(f"  {row['stage']:30} {float(row['stage_ms']):8.1f}")
+    res_path = directory / "resources.csv"
+    if res_path.is_file():
+        temps = [float(r["package_temp_c"]) for r in read_rows(directory, "resources.csv")
+                 if r.get("package_temp_c") and float(r["package_temp_c"]) > 0.0]
+        if temps:
+            print(f"GPU/Package temp: min {min(temps):.1f} C | mean {mean(temps):.1f} C | max {max(temps):.1f} C")
     frames = defaultdict(list)
     gpu = defaultdict(list)
     for row in read_rows(directory, "frames.csv"):

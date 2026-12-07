@@ -20,8 +20,9 @@ layout(binding = 5) uniform sampler2D u_dem; // F3-only: corridor DEM (R32F, met
 
 uniform mat4 u_vp;
 uniform vec3 u_camera;
-uniform float u_time;
+uniform float u_sway_phase;
 uniform vec2 u_wind_en;
+uniform float u_batch_fade;
 uniform int u_base_offset = 0;
 uniform float u_near_cut_m = 240.0;
 uniform float u_cam_agl = 0.0;
@@ -65,8 +66,12 @@ float dem_sun_occ_3d(vec2 en, float h_msl, vec3 dir) {
 void main() {
     uint tid = tree_indices[u_base_offset + gl_InstanceID];
     TreeVolGpu t = trees[tid];
-    float H = t.pos_h.w;
+    int code = int(floor(t.meta_col.w));
+    int batch = code / 48;
+    int sp = code % 16;
     float seed = fract(t.meta_col.w);
+    t.meta_col.w = float(sp) + seed;
+    float H = t.pos_h.w;
     float yaw = seed * 6.2831853;
     float cy = cos(yaw), sy = sin(yaw);
     float w_scl = 0.85 + fract(seed * 17.31) * 0.34;
@@ -76,9 +81,9 @@ void main() {
     vec3 p_rot = vec3(p_loc.x * cy - p_loc.z * sy, p_loc.y, p_loc.x * sy + p_loc.z * cy);
     vec3 n_rot = normalize(vec3(a_nrm.x * cy - a_nrm.z * sy, a_nrm.y, a_nrm.x * sy + a_nrm.z * cy));
 
-    float wspd = length(u_wind_en);
-    float wphase = u_time * (1.4 + clamp(wspd * 0.14, 0.0, 2.5)) + seed * 6.283;
-    vec2 sway = (u_wind_en * 0.006 + vec2(0.008, 0.005)) * sin(wphase) * clamp(0.35 + wspd * 0.12, 0.35, 1.4) * (a_pos.y * a_pos.y);
+    vec2 bend = clamp(u_wind_en, vec2(-16.0), vec2(16.0)) * 0.002;
+    float wave = 0.55 + 0.45 * sin(u_sway_phase + seed * 6.2831853);
+    vec2 sway = bend * wave * (a_pos.y * a_pos.y);
 
     vec3 base_cam = vec3(t.pos_h.x - u_camera.x, t.pos_h.y - u_camera.y, u_camera.z - t.pos_h.z);
     vec3 wpos = base_cam + vec3(p_rot.x * H + sway.x * H, p_rot.y * H, -p_rot.z * H - sway.y * H);
@@ -87,7 +92,9 @@ void main() {
 
     float dist = length(wpos);
     float agl_fade = 1.0 - smoothstep(u_veg_fade.z, u_veg_fade.w, u_cam_agl);
-    v_fade = (1.0 - smoothstep(u_near_cut_m - 35.0, u_near_cut_m + 15.0, dist)) * agl_fade;
+    float batch_eased = smoothstep(0.0, 1.0, u_batch_fade);
+    float residency_fade = batch == 0 ? 1.0 : (batch == 1 ? batch_eased : 1.0 - batch_eased);
+    v_fade = (1.0 - smoothstep(u_near_cut_m - 35.0, u_near_cut_m + 15.0, dist)) * agl_fade * residency_fade;
     v_world_pos = wpos;
     v_nrm = n_rot;
     v_uv = a_uv;

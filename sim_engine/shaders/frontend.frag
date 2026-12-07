@@ -148,7 +148,37 @@ void main() {
         if (u_wx_cloud_rain) {
             vec4 wx;
             if (sample_model(degrees, wx)) {
-                color = mix(color, vec3(.89, .93, .97), .65 * clamp(wx.z, 0.0, 1.0));
+                float cl = clamp(wx.z, 0.0, 1.0);
+                // Crisp multi-scale cloud edge modulation (breaks bilinear grid smoothing when zoomed on map)
+                vec2 h1 = hash22(floor(degrees * 24.0));
+                vec2 f1 = fract(degrees * 24.0);
+                vec2 u1 = f1 * f1 * (3.0 - 2.0 * f1);
+                float n_wisp = mix(
+                    mix(hash22(floor(degrees * 24.0)).x, hash22(floor(degrees * 24.0) + vec2(1, 0)).x, u1.x),
+                    mix(hash22(floor(degrees * 24.0) + vec2(0, 1)).x, hash22(floor(degrees * 24.0) + vec2(1, 1)).x, u1.x),
+                    u1.y);
+                float cl_mod = clamp(cl * (0.86 + 0.28 * n_wisp), 0.0, 1.0);
+                // Clear thin haze floor (< 0.08) so dry valleys stay crisp while cloud banks pop like 0.3.6 satellite map!
+                float cl_vis = smoothstep(0.06, 0.92, cl_mod);
+                if (cl_vis > 0.004) {
+                    vec2 cell_deg = 1.0 / max(vec2(textureSize(u_wx_field, 0)) * u_wx_geo.zw, vec2(1e-4));
+                    float dsx = max(cell_deg.x * 0.85, 0.015);
+                    float dsy = max(cell_deg.y * 0.85, 0.015);
+                    vec4 wx_e, wx_w, wx_n, wx_s;
+                    float ce = sample_model(degrees + vec2( dsx, 0.0), wx_e) ? clamp(wx_e.z, 0.0, 1.0) : cl;
+                    float cw = sample_model(degrees + vec2(-dsx, 0.0), wx_w) ? clamp(wx_w.z, 0.0, 1.0) : cl;
+                    float cn = sample_model(degrees + vec2(0.0,  dsy), wx_n) ? clamp(wx_n.z, 0.0, 1.0) : cl;
+                    float cs = sample_model(degrees + vec2(0.0, -dsy), wx_s) ? clamp(wx_s.z, 0.0, 1.0) : cl;
+                    float slope_n = ((cn - cs) - (ce - cw)) * 0.5;
+                    float light = 0.14 * tanh(clamp(16.0 * slope_n, -8.0, 8.0));
+                    float cloud_alpha = 1.0 - exp(-3.4 * cl_vis);
+                    vec3 cloud_col = clamp(vec3(0.86, 0.91, 0.97) + vec3(light * 0.95, light, light * 1.08),
+                                           vec3(0.68, 0.74, 0.82), vec3(1.0));
+                    vec4 wx_sh;
+                    float cl_sh = sample_model(degrees + vec2(-dsx * 1.2, dsy * 1.2), wx_sh) ? clamp(wx_sh.z, 0.0, 1.0) : cl;
+                    float sh_alpha = (1.0 - exp(-2.8 * smoothstep(0.08, 0.90, cl_sh))) * 0.48;
+                    color = mix(color * (1.0 - sh_alpha), cloud_col, cloud_alpha * 0.94);
+                }
                 vec3 precip = mix(vec3(.17,.71,.56), vec3(.98,.76,.20), smoothstep(.2, 8.0, wx.w));
                 precip = mix(precip, vec3(.94,.24,.28), smoothstep(8.0, 28.0, wx.w));
                 float light_rain = .30 * smoothstep(.05, .65, wx.w);

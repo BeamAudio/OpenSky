@@ -1,13 +1,14 @@
 ---
 layout: default
 ---
-<article class="post-page">
-  <header class="page-heading">
-    <p class="eyebrow">{{ page.category | default: 'Release update' }}</p>
+<article style="padding-bottom:3.5rem">
+  <header class="page-head">
+    <span class="mono"><time datetime="{{ page.date | date_to_xmlschema }}">{{ page.date | date: "%Y-%m-%d" }}</time> · {{ page.category | default: "Vlog" }}</span>
     <h1>{{ page.title }}</h1>
-    <p class="post-date"><time datetime="{{ page.date | date_to_xmlschema }}">{{ page.date | date: "%B %-d, %Y" }}</time> · OpenSky {{ page.version }}</p>
-    {% if page.image %}<img class="post-hero" src="{{ page.image | relative_url }}" alt="{{ page.image_alt | default: page.title | escape }}" width="1600" height="900">{% endif %}
+    {% if page.description %}<p class="muted" style="max-width:44rem;margin:.7rem 0 0">{{ page.description }}</p>{% endif %}
   </header>
-  <div class="prose">{{ content }}</div>
-  <p class="post-back"><a href="{{ '/releases/' | relative_url }}">← All release updates</a></p>
+  <div class="prose">
+    {{ content }}
+  </div>
+  <p style="margin-top:2.4rem"><a href="{{ '/releases/' | relative_url }}">← Back to Releases &amp; Vlog</a></p>
 </article>

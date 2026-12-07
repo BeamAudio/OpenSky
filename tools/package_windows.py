@@ -31,6 +31,15 @@ def region_file_tuple(region_id: str) -> tuple[str, ...]:
     )
 
 
+def auto_region_companions(region_id: str) -> tuple[str, ...]:
+    return (
+        f"{region_id}_atlas_albedo.jpg",
+        f"{region_id}_atlas_normal.jpg",
+        f"{region_id}_atlas_orm.png",
+        f"{region_id}_style.json",
+    )
+
+
 # Independently licensed supplements ship as companion sidecars. They are
 # optional for older installs but MUST be included when present so a 1.0 pack
 # is reproducible from the supported packager.
@@ -256,14 +265,16 @@ def build_region_addon_zip(
     version: str,
     no_zip: bool,
     optional_files: tuple[str, ...] = (),
+    pack_version: str | None = None,
 ) -> list[Path]:
-    stage_dir = out_dir / f"OpenSky-{version}-win64-{slug}"
+    archive_prefix = f"OpenSky-Terrain-{pack_version}" if pack_version else f"OpenSky-{version}-win64"
+    stage_dir = out_dir / f"{archive_prefix}-{slug}"
     stage_region_addon(stage_dir, slug, title, details, files, packs_dir, version, optional_files)
     print(f"[PACK-WIN] Staged addon {stage_dir}")
     if no_zip:
         return [stage_dir]
 
-    zip_path = out_dir / f"OpenSky-{version}-win64-{slug}.zip"
+    zip_path = out_dir / f"{archive_prefix}-{slug}.zip"
     zip_directory(stage_dir, zip_path, include_root_dir=False)
     shutil.rmtree(stage_dir)
     size = zip_path.stat().st_size
@@ -279,13 +290,13 @@ def build_region_addon_zip(
         raise RuntimeError(f"{zip_path.name} exceeds 2 GiB GitHub release asset cap and cannot be split")
 
     outputs: list[Path] = []
-    for sub_slug, sub_title, sub_files in (
-        (slug, title, base_files),
-        (f"{slug}-cities", f"{title} (3D Cities)", city_files),
+    for sub_slug, sub_title, sub_files, sub_opt in (
+        (slug, title, base_files, optional_files),
+        (f"{slug}-cities", f"{title} (3D Cities)", city_files, ()),
     ):
-        sub_stage = out_dir / f"OpenSky-{version}-win64-{sub_slug}"
-        stage_region_addon(sub_stage, sub_slug, sub_title, details, sub_files, packs_dir, version, optional_files)
-        sub_zip = out_dir / f"OpenSky-{version}-win64-{sub_slug}.zip"
+        sub_stage = out_dir / f"{archive_prefix}-{sub_slug}"
+        stage_region_addon(sub_stage, sub_slug, sub_title, details, sub_files, packs_dir, version, sub_opt)
+        sub_zip = out_dir / f"{archive_prefix}-{sub_slug}.zip"
         zip_directory(sub_stage, sub_zip, include_root_dir=False)
         shutil.rmtree(sub_stage)
         sub_size = sub_zip.stat().st_size
@@ -357,7 +368,12 @@ def main() -> int:
             if missing_slugs:
                 ap.error("Requested add-on pack files missing from --packs-dir: " + ", ".join(missing_slugs))
         for slug, title, files, details in selected:
-            build_region_addon_zip(out_dir, slug, title, details, files, packs_dir, args.version, args.no_zip)
+            region_id = files[0].removesuffix(".nspack")
+            opt_files = OPTIONAL_COMPANIONS.get(slug, ()) + auto_region_companions(region_id)
+            build_region_addon_zip(
+                out_dir, slug, title, details, files, packs_dir, args.version, args.no_zip,
+                optional_files=opt_files, pack_version=args.pack_version,
+            )
     return 0
 
 

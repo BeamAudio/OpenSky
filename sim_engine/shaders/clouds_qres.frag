@@ -39,6 +39,8 @@ layout(binding = 10) uniform sampler2DArray u_prev_field;
 layout(binding = 11) uniform sampler2DArray u_prev_local_field;
 uniform float u_field_blend;
 uniform float u_frame_phase;      // Monotonic golden-ratio sub-step phase [0..1)
+uniform int u_shaft_quality = 0;  // 0 = F1 Balanced, 1 = F2 High, 2 = F3 Ultra
+uniform float u_max_domain_rain = 0.0;
 
 const float R_EARTH = 6378137.0;
 const float PI = 3.14159265;
@@ -157,12 +159,15 @@ float rain_extinction(vec2 p_en, float altitude, float depth_below_base) {
     vec2 wind = sample_regional_layer_fast(p_en, 5.0, local_uv, local_weight).xy;
     float fall_spd = mix(7.5, 1.8, u_wx_fx.y);
     vec2 source = p_en - wind * (depth_below_base / fall_spd) + u_cloud_advect * 1.15;
-    vec3 macro = textureLod(u_cloud_noise, source * MACRO_FREQ, 0.9).rgb;
-    float shaft = smoothstep(0.46, 0.78, macro.r * 0.68 + macro.b * 0.32);
-    vec3 streak = vec3(source * 0.00145, (altitude + u_time * fall_spd) * 0.00048);
-    float bands = textureLod(u_cloud_vol3d, streak, 0.35).b;
-    float flux = clamp(rate * 0.14, 0.0, 1.5);
-    return flux * shaft * mix(0.28, 1.25, bands) * mix(0.00022, 0.00028, u_wx_fx.y);
+    vec3 macro = textureLod(u_cloud_noise, source * MACRO_FREQ, 0.7).rgb;
+    float shaft = smoothstep(0.32, 0.74, macro.r * 0.68 + macro.b * 0.32);
+    // Vertical wind-sheared rain curtains + ground downdraft flare
+    float flare = 1.0 + 0.18 * smoothstep(250.0, 0.0, altitude - ground);
+    vec3 streak = vec3(source * (0.00165 / flare), (altitude + u_time * fall_spd) * 0.00042);
+    float bands = textureLod(u_cloud_vol3d, streak, 0.25).b;
+    float fine_curtain = textureLod(u_cloud_noise, source * 0.00058 + vec2(0.0, u_time * 0.015), 0.35).g;
+    float flux = clamp(pow(max(0.0, rate * 0.16), 0.78), 0.0, 2.2);
+    return flux * shaft * mix(0.34, 1.38, bands * 0.68 + fine_curtain * 0.32) * mix(0.00048, 0.00062, u_wx_fx.y);
 }
 
 float valley_fog_extinction(vec2 p_en, float altitude) {
@@ -426,24 +431,30 @@ void main() {
     vec3 accum = vec3(0.0);
     float w_dist = 0.0, w_sum = 0.0;
 
-    // 1. Rain shafts & valley radiation fog below cloud base.
-    float rain_end = min(max_ray_t, 12000.0);
+    // 1. Rain shafts & valley radiation fog below cloud base (visible across F1/F2/F3 even from dry air!).
+    float max_rain_dist = (u_shaft_quality >= 2) ? 28000.0 : (u_shaft_quality == 1 ? 24000.0 : 18000.0);
+    float rain_end = min(max_ray_t, max_rain_dist);
     if (u_cam_alt_m < u_cloud_base_m && vy > 0.002) {
         rain_end = min(rain_end, intersect_shell_above(u_cloud_base_m - u_cam_alt_m, vy));
     }
-    float rain_strength = max(smoothstep(0.05, 0.14, u_precip), smoothstep(0.32, 0.54, u_wx_fx.w));
-    float rain_visibility = rain_strength * (1.0 - smoothstep(200.0, 500.0, u_cam_alt_m - u_cloud_base_m));
+    float domain_rain_s = smoothstep(0.15, 2.2, u_max_domain_rain);
+    float rain_strength = max(max(smoothstep(0.03, 0.12, u_precip), smoothstep(0.12, 0.42, u_wx_fx.w)), domain_rain_s);
+    float rain_visibility = rain_strength * (1.0 - smoothstep(300.0, 850.0, u_cam_alt_m - u_cloud_base_m));
     bool do_rain = rain_visibility > 0.0 && rain_end > 12.0;
     bool do_vfog = (u_wx_fx.x > 0.04) && rain_end > 18.0;
     if (do_rain || do_vfog) {
-        float sun_scatter = pow(max(0.0, cos_th), 4.0) * sun_vis;
-        vec3 rain_col = mix(u_cloud_shadow * 0.34, u_haze_cool * 0.54, 0.36) + u_cloud_lit * (sun_scatter * 0.32);
+        float sun_scatter = pow(max(0.0, cos_th), 5.0) * sun_vis;
+        float virga_rim = pow(max(0.0, cos_th), 2.5) * sun_vis;
+        vec3 rain_col = mix(u_cloud_shadow * 0.28, u_haze_cool * 0.44, 0.34)
+                      + u_cloud_lit * (sun_scatter * 0.48 + virga_rim * 0.14);
         vec3 snow_col = mix(u_haze_cool * 0.86, u_cloud_lit * 1.00, 0.58);
         vec3 precip_light = mix(rain_col, snow_col, u_wx_fx.y) + vec3(0.45, 0.58, 0.82) * (u_wx_fx.z * 0.55);
         vec3 fog_light = mix(u_haze_cool * 0.82, u_cloud_lit * 0.90, 0.48) + u_haze_warm * (sun_scatter * 0.22);
-        for (int i = 0; i < 4; ++i) {
-            if (trans < 0.04) break;
-            float a = float(i) * 0.25, b = float(i + 1) * 0.25;
+        int rain_steps = (u_shaft_quality >= 2) ? 16 : (u_shaft_quality == 1 ? 10 : 6);
+        float inv_rs = 1.0 / float(rain_steps);
+        for (int i = 0; i < 16; ++i) {
+            if (i >= rain_steps || trans < 0.04) break;
+            float a = float(i) * inv_rs, b = float(i + 1) * inv_rs;
             float t = mix(a * a, b * b, sub_jitter) * rain_end;
             float alt = u_cam_alt_m + vy * t + (1.0 - vy * vy) * t * t / (2.0 * R_EARTH);
             float seg_len = rain_end * (b * b - a * a);
@@ -456,7 +467,7 @@ void main() {
             float sig_tot = sig_r + sig_f;
             if (sig_tot > 1e-6) {
                 float alpha = 1.0 - exp(-sig_tot * seg_len);
-                float min_t = (do_vfog && sig_f > sig_r) ? 0.10 : 0.48;
+                float min_t = (do_vfog && sig_f > sig_r) ? 0.10 : 0.22;
                 float next_trans = max(min_t, trans * (1.0 - alpha));
                 float w = max(0.0, trans - next_trans);
                 vec3 col = (precip_light * sig_r + fog_light * sig_f) / sig_tot;
@@ -465,6 +476,77 @@ void main() {
                 w_sum += w;
                 trans = next_trans;
             }
+        }
+    }
+
+    // 1b. Path-traced 3D Volumetric Sun Shafts (crepuscular rays shadowed by clouds & terrain ridges).
+    if (sun_vis > 0.04 && trans > 0.08 && (u_shaft_quality > 0 || cos_th > 0.15)) {
+        float shaft_max_d = (u_shaft_quality >= 2) ? 26000.0 : (u_shaft_quality == 1 ? 20000.0 : 14000.0);
+        float shaft_end = min(max_ray_t, shaft_max_d);
+        if (u_cam_alt_m < u_cloud_base_m + 350.0 && vy > 0.004) {
+            shaft_end = min(shaft_end, intersect_shell_above(max(60.0, u_cloud_base_m + 220.0 - u_cam_alt_m), vy));
+        }
+        if (shaft_end > 45.0) {
+            int s_steps = (u_shaft_quality >= 2) ? 12 : (u_shaft_quality == 1 ? 6 : 4);
+            float inv_ss = 1.0 / float(s_steps);
+            vec2 s_en = vec2(sdir.x, -sdir.z);
+            float s_y = max(0.06, sdir.y);
+            bool have_atmo_s = (u_atmo_domain.z > 0.0 && u_atmo_domain.w > 0.0);
+            float mie_phase = hg_phase_4pi(cos_th, 0.72) * 0.45 + 0.14;
+            float low_sun_boost = mix(1.55, 0.75, clamp(sdir.y / 0.45, 0.0, 1.0));
+            float humid_boost = 1.0 + u_coverage * 0.55 + rain_strength * 0.35;
+            vec3 shaft_col = mix(u_haze_warm * 1.18, u_cloud_lit * 1.08, clamp(sdir.y / 0.35, 0.0, 1.0)) *
+                             (mie_phase * low_sun_boost * humid_boost * sun_vis);
+            float inv_thick_s = 1.0 / max(180.0, u_cloud_thick_m);
+            float beam_acc = 0.0;
+            for (int i = 0; i < 12; ++i) {
+                if (i >= s_steps) break;
+                float u0 = float(i) * inv_ss;
+                float u1 = float(i + 1) * inv_ss;
+                float t = mix(u0 * u0, u1 * u1, sub_jitter) * shaft_end;
+                float seg_len = shaft_end * (u1 * u1 - u0 * u0);
+                float alt = u_cam_alt_m + vy * t + (1.0 - vy * vy) * t * t / (2.0 * R_EARTH);
+                vec2 p_en = u_cam_en + ray_en * t;
+                float gnd = have_atmo_s ? sample_regional_ground(p_en) : 0.0;
+                float agl = alt - gnd;
+                if (agl < 0.0) continue;
+
+                // Shadow ray toward sun through cloud slab & mountain ridges
+                float sun_t = 1.0;
+                float cloud_alt = u_cloud_base_m + u_cloud_thick_m * 0.32;
+                if (have_atmo_s && alt < cloud_alt) {
+                    float t_cld = clamp((cloud_alt - alt) / s_y, 0.0, 22000.0);
+                    vec2 hit_en = p_en + s_en * t_cld;
+                    float col_cov = sample_regional_layer(hit_en, CLOUD_COLUMN_SLICE).r;
+                    float cld_occ = smoothstep(0.30, 0.72, col_cov);
+                    if (u_shaft_quality >= 2) {
+                        float sh_d = eval_cloud_shape_fast(hit_en, cloud_alt, t + t_cld,
+                                                           col_cov, 0.78, u_precip * 0.5, 0.0,
+                                                           u_cloud_advect, vec2(0.0), inv_thick_s);
+                        cld_occ = mix(cld_occ, smoothstep(0.10, 0.55, sh_d), 0.65);
+                    }
+                    sun_t *= (1.0 - cld_occ * 0.88);
+                }
+                if (have_atmo_s && u_shaft_quality >= 1 && sun_t > 0.05) {
+                    int r_taps = (u_shaft_quality >= 2) ? 3 : 2;
+                    float rd = 450.0;
+                    for (int k = 0; k < 3; ++k) {
+                        if (k >= r_taps) break;
+                        float rg = sample_regional_ground(p_en + s_en * rd);
+                        float r_alt = alt + s_y * rd;
+                        if (rg > r_alt + 8.0) {
+                            sun_t *= 0.12;
+                            break;
+                        }
+                        rd *= 2.8;
+                    }
+                }
+                float aerosol = exp(-agl / 1850.0) * (1.0 - smoothstep(0.0, 80.0, t) * 0.4);
+                float ext = (u_shaft_quality >= 2) ? 0.000018 : (u_shaft_quality == 1 ? 0.000015 : 0.000012);
+                beam_acc += sun_t * aerosol * seg_len * ext;
+            }
+            float shaft_w = clamp(beam_acc, 0.0, 0.42) * trans;
+            accum += shaft_col * shaft_w;
         }
     }
 

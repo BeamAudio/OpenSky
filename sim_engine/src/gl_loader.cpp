@@ -1,6 +1,7 @@
 #include "gl_loader.hpp"
 
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <vector>
@@ -40,14 +41,35 @@ void *load_proc(const char *name) {
 #endif
 }
 
-std::string read_text_file(const std::string &path) {
-    std::ifstream ifs(path);
-    if (!ifs.is_open()) {
-        std::fprintf(stderr, "[GL] Failed to open shader: %s\n", path.c_str());
+std::string read_text_file(const std::string &path, int depth = 0) {
+    if (depth > 8) {
+        std::fprintf(stderr, "[GL] Shader include depth limit exceeded: %s\n", path.c_str());
         return {};
     }
+    std::ifstream ifs(path);
+    if (!ifs.is_open()) {
+        std::fprintf(stderr, "[GL] Failed to open shader%s: %s\n", depth > 0 ? " include" : "", path.c_str());
+        return {};
+    }
+    const std::filesystem::path base_dir = std::filesystem::path(path).parent_path();
     std::ostringstream ss;
-    ss << ifs.rdbuf();
+    std::string line;
+    while (std::getline(ifs, line)) {
+        size_t first = line.find_first_not_of(" \t");
+        if (first != std::string::npos && line.compare(first, 8, "#include") == 0) {
+            size_t q0 = line.find('"', first + 8);
+            size_t q1 = (q0 != std::string::npos) ? line.find('"', q0 + 1) : std::string::npos;
+            if (q0 != std::string::npos && q1 != std::string::npos) {
+                std::string inc_path = (base_dir / line.substr(q0 + 1, q1 - q0 - 1)).string();
+                std::string inc_src = read_text_file(inc_path, depth + 1);
+                if (inc_src.empty()) return {};
+                ss << inc_src;
+                if (inc_src.back() != '\n') ss << '\n';
+                continue;
+            }
+        }
+        ss << line << '\n';
+    }
     return ss.str();
 }
 

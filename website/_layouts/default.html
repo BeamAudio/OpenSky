@@ -3,91 +3,80 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101a27">
+  <meta name="theme-color" content="#0d131b">
   <meta name="description" content="{{ page.description | default: site.description | escape }}">
   <title>{{ page.title | default: site.title | escape }}</title>
   <link rel="canonical" href="{{ page.url | absolute_url }}">
+  <link rel="icon" type="image/png" href="{{ '/assets/images/opensky-logo.png' | relative_url }}">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap">
   <link rel="stylesheet" href="{{ '/assets/css/site.css' | relative_url }}">
-  <link rel="alternate" type="application/atom+xml" title="OpenSky release journal" href="{{ '/feed.xml' | relative_url }}">
+  <link rel="alternate" type="application/atom+xml" title="OpenSky Releases & Vlog" href="{{ '/feed.xml' | relative_url }}">
   <meta property="og:type" content="{% if page.layout == 'post' %}article{% else %}website{% endif %}">
-  <meta property="og:site_name" content="{{ site.title | escape }}">
+  <meta property="og:site_name" content="OpenSky">
   <meta property="og:title" content="{{ page.title | default: site.title | escape }}">
   <meta property="og:description" content="{{ page.description | default: site.description | escape }}">
   <meta property="og:url" content="{{ page.url | absolute_url }}">
   <meta property="og:image" content="{{ page.image | default: '/assets/images/ultra-picos-de-europa.webp' | absolute_url }}">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="{{ page.title | default: site.title | escape }}">
-  <meta name="twitter:description" content="{{ page.description | default: site.description | escape }}">
-  <meta name="twitter:image" content="{{ page.image | default: '/assets/images/ultra-picos-de-europa.webp' | absolute_url }}">
-  {% if page.layout == 'post' %}<meta property="article:published_time" content="{{ page.date | date_to_xmlschema }}">{% endif %}
+  {% assign core_rel = site.data.github_releases.latest_core %}
   {% if page.url == '/' %}
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
-    "@graph": [
-      {
-        "@type": "WebSite",
-        "name": "OpenSky: The Open Flight Simulator",
-        "url": "https://beamaudio.github.io/OpenSky/",
-        "inLanguage": "en"
-      },
-      {
-        "@type": "SoftwareApplication",
-        "name": "OpenSky: The Open Flight Simulator",
-        "applicationCategory": "GameApplication",
-        "operatingSystem": "Windows and Linux",
-        "softwareVersion": "{{ site.release_version }}",
-        "description": "{{ site.description | escape }}",
-        "image": "https://beamaudio.github.io/OpenSky/assets/images/ultra-picos-de-europa.webp",
-        "downloadUrl": "{{ site.release_url }}",
-        "license": "https://github.com/BeamAudio/OpenSky/blob/main/LICENSE",
-        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
-        "featureList": [
-          "VFR focused free-roam flight simulation",
-          "Instrument flying and simulated aircraft avionics",
-          "Terrain-aware physics-based weather simulation",
-          "Real-time terrain and scenery streaming"
-        ]
-      }
-    ]
+    "@type": "SoftwareApplication",
+    "name": "OpenSky: The Open Flight Simulator",
+    "applicationCategory": "GameApplication",
+    "operatingSystem": "Windows and Linux",
+    "softwareVersion": "{{ core_rel.version | default: '0.3.7' }}",
+    "description": "{{ site.description | escape }}",
+    "image": "https://beamaudio.github.io/OpenSky/assets/images/ultra-picos-de-europa.webp",
+    "downloadUrl": "{{ core_rel.url | default: site.release_url }}",
+    "license": "{{ site.github_url }}/blob/main/LICENSE",
+    "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}
   }
   </script>
   {% endif %}
+  <script defer src="{{ '/assets/js/github-sync.js' | relative_url }}"></script>
 </head>
 <body>
-  <a class="skip-link" href="#main">Skip to content</a>
-  <header class="site-header">
-    <div class="shell header-inner">
-      <a class="brand" href="{{ '/' | relative_url }}" aria-label="OpenSky home">
-        <span class="brand-mark" aria-hidden="true">OS</span>
-        <span class="brand-name">OpenSky<span class="brand-subtitle">THE OPEN FLIGHT SIMULATOR</span></span>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <div class="shell topbar-in">
+      <a class="brand" href="{{ '/' | relative_url }}">
+        <img src="{{ '/assets/images/opensky-logo.png' | relative_url }}" alt="" width="28" height="28">
+        <span>OPENSKY</span>
       </a>
-      <nav class="primary-nav" aria-label="Main navigation">
-        <a href="{{ '/' | relative_url }}#features">Features</a>
-        <a href="{{ '/' | relative_url }}#gallery">Gallery</a>
-        <a href="{{ '/' | relative_url }}#videos">Videos</a>
-        <a href="{{ '/releases/' | relative_url }}">Release journal</a>
-        <a class="nav-source" href="{{ site.github_url }}">Source on GitHub</a>
+      <nav class="nav" aria-label="Main navigation">
+        <a href="{{ '/' | relative_url }}#features">Systems</a>
+        <a href="{{ '/' | relative_url }}#reels">60 FPS Reels</a>
+        <a href="{{ '/' | relative_url }}#gallery">4K Gallery</a>
+        <a href="{{ '/' | relative_url }}#sierra">P2002 Sierra</a>
+        <a href="{{ '/releases/' | relative_url }}">Releases &amp; Vlog</a>
+        <a class="nav-pill" href="{{ site.github_url }}">GitHub</a>
       </nav>
     </div>
   </header>
-  <main id="main" class="shell site-main">
+  <main id="main" class="shell">
     {{ content }}
   </main>
-  <footer class="site-footer">
-    <div class="shell footer-inner">
+  <footer class="footer">
+    <div class="shell">
+      <div class="footer-row">
+        <div>
+          <strong style="color:var(--ink)">OpenSky: The Open Flight Simulator</strong> · MIT + LGPL (JSBSim)
+        </div>
+        <div class="footer-links">
+          <a href="{{ site.release_url }}">Releases</a>
+          <a href="{{ '/releases/' | relative_url }}">Vlog</a>
+          <a href="{{ '/feed.xml' | relative_url }}">RSS</a>
+          <a href="{{ site.github_url }}/blob/main/THIRD_PARTY_LICENSES.md">Licenses</a>
+        </div>
+      </div>
       <div>
-        <a class="footer-brand" href="{{ '/' | relative_url }}">OpenSky: The Open Flight Simulator</a>
-        <p>Free and open source. Made for VFR flight, with room to fly beyond it.</p>
+        Scenery captures include IGN Spain PNOA imagery (CC BY 4.0). Flight dynamics powered by dynamically linked JSBSim (LGPL).
       </div>
-      <div class="footer-links">
-        <a href="{{ site.release_url }}">Downloads</a>
-        <a href="{{ '/releases/' | relative_url }}">Release journal</a>
-        <a href="{{ site.github_url }}/blob/main/THIRD_PARTY_LICENSES.md">Credits and licenses</a>
-      </div>
-    </div>
-    <div class="shell footer-credits">
-      Game captures include IGN Spain PNOA imagery, © Instituto Geográfico Nacional de España, CC BY 4.0. Aircraft flight dynamics use JSBSim, dynamically linked under LGPL. See <a href="{{ site.github_url }}/blob/main/THIRD_PARTY_LICENSES.md">full notices</a>.
     </div>
   </footer>
 </body>

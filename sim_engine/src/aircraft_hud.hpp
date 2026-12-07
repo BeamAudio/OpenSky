@@ -62,6 +62,7 @@ struct DebugOverlayView {
 
 // C172S EYEPOINT is 25 inches above its CG in the flight model.
 inline constexpr float COCKPIT_EYE_HEIGHT_M = 25.0f * 0.0254f;
+inline constexpr double kGpsRangesNm[4] = {5.0, 10.0, 20.0, 40.0};
 
 struct FlightSimState {
     double lat_deg = 42.53131;
@@ -251,6 +252,7 @@ private:
     friend class GameFrontend;
     void apply_autopilot(const nspain::FlightState &fs, double dt, double &roll_cmd, double &pitch_cmd,
                          double &ap_ail_out, double &ap_elv_out, double &ap_rud_out);
+    void ensure_cockpit_detail_textures();
     void init_avionics_display_texture();
     void init_wiper_mesh();
     void update_wipers(float rdt, float rain_mm);
@@ -393,6 +395,13 @@ private:
     GLint u_ac_native_output_ = -1, u_ac_output_exposure_ = -1, u_ac_output_lut_ = -1;
     GLint u_ac_refl_vp_ = -1, u_ac_ssr_enabled_ = -1; // F3-Ultra cockpit SSR (projection + gate)
     GLint u_ac_ultra_ = -1, u_ac_sun_ac_ = -1, u_ac_ext_ssr_ = -1; // F3-Ultra exterior clearcoat + SSR
+    GLint u_ac_ckpt_detail_arr_ = -1, u_ac_ckpt_mat_class_ = -1;
+    GLint u_ac_gi_tier_ = -1;
+    GLint u_ac_canopy_center_ = -1, u_ac_canopy_inv_ext_ = -1, u_ac_canopy_continuous_ = -1;
+    GLint u_ac_ckpt_lit_ = -1;
+    Vec3 canopy_center_ac_{0.0f, 0.35f, -0.55f};
+    Vec3 canopy_inv_ext_ac_{1.4f, 2.0f, 0.9f};
+    GLuint cockpit_detail_arr_ = 0;
     bool ssr_backdrop_valid_ = false; // native pass really has the HDR backdrop bound at unit 7
     GLuint win_sim_prog_ = 0, win_sim_vao_ = 0;
     // 0 = windshield, 1 = side glass, 2 = rear glass: same PDE model, independent flows.

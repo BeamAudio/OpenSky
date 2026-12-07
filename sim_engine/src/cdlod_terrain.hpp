@@ -60,7 +60,9 @@ public:
         int terrain_detail = -1, int veg_detail = -1,
         float lod_scale = 1.0f,
         float debug_lod_alpha = 0.0f,
-        GLuint sun_sh_tex = 0, const Mat4 *sun_sh_vp = nullptr, Vec4 sun_sh_bounds = {}
+        GLuint sun_sh_tex = 0, const Mat4 *sun_sh_vp = nullptr, Vec4 sun_sh_bounds = {},
+        float water_rain_mm_hr = 0.0f,
+        double fwd_east = 0.0, double fwd_north = 0.0
     );
     void set_anisotropy(int max_aniso);
 
@@ -104,6 +106,7 @@ private:
 
     bool load_sat_array_16(const std::string &atlas_path);
     bool load_cloud_vol_3d(const std::string &atlas_path);
+    GLuint load_water_states() const;
     GLuint load_tex2d(const std::string &path, bool srgb, bool mipmaps, bool repeat = true);
     void build_procedural_cloud_and_micro_tex();
 
@@ -116,6 +119,7 @@ private:
         GLint solver_cloud_shadow = -1;
         GLint veg_fade = -1;
         GLint sun_sh_enable = -1, sun_sh_vp = -1, sun_sh_bounds = -1;
+        GLint water_states_enabled = -1, water_rain = -1;
     } u_{};
     GLuint vao_ = 0;
     GLuint vbo_ = 0;
@@ -138,6 +142,9 @@ private:
     GLuint vegetation_sss_lut_tex_ = 0; // Pre-baked wrapped-light/thickness foliage scattering lookup.
     GLuint micro_detail_tex_ = 0;
     GLuint lut_tex_ = 0;
+    std::string water_states_path_;
+    GLuint water_states_tex_ = 0;
+    bool water_states_load_attempted_ = false;
 
     float lod_ranges_[AsyncTerrainStreamer::MAX_LOD + 1]{};
     std::vector<NodeInstanceGpu> visible_;

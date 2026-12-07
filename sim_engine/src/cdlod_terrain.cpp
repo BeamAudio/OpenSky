@@ -117,6 +117,44 @@ GLuint CdlodTerrain::load_tex2d(const std::string &path, bool srgb, bool mipmaps
     return tex;
 }
 
+static GLuint load_rock_normal_and_arm(const std::string &normal_path, const std::string &arm_path) {
+    int nw = 0, nh = 0, nch = 0;
+    unsigned char *npix = stbi_load(normal_path.c_str(), &nw, &nh, &nch, 4);
+    if (!npix || nw <= 0 || nh <= 0) {
+        std::fprintf(stderr, "[TERRAIN] Failed to load rock normal: %s\n", normal_path.c_str());
+        if (npix) stbi_image_free(npix);
+        return 0;
+    }
+    int aw = 0, ah = 0, ach = 0;
+    unsigned char *apix = stbi_load(arm_path.c_str(), &aw, &ah, &ach, 4);
+    const bool have_arm = (apix && aw == nw && ah == nh);
+    if (!have_arm && apix) {
+        std::fprintf(stderr, "[TERRAIN] Rock ARM size mismatch (%dx%d vs %dx%d), using default\n", aw, ah, nw, nh);
+    }
+    const size_t npixels = static_cast<size_t>(nw) * nh;
+    for (size_t i = 0; i < npixels; ++i) {
+        npix[i * 4 + 2] = have_arm ? apix[i * 4 + 0] : 232; // B = crevice AO from rock_arm.jpg R
+        npix[i * 4 + 3] = have_arm ? apix[i * 4 + 1] : 208; // A = micro-roughness from rock_arm.jpg G
+    }
+    if (apix) stbi_image_free(apix);
+
+    int levels = 1;
+    for (int m = std::max(nw, nh); m > 1; m >>= 1) levels++;
+    GLuint tex = 0;
+    glCreateTextures(GL_TEXTURE_2D, 1, &tex);
+    glTextureStorage2D(tex, levels, GL_RGBA8, nw, nh);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTextureSubImage2D(tex, 0, 0, 0, nw, nh, GL_RGBA, GL_UNSIGNED_BYTE, npix);
+    glGenerateTextureMipmap(tex);
+    glTextureParameteri(tex, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTextureParameteri(tex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTextureParameteri(tex, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTextureParameteri(tex, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTextureParameterf(tex, GL_TEXTURE_MAX_ANISOTROPY, 4.0f);
+    stbi_image_free(npix);
+    return tex;
+}
+
 bool CdlodTerrain::load_sat_array_16(const std::string &atlas_path) {
     int w = 0, h = 0, ch = 0;
     unsigned char *pix = stbi_load(atlas_path.c_str(), &w, &h, &ch, 4);
@@ -328,7 +366,40 @@ void CdlodTerrain::build_procedural_cloud_and_micro_tex() {
     glTextureParameteri(micro_detail_tex_, GL_TEXTURE_WRAP_T, GL_REPEAT);
 }
 
+GLuint CdlodTerrain::load_water_states() const {
+    // Layout shared with tools/bake_water_states.py and cdlod_terrain.frag.
+    constexpr int size = 128, frames = 48, states = 5, columns = 8;
+    int w = 0, h = 0, channels = 0;
+    unsigned char *pixels = stbi_load(water_states_path_.c_str(), &w, &h, &channels, 4);
+    if (!pixels || w != columns * size || h != frames * states / columns * size) {
+        std::fprintf(stderr, "[WATER] Offline wave atlas missing or invalid: %s\n", water_states_path_.c_str());
+        stbi_image_free(pixels);
+        return 0;
+    }
+
+    GLuint texture = 0;
+    glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &texture);
+    glTextureStorage3D(texture, 8, GL_RGBA8, size, size, frames * states);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, w);
+    for (int layer = 0; layer < frames * states; ++layer) {
+        const int x = layer % columns * size;
+        const int y = layer / columns * size;
+        glTextureSubImage3D(texture, 0, 0, 0, layer, size, size, 1, GL_RGBA,
+                            GL_UNSIGNED_BYTE, pixels + (y * w + x) * 4);
+    }
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    stbi_image_free(pixels);
+    glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTextureParameteri(texture, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTextureParameteri(texture, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glGenerateTextureMipmap(texture);
+    std::printf("[WATER] Loaded four offline sea states and rain ripples (48 frames per state)\n");
+    return texture;
+}
+
 bool CdlodTerrain::init(const std::string &asset_root, const std::string &shader_root) {
+    water_states_path_ = asset_root + "/pbr/water_wave_states.png";
     prog_ = compile_program_files(shader_root + "/cdlod_terrain.vert", shader_root + "/cdlod_terrain.frag");
     if (!prog_) return false;
     u_.vp              = glGetUniformLocation(prog_, "u_vp");
@@ -343,6 +414,8 @@ bool CdlodTerrain::init(const std::string &asset_root, const std::string &shader
     u_.detail_strength = glGetUniformLocation(prog_, "u_detail_strength");
     u_.wind_en         = glGetUniformLocation(prog_, "u_wind_en");
     u_.quality         = glGetUniformLocation(prog_, "u_quality");
+    u_.water_states_enabled = glGetUniformLocation(prog_, "u_water_states_enabled");
+    u_.water_rain = glGetUniformLocation(prog_, "u_water_rain");
     u_.veg_detail      = glGetUniformLocation(prog_, "u_veg_detail");
     u_.season          = glGetUniformLocation(prog_, "u_season");
     u_.snowline_m      = glGetUniformLocation(prog_, "u_snowline_m");
@@ -359,7 +432,7 @@ bool CdlodTerrain::init(const std::string &asset_root, const std::string &shader
     if (!load_sat_array_16(asset_root + "/pbr/sat_detail_atlas.jpg")) return false;
     if (!load_cloud_vol_3d(asset_root + "/pbr/cloud_vol_3d.png")) return false;
     rock_albedo_tex_   = load_tex2d(asset_root + "/pbr/rock_albedo.jpg", true, true, true);
-    rock_normal_tex_   = load_tex2d(asset_root + "/pbr/rock_normal.jpg", false, true, true);
+    rock_normal_tex_   = load_rock_normal_and_arm(asset_root + "/pbr/rock_normal.jpg", asset_root + "/pbr/rock_arm.jpg");
     grass_albedo_tex_  = load_tex2d(asset_root + "/pbr/grass_albedo.jpg", true, true, true);
     grass_normal_tex_  = load_tex2d(asset_root + "/pbr/grass_normal.jpg", false, true, true);
     gravel_albedo_tex_ = load_tex2d(asset_root + "/pbr/gravel_albedo.jpg", true, true, true);
@@ -423,6 +496,8 @@ void CdlodTerrain::shutdown() {
     if (ebo_) { glDeleteBuffers(1, &ebo_); ebo_ = 0; }
     for (GLuint &b : inst_ssbo_) { if (b) { glDeleteBuffers(1, &b); b = 0; } }
     auto del_tex = [](GLuint &t) { if (t) { glDeleteTextures(1, &t); t = 0; } };
+    del_tex(water_states_tex_);
+    water_states_load_attempted_ = false;
     del_tex(sat_array_tex_);
     del_tex(rock_albedo_tex_);
     del_tex(rock_normal_tex_);
@@ -484,16 +559,38 @@ void CdlodTerrain::select_node(
     const bool behind_cam = (v_len > 15.0 && tx_len > 1.0) &&
                             (((ce - cam_e) * vx + (cn - cam_n) * vn) < -0.15 * v_len * tx_len);
 
+    // Maintain high-LOD terrain prefetch along the aircraft heading/track ahead even when
+    // pitching down into the cockpit or orbiting around the airframe.
+    const bool headroom = streamer.resident_pages() < streamer.max_pages() - 48;
+    const double ahead_span = std::clamp(v_len * 1.25, 1600.0, 2800.0);
+    const double dir_e = (v_len > 1.0) ? (vx / v_len) : 0.0;
+    const double dir_n = (v_len > 1.0) ? (vn / v_len) : 0.0;
+    auto ray_dist = [&](double pe, double pn, double phs) {
+        if (v_len <= 15.0) return std::hypot(std::max(0.0, std::abs(pe - cam_e) - phs),
+                                             std::max(0.0, std::abs(pn - cam_n) - phs));
+        const double proj = std::clamp((pe - cam_e) * dir_e + (pn - cam_n) * dir_n, 0.0, ahead_span);
+        return std::hypot(std::max(0.0, std::abs(pe - (cam_e + dir_e * proj)) - phs),
+                          std::max(0.0, std::abs(pn - (cam_n + dir_n * proj)) - phs));
+    };
+    const double ray_d = ray_dist(ce, cn, hs);
+    const bool in_ahead_corridor = headroom && (v_len > 15.0) &&
+        (ray_d < std::max(450.0, size * 0.55)) && (horiz_d < ahead_span + 600.0);
+    const double eff_pred_d = in_ahead_corridor ? ray_d : pred_d;
+
     if (!in_frustum && !is_prefetch_only) {
-        // Outside visible frustum: prefetch only coarse L0..L5 horizon tiles along/ahead of flight track,
-        // reserving high-LOD L6..L9 cache budget strictly for in-sight terrain.
-        if (k.lod > 5 || (behind_cam && horiz_d > size) || pred_d > lod_ranges_[k.lod]) return;
+        const int off_max_lod = in_ahead_corridor
+            ? max_desired_lod
+            : ((headroom && horiz_d < 900.0) ? 6 : 5);
+        if (k.lod > off_max_lod ||
+            (!in_ahead_corridor && ((behind_cam && horiz_d > size && horiz_d > 900.0) || pred_d > lod_ranges_[k.lod])) ||
+            (in_ahead_corridor && std::hypot(ray_d, std::max(0.0, cam_agl) * 0.45) > lod_ranges_[k.lod])) return;
         is_prefetch_only = true;
     }
 
     const bool visible_here = in_frustum && !is_prefetch_only;
     float importance = static_cast<float>(size / std::max(40.0, horiz_d + std::max(0.0, cam_agl) * 0.35));
     if (horiz_d < 2500.0) importance += static_cast<float>(5000.0 / (1.0 + horiz_d * 0.004));
+    if (in_ahead_corridor) importance = std::max(importance, static_cast<float>(2800.0 / (1.0 + horiz_d * 0.003)));
 
     float fade = 1.0f;
     int my_slice = streamer.find_resident(k.pack(), now_sec, visible_here ? &fade : nullptr, visible_here, importance);
@@ -507,6 +604,10 @@ void CdlodTerrain::select_node(
                    static_cast<float>(10 - k.lod) * 35.0f;
             prio += static_cast<float>(std::clamp(horiz_d - pred_d, 0.0, 500.0) * 2.0);
             if (cam_agl < 250.0 && k.lod >= 8) prio += 1200.0f;
+        } else if (in_ahead_corridor) {
+            prio = 1150.0f +
+                   static_cast<float>(2600.0 / (1.0 + horiz_d * 0.002 + ray_d * 0.005)) +
+                   static_cast<float>(10 - k.lod) * 25.0f;
         } else {
             prio = 140.0f + static_cast<float>(size / std::max(100.0, pred_d * 1.2 + horiz_d * 0.5));
         }
@@ -517,12 +618,13 @@ void CdlodTerrain::select_node(
 
     // Distance metric for splitting (uses actual camera AGL, not MSL, so high Pyrenees valleys get sharp L8/L9!)
     double dist_cam = std::hypot(horiz_d, std::max(0.0, cam_agl) * 0.45);
-    const int max_prefetch_lod = visible_here ? max_desired_lod : std::min(max_desired_lod, 5);
+    const int max_prefetch_lod = (visible_here || in_ahead_corridor) ? max_desired_lod : std::min(max_desired_lod, 5);
     const bool room_for_children = draw_limit - static_cast<int>(visible_.size()) >= 4;
-    bool want_split_render = visible_here && room_for_children &&
+    const bool parent_settled = (fade >= 0.98f || fade < 0.0f);
+    bool want_split_render = visible_here && room_for_children && parent_settled &&
         (k.lod < max_desired_lod) && (dist_cam < lod_ranges_[k.lod + 1]);
     bool want_split_prefetch = (is_prefetch_only || room_for_children) &&
-        (k.lod < max_prefetch_lod) && (pred_d < lod_ranges_[k.lod + 1] * 1.10);
+        (k.lod < max_prefetch_lod) && (eff_pred_d < lod_ranges_[k.lod + 1] * 1.10);
 
     if (want_split_render || want_split_prefetch) {
         // Check if all 4 children are resident before splitting visually (atomic quad split = ZERO T-junction gaps!)
@@ -556,6 +658,15 @@ void CdlodTerrain::select_node(
                            static_cast<float>(10 - ck.lod) * 35.0f;
                     prio += static_cast<float>(std::clamp(cd_cam - cd_pred, 0.0, 500.0) * 2.0);
                     if (cam_agl < 250.0 && ck.lod >= 8) prio += 1200.0f;
+                } else if (headroom && v_len > 15.0 && cd_cam < ahead_span + 600.0) {
+                    const double c_ray_d = ray_dist(cce, ccn, chs);
+                    if (c_ray_d < std::max(450.0, chs * 1.1)) {
+                        prio = 1150.0f +
+                               static_cast<float>(2600.0 / (1.0 + cd_cam * 0.002 + c_ray_d * 0.005)) +
+                               static_cast<float>(10 - ck.lod) * 25.0f;
+                    } else {
+                        prio = 140.0f + static_cast<float>((chs * 2.0) / std::max(80.0, cd_pred * 1.2 + cd_cam * 0.5));
+                    }
                 } else {
                     prio = 140.0f + static_cast<float>((chs * 2.0) / std::max(80.0, cd_pred * 1.2 + cd_cam * 0.5));
                 }
@@ -606,9 +717,9 @@ void CdlodTerrain::select_node(
     inst.min_e_rel = static_cast<float>(ce - hs - cam_e);
     inst.min_n_rel = static_cast<float>(cn - hs - cam_n);
     inst.size_m = static_cast<float>(size);
-    // Wide smooth geomorph zone (0.56..0.98) -> buttery continuous vertex & texture transitions!
+    // Wide smooth geomorph zone (0.48..0.98) -> buttery continuous vertex & texture transitions!
     inst.morph_end = lod_ranges_[k.lod] * 0.98f;
-    inst.morph_start = lod_ranges_[k.lod] * 0.56f;
+    inst.morph_start = lod_ranges_[k.lod] * 0.48f;
     inst.page_slice = static_cast<float>(my_slice);
     inst.parent_slice = static_cast<float>(parent_slice >= 0 ? parent_slice : my_slice);
     inst.fade_in = (parent_slice >= 0) ? fade : 1.0f;
@@ -647,16 +758,30 @@ void CdlodTerrain::update_and_render(
     int veg_detail,
     float lod_scale,
     float debug_lod_alpha,
-    GLuint sun_sh_tex, const Mat4 *sun_sh_vp, Vec4 sun_sh_bounds
+    GLuint sun_sh_tex, const Mat4 *sun_sh_vp, Vec4 sun_sh_bounds, float water_rain_mm_hr,
+    double fwd_east, double fwd_north
 ) {
     visible_.clear();
     stats_ = {};
 
-    // Velocity-predictive lookahead scales smoothly with airspeed (100 kt -> ~9 s, 350 kt -> ~24 s ahead!)
-    double spd = std::hypot(vel_east_mps, vel_north_mps);
-    double lookahead_s = std::clamp(4.0 + spd * 0.11, 4.0, 24.0);
-    double pred_e = cam_east_m + vel_east_mps * lookahead_s;
-    double pred_n = cam_north_m + vel_north_mps * lookahead_s;
+    // Lookahead follows flight velocity when airborne and aircraft nose/camera heading when slow or parked.
+    const double spd = std::hypot(vel_east_mps, vel_north_mps);
+    const double fwd_len = std::hypot(fwd_east, fwd_north);
+    double dir_e = (spd > 0.5) ? (vel_east_mps / spd) : 0.0;
+    double dir_n = (spd > 0.5) ? (vel_north_mps / spd) : 0.0;
+    if (fwd_len > 1e-4) {
+        const double fe = fwd_east / fwd_len, fn = fwd_north / fwd_len;
+        const double vel_w = (spd > 15.0) ? 1.0 : ((spd > 3.0) ? (spd - 3.0) / 12.0 : 0.0);
+        const double be = fe * (1.0 - vel_w) + dir_e * vel_w;
+        const double bn = fn * (1.0 - vel_w) + dir_n * vel_w;
+        const double blen = std::hypot(be, bn);
+        if (blen > 1e-4) { dir_e = be / blen; dir_n = bn / blen; }
+    }
+    const double lookahead_s = std::clamp(4.0 + spd * 0.11, 4.0, 24.0);
+    const double lookahead_dist = (spd > 6.0 || dir_e != 0.0 || dir_n != 0.0)
+        ? std::max(900.0, spd * lookahead_s) : 0.0;
+    const double pred_e = cam_east_m + dir_e * lookahead_dist;
+    const double pred_n = cam_north_m + dir_n * lookahead_dist;
 
     // Retain L9 through the pattern on every profile. F1 controls its cost
     // through the refinement radius and the visible patch budget.
@@ -706,6 +831,18 @@ void CdlodTerrain::update_and_render(
     glUniform1f(u_.time, time_sec);
     const int eff_t = (terrain_detail < 0) ? quality : std::clamp(terrain_detail, 0, 3);
     const int eff_v = (veg_detail < 0) ? quality : std::clamp(veg_detail, 0, 3);
+    const bool ultra_water = quality == 2 && eff_t >= 3;
+    if (ultra_water && !water_states_load_attempted_) {
+        water_states_load_attempted_ = true;
+        water_states_tex_ = load_water_states();
+    } else if (quality == 0 && water_states_tex_ != 0) {
+        glDeleteTextures(1, &water_states_tex_);
+        water_states_tex_ = 0;
+        water_states_load_attempted_ = false;
+    }
+    glUniform1i(u_.water_states_enabled, ultra_water && water_states_tex_ != 0);
+    if (ultra_water) glUniform1f(u_.water_rain, water_rain_mm_hr);
+    if (ultra_water && water_states_tex_) glBindTextureUnit(15, water_states_tex_);
     glUniform1f(u_.detail_strength, eff_t == 0 ? 0.94f : (terrain_detail >= 3 ? 1.10f : 1.0f));
     glUniform2f(u_.wind_en, wind_en_mps.x, wind_en_mps.y);
     glUniform1i(u_.quality, eff_t);
@@ -718,7 +855,7 @@ void CdlodTerrain::update_and_render(
         if (eff_v <= 0) glUniform4f(u_.veg_fade, 1000.0f, 1450.0f, 500.0f, 780.0f);
         else if (eff_v == 1) glUniform4f(u_.veg_fade, 1450.0f, 2100.0f, 650.0f, 980.0f);
         else if (eff_v == 2) glUniform4f(u_.veg_fade, 1800.0f, 2500.0f, 820.0f, 1220.0f);
-        else glUniform4f(u_.veg_fade, 2200.0f, 3000.0f, 1050.0f, 1550.0f);
+        else glUniform4f(u_.veg_fade, 3800.0f, 5000.0f, 1600.0f, 2200.0f);
     }
     const bool use_rt_sh = (quality >= 2 && sun_sh_tex != 0 && sun_sh_vp != nullptr && sun_sh_bounds.w > 0.5f);
     if (u_.sun_sh_enable >= 0) glUniform1i(u_.sun_sh_enable, use_rt_sh ? 1 : 0);

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <iostream>
+#include <string>
 
 using namespace nspain;
 
@@ -283,14 +284,258 @@ void test_ownership_care_and_cold_start_systems() {
     std::cout << "[PASS] C172S ownership care: cold-and-dark start, pitot cover, cold wear, mag-drop fouling, sump sputter, low oil, VORs & breakers\n";
 }
 
+void test_geared_rotax_systems_profile() {
+    PistonAircraftSystems systems;
+    PistonSystemsConfig config;
+    config.profile = PistonSystemsProfile::Rotax912UlsV1;
+    config.left_tank_capacity_gal = config.right_tank_capacity_gal = 13.2;
+    config.oil_capacity_quarts = 3.2;
+    config.max_flaps_deg = 38.0;
+    systems.configure(config);
+    systems.reset_cold_and_dark();
+    systems.set_engine_running_state(false, 5.0);
+    assert(systems.configuration().bus_voltage == 14.0);
+    assert(systems.mixture_command(0.0) == systems.mixture_command(1.0));
+    const double normal_mixture = systems.mixture_command(0.0);
+    systems.set_choke(true);
+    assert(systems.mixture_command(0.0) > normal_mixture);
+    systems.set_master_battery(true);
+    systems.set_fuel_pump_switch(true);
+    systems.set_fuel_valve(true, false);
+    assert(!systems.fuel_valve_open(true) && systems.fuel_valve_open(false));
+
+    C172EnvStep step{};
+    step.dt = 0.1;
+    step.rpm = 0.0;
+    step.ias_kt = 0.0;
+    step.ambient_temp_c = 5.0;
+    step.throttle01 = 0.0;
+    step.mixture01 = 0.0;
+    systems.set_starter_switch(true);
+    systems.update(step);
+    assert(systems.is_starter_cranking() && !systems.is_engine_running());
+    for (int i = 0; i < 15; ++i) systems.update(step);
+    assert(!systems.is_engine_running() && systems.get_magnetos() == 0);
+
+    systems.set_ignition_circuit(true, true);
+    for (int i = 0; i < 15; ++i) systems.update(step);
+    assert(systems.is_engine_running() && systems.get_magnetos() == 1);
+    assert(systems.ignition_circuit_on(true) && !systems.ignition_circuit_on(false));
+    systems.set_starter_switch(false);
+    systems.set_choke(false);
+    systems.set_ignition_circuit(false, true);
+    assert(systems.get_magnetos() == 3 && systems.ignition_circuit_on(true) && systems.ignition_circuit_on(false));
+    systems.set_fuel_pump_switch(false);
+
+    step.rpm = 4400.0;
+    step.ias_kt = 75.0;
+    step.throttle01 = 0.55;
+    const double left = systems.get_left_tank_gal();
+    const double right = systems.get_right_tank_gal();
+    const double cool = systems.get_coolant_temp_f();
+    for (int i = 0; i < 80; ++i) systems.update(step);
+    assert(systems.is_engine_running() && systems.get_bus_volts() > 13.0);
+    assert(systems.get_left_tank_gal() == left && systems.get_right_tank_gal() < right);
+    assert(systems.get_coolant_temp_f() > cool && systems.get_vacuum_inhg() == 0.0);
+    systems.set_master_battery(false);
+    systems.update(step);
+    assert(systems.get_bus_volts() == 0.0 && systems.is_engine_running());
+    systems.set_fuel_valve(false, false);
+    systems.update(step);
+    assert(systems.is_fuel_starved() && !systems.is_engine_running());
+    std::cout << "[PASS] Rotax profile: independent ignition and starter, automatic mixture, tank valves, generator and coolant\n";
+}
+
+void test_ground_balance_and_damping() {
+    auto verify_ground_stability = [](const std::string &dir, bool rotax_idle) {
+        FlightModel flight;
+        flight.set_ground_provider([](double, double) { return FlightGround{537.0, 0.62, 0.36, true}; });
+        FlightEnvironment weather{};
+        weather.terrain_elev_m = 537.0;
+        weather.air_temp_c = 20.0;
+        weather.relative_humidity = 0.55;
+        weather.qnh_hpa = 1013.25;
+        weather.wind_east_mps = 8.0; // ~15.5 kt crosswind
+        weather.wind_north_mps = 2.0;
+        flight.set_environment(weather);
+        FlightEngineInputs engine{};
+        engine.running = true;
+        engine.pressure_compensated_mixture = rotax_idle;
+        engine.idle_rpm = rotax_idle ? 1400.0 : 600.0;
+        flight.set_engine(engine);
+        FlightControls controls{};
+        controls.throttle = 0.0;
+        controls.mixture = 1.0;
+        controls.brake_left = controls.brake_right = 1.0;
+        flight.set_controls(controls);
+        assert(flight.load(dir));
+        assert(flight.initialize(42.5225, 0.4811, 538.3, 360.0, 0.0, true));
+
+        double max_abs_roll = 0.0;
+        for (int i = 0; i < 360; ++i) {
+            assert(flight.advance(1.0 / 60.0));
+            const FlightState &s = flight.state();
+            max_abs_roll = std::max(max_abs_roll, std::abs(s.roll_deg));
+            assert(s.on_ground && s.wheel_wow[0] && s.wheel_wow[1] && s.wheel_wow[2]);
+        }
+        assert(max_abs_roll < 2.0);
+
+        // Release brakes and roll at taxi throttle with gentle steering input; balance stays solid.
+        controls.brake_left = controls.brake_right = 0.0;
+        controls.throttle = 0.32;
+        controls.rudder = 0.25;
+        flight.set_controls(controls);
+        for (int i = 0; i < 240; ++i) {
+            assert(flight.advance(1.0 / 60.0));
+            max_abs_roll = std::max(max_abs_roll, std::abs(flight.state().roll_deg));
+            assert(flight.state().on_ground);
+        }
+        assert(max_abs_roll < 2.2);
+    };
+    verify_ground_stability("game/aircraft/c172s", false);
+    if (FILE *fp = std::fopen("OpenSky-Aircraft/P2002-Sierra/build/p2002_sierra/flight/flight.xml", "r")) {
+        std::fclose(fp);
+        verify_ground_stability("OpenSky-Aircraft/P2002-Sierra/build/p2002_sierra/flight", true);
+    }
+    std::cout << "[PASS] Ground balance & strut damping in 15 kt crosswind + taxi for C172S & P2002\n";
+}
+
+void inspect_sierra_cold_start(const std::string &flight_model_dir) {
+    constexpr double dt = 1.0 / 120.0;
+    PistonAircraftSystems systems;
+    PistonSystemsConfig config;
+    config.profile = PistonSystemsProfile::Rotax912UlsV1;
+    config.left_tank_capacity_gal = config.right_tank_capacity_gal = 13.2;
+    config.oil_capacity_quarts = 3.2;
+    config.max_flaps_deg = 38.0;
+    systems.configure(config);
+    systems.reset_cold_and_dark();
+    systems.set_master_battery(true);
+    systems.set_fuel_pump_switch(true);
+    systems.set_fuel_valve(true, true);
+    systems.set_fuel_valve(false, true);
+    systems.set_ignition_circuit(true, true);
+    systems.set_ignition_circuit(false, true);
+    systems.set_starter_switch(true);
+
+    FlightModel flight;
+    flight.set_ground_provider([](double, double) { return FlightGround{0.0, 0.82, 0.03, true}; });
+    FlightEnvironment environment{};
+    environment.terrain_elev_m = 0.0;
+    environment.air_temp_c = 15.0;
+    environment.relative_humidity = 0.5;
+    environment.qnh_hpa = 1013.25;
+    flight.set_environment(environment);
+    FlightControls controls{};
+    controls.throttle = 0.12;
+    controls.mixture = systems.mixture_command(0.0);
+    flight.set_controls(controls);
+    FlightEngineInputs engine{};
+    engine.pressure_compensated_mixture = true;
+    engine.idle_rpm = 1400.0;
+    engine.left_fuel_gal = engine.right_fuel_gal = 13.2;
+    engine.magnetos = systems.get_magnetos();
+    engine.fuel_starved = systems.is_fuel_starved();
+    engine.starter = systems.is_starter_cranking();
+    flight.set_engine(engine);
+    assert(flight.load(flight_model_dir));
+    assert(flight.initialize(42.0810, -0.3234, 537.0, 90.0, 0.0, true));
+
+    C172EnvStep system_step{};
+    system_step.dt = dt;
+    system_step.ambient_temp_c = 15.0;
+    system_step.throttle01 = controls.throttle;
+    for (int i = 0; i < 240; ++i) {
+        const FlightState &state = flight.state();
+        system_step.rpm = state.engine_rpm;
+        system_step.ias_kt = state.ias_kt;
+        system_step.fuel_flow_demand_gph = state.fuel_flow_gph;
+        system_step.mixture01 = systems.mixture_command(0.0);
+        systems.update(system_step);
+        if (systems.is_engine_running()) systems.set_starter_switch(false);
+
+        engine.left_fuel_gal = systems.get_left_tank_gal();
+        engine.right_fuel_gal = systems.get_right_tank_gal();
+        engine.magnetos = systems.get_magnetos();
+        engine.fuel_starved = systems.is_fuel_starved();
+        engine.running = systems.is_engine_running();
+        engine.starter = systems.is_starter_cranking();
+        flight.set_engine(engine);
+        controls.mixture = systems.mixture_command(0.0);
+        flight.set_controls(controls);
+        assert(flight.advance(dt));
+    }
+    const FlightState &state = flight.state();
+    std::cout << "[SIERRA-START] after 2 s: systems=" << systems.is_engine_running()
+              << ", JSBSim=" << state.engine_running << ", engine RPM=" << state.engine_rpm
+              << ", prop RPM=" << state.rpm << ", fuel=" << state.fuel_flow_gph << " gph\n";
+    assert(systems.is_engine_running());
+    assert(state.engine_running && state.engine_rpm > 1000.0 && state.fuel_flow_gph > 0.0);
+}
+
+void inspect_aircraft_flight_model(const std::string &flight_model_dir, double throttle) {
+    FlightModel flight;
+    flight.set_ground_provider([](double, double) { return FlightGround{0.0, 0.82, 0.03, true}; });
+    FlightEnvironment environment{};
+    environment.terrain_elev_m = 0.0;
+    environment.air_temp_c = 15.0;
+    environment.relative_humidity = 0.5;
+    environment.qnh_hpa = 1013.25;
+    flight.set_environment(environment);
+    FlightEngineInputs engine{};
+    engine.running = true;
+    engine.pressure_compensated_mixture = true;
+    engine.idle_rpm = 1400.0;
+    engine.left_fuel_gal = engine.right_fuel_gal = 13.2;
+    flight.set_engine(engine);
+    FlightControls controls{};
+    controls.throttle = throttle;
+    controls.mixture = 1.0;
+    flight.set_controls(controls);
+
+    assert(flight.load(flight_model_dir));
+    assert(flight.initialize(42.0810, -0.3234, 537.0, 90.0, 78.0, false));
+    const FlightState initial = flight.state();
+    std::cout << "[AIRCRAFT] initial 78 kt / 537 m at throttle " << throttle << ": IAS " << initial.ias_kt
+              << " kt, alpha " << initial.alpha_deg << " deg, pitch " << initial.pitch_deg
+              << " deg, VSI " << initial.vsi_mps << " m/s, RPM " << initial.rpm
+              << " prop RPM / " << initial.engine_rpm << " engine RPM, thrust " << initial.thrust_n
+              << " N, shaft " << initial.shaft_hp << " hp, running " << initial.engine_running
+              << ", weight " << initial.weight_lb << " lb\n";
+
+    for (int i = 0; i < 1200; ++i) assert(flight.advance(1.0 / 60.0));
+    const FlightState settled = flight.state();
+    std::cout << "[AIRCRAFT] after 20 s: IAS " << settled.ias_kt
+              << " kt, alpha " << settled.alpha_deg << " deg, pitch " << settled.pitch_deg
+              << " deg, VSI " << settled.vsi_mps << " m/s, RPM " << settled.rpm
+              << " prop / " << settled.engine_rpm << " engine, thrust " << settled.thrust_n
+              << " N, shaft " << settled.shaft_hp << " hp, fuel " << settled.fuel_flow_gph
+              << " gph, running " << settled.engine_running
+              << ", altitude " << settled.alt_msl_m << " m, g " << settled.g_load << "\n";
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
     std::cout << "JSBSim upstream " << FlightModel::version() << " flight integration checks\n";
+    if (argc == 3 && std::string(argv[1]) == "--sierra-cold-start") {
+        inspect_sierra_cold_start(argv[2]);
+        return 0;
+    }
+    if (argc == 2) {
+        inspect_aircraft_flight_model(argv[1], 0.72);
+        return 0;
+    }
+    if (argc == 3) {
+        inspect_aircraft_flight_model(argv[1], std::stod(argv[2]));
+        return 0;
+    }
     test_trimmed_flight_and_air_response();
     test_dem_contact_and_brakes();
     test_grass_takeoff_roll_and_liftoff();
     test_closed_throttle_never_stalls_engine();
     test_ownership_care_and_cold_start_systems();
+    test_geared_rotax_systems_profile();
+    test_ground_balance_and_damping();
     return 0;
 }

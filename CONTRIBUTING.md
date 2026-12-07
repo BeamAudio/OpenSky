@@ -1,11 +1,11 @@
 # Contributing to OpenSky
 
-Thanks for helping improve OpenSky VFR. Read [the modding guide](docs/MODDING.md) before preparing an aircraft or region package.
+Thanks for helping improve OpenSky VFR. Read [AGENTS.md](AGENTS.md), [the development protocols](docs/DEVELOPMENT_PROTOCOLS.md), and [the modding guide](docs/MODDING.md) before preparing a code change, aircraft add-on, or region package.
 
 ## Code changes
 
-- Keep the runtime on C++20, OpenGL 4.6, Linux/X11/GLX until the platform plan changes.
-- Preserve the default C172S, saved-base ownership loop, v1-v3 fleet profile readers, and the 120 Hz JSBSim step.
+- Develop on Linux/X11/GLX (C++20, OpenGL 4.6) while keeping the native Windows/WGL CMake/Ninja path working. Keep `sim_engine/Makefile` and `CMakeLists.txt` source lists synchronized.
+- Preserve the default C172S, saved-base ownership loop, v1–v4 fleet profile readers, format-1/2 aircraft manifests, independent release channels, and the 120 Hz JSBSim step.
 - Keep generated scenery packs, downloaded data, caches, captures, and temporary bakes outside tracked source.
 - Keep JSBSim dynamically linked and retain its LGPL notices.
 - Include a clear attribution and license trail for any new code, model, texture, sound, or data.

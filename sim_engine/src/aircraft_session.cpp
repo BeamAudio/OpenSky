@@ -10,14 +10,17 @@
 namespace nsim {
 namespace {
 constexpr double nm_m = 1852.0;
-double sample_aircraft_ground(const PackReader &pack, double lat, double lon, double heading_deg) {
+double sample_aircraft_ground(const PackReader &pack, double lat, double lon, double heading_deg,
+                              const AircraftParkingGeometry &parking) {
     double mlat, mlon;
     nspain::meters_per_degree(lat, mlat, mlon);
     const double hr = heading_deg * DEG2RAD_D;
     const double fe = std::sin(hr), fn = std::cos(hr);
     const double re = std::cos(hr), rn = -std::sin(hr);
-    const double pts[4][2] = {{0.0, 0.0}, {fe * 2.0, fn * 2.0}, {-fe * 0.6 + re * 1.5, -fn * 0.6 + rn * 1.5},
-                              {-fe * 0.6 - re * 1.5, -fn * 0.6 - rn * 1.5}};
+    const double nose = parking.nose_forward_m, main = parking.main_aft_m, track = parking.main_half_track_m;
+    const double pts[4][2] = {{0.0, 0.0}, {fe * nose, fn * nose},
+                             {-fe * main + re * track, -fn * main + rn * track},
+                             {-fe * main - re * track, -fn * main - rn * track}};
     double gnd = -1e9;
     for (const auto &p : pts) {
         const double plat = lat + p[1] / mlat;
@@ -47,15 +50,34 @@ void AircraftSession::init(const PackReader &pack, std::filesystem::path profile
     init(pack, std::move(profile_file), factory);
 }
 
-void AircraftSession::init(const PackReader &pack, std::filesystem::path profile_file, const AircraftPackage &aircraft) {
+void AircraftSession::init(const PackReader &pack, std::filesystem::path profile_file, const AircraftPackage &aircraft,
+                           const std::filesystem::path &legacy_profile_file) {
     pack_ = &pack;
     profile_file_ = std::move(profile_file);
-    preserve_invalid_profile_ = !profile_file_.empty() &&
-        read_fleet_profile(profile_file_, profile_) == ProfileLoad::Invalid;
+    profile_ = {};
+    profile_error_.clear();
+
+    if (!profile_file_.empty()) {
+        FleetProfile saved;
+        const auto status = read_fleet_profile(profile_file_, saved);
+        preserve_invalid_profile_ = status == ProfileLoad::Invalid ||
+            (status == ProfileLoad::Loaded && saved.aircraft_id_ != aircraft.id);
+        if (status == ProfileLoad::Loaded && !preserve_invalid_profile_) {
+            profile_ = std::move(saved);
+        } else if (status == ProfileLoad::Missing && !legacy_profile_file.empty() &&
+                   legacy_profile_file != profile_file_ &&
+                   read_fleet_profile(legacy_profile_file, saved) == ProfileLoad::Loaded &&
+                   saved.aircraft_id_ == aircraft.id) {
+            profile_ = std::move(saved);
+        }
+    } else {
+        preserve_invalid_profile_ = false;
+    }
     profile_.aircraft_id_ = aircraft.id;
     left_fuel_capacity_gal_ = aircraft.left_tank_capacity_gal;
     right_fuel_capacity_gal_ = aircraft.right_tank_capacity_gal;
     oil_capacity_quarts_ = aircraft.oil_capacity_quarts;
+    parking_ = aircraft.parking;
     if (!preserve_invalid_profile_) {
         profile_.care_.left_fuel_gal = std::clamp(profile_.care_.left_fuel_gal, 0.0, left_fuel_capacity_gal_);
         profile_.care_.right_fuel_gal = std::clamp(profile_.care_.right_fuel_gal, 0.0, right_fuel_capacity_gal_);
@@ -189,6 +211,10 @@ void AircraftSession::clear_route() {
     save_profile();
 }
 
+double AircraftSession::parking_altitude(double lat, double lon, double heading) const {
+    return sample_aircraft_ground(*pack_, lat, lon, heading, parking_) + parking_.height_m;
+}
+
 void AircraftSession::prepare_parking(const AirportInfo &ap) {
     const bool valid_custom_park = profile_.has_custom_park_ && profile_.parked_id_ == ap.id &&
         nspain::haversine_m(profile_.parking_spot_.lat, profile_.parking_spot_.lon, ap.lat, ap.lon) <= 2500.0;
@@ -200,13 +226,12 @@ void AircraftSession::prepare_parking(const AirportInfo &ap) {
         const ParkingStand &st = stands.empty()
             ? ParkingStand{ap.lat, ap.lon, ap.elev_m, 0.0, false}
             : stands.front();
-        // C172 exterior GLB tires reach -1.358 m below origin; clear the highest of all 3 wheel footprints.
-        profile_.parking_spot_ = {st.lat, st.lon, sample_aircraft_ground(*pack_, st.lat, st.lon, st.heading_deg) + 1.38, st.heading_deg, 0};
+        profile_.parking_spot_ = {st.lat, st.lon, parking_altitude(st.lat, st.lon, st.heading_deg), st.heading_deg, 0};
     }
 
     if (valid_custom_park) {
         auto &p = profile_.parking_spot_;
-        p.alt = sample_aircraft_ground(*pack_, p.lat, p.lon, p.heading) + 1.38;
+        p.alt = parking_altitude(p.lat, p.lon, p.heading);
     }
 }
 
@@ -318,7 +343,7 @@ bool AircraftSession::park(AircraftAndHud &aircraft, const AirportInfo &airport)
 
     // Keep the aircraft right where the pilot taxied and parked it (no teleporting).
     const auto &s = aircraft.state();
-    parked.parking_spot_ = {s.lat_deg, s.lon_deg, sample_aircraft_ground(*pack_, s.lat_deg, s.lon_deg, s.heading_deg) + 1.38, s.heading_deg, 0};
+    parked.parking_spot_ = {s.lat_deg, s.lon_deg, parking_altitude(s.lat_deg, s.lon_deg, s.heading_deg), s.heading_deg, 0};
     parked.has_custom_park_ = true;
     if (!profile_file_.empty() && !write_fleet_profile(profile_file_, parked, profile_error_)) return false;
     profile_ = std::move(parked);

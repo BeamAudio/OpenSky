@@ -1,6 +1,9 @@
 #pragma once
 
+#include <cstdint>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace nsim {
 
@@ -79,5 +82,79 @@ inline bool in_catalan_maritime_woodland(double lat, double lon, float elevation
         ((lat >= 41.60 && lon >= 2.73) || (lat >= 41.16 && lat < 41.60 && lon >= 1.77) ||
          (lat < 41.16 && lon >= 0.86));
 }
+
+struct RegionStyleZone {
+    SceneryArea area{};
+    float min_elev = -500.0f;
+    float max_elev = 9000.0f;
+    uint8_t scenery_style = 7;
+    uint8_t road_style = 0;
+};
+
+struct RegionVegZone {
+    SceneryArea area{};
+    float min_elev = -500.0f;
+    float max_elev = 9000.0f;
+    uint8_t sp0 = 0;
+    uint8_t sp1 = 1;
+    uint8_t sp2 = 2;
+    float w0 = 0.50f;
+    float w1 = 0.35f;
+};
+
+struct RegionLandmarkPart {
+    enum Kind : uint8_t { Box = 0, Cyl = 1, Dome = 2, GableRoof = 3 } kind = Box;
+    float cx = 0.0f, y0 = 0.0f, cz = 0.0f;
+    float p0 = 1.0f, p1 = 1.0f, p2 = 1.0f;
+    float r = 0.40f, g = 0.40f, b = 0.40f;
+    float rough = 0.80f, metal = 0.0f, emiss = 0.30f;
+    float wr = 0.40f, wg = 0.40f, wb = 0.40f;
+    int rings = 5, segs = 12;
+};
+
+struct RegionLandmark {
+    std::string name;
+    double lat = 0.0, lon = 0.0;
+    float yaw_deg = 0.0f, y_offset = 0.0f, excl_radius_m = 24.0f;
+    std::vector<RegionLandmarkPart> parts;
+};
+
+struct RegionStyleData {
+    bool loaded = false;
+    uint8_t default_zone = 7;
+    uint8_t default_road_style = 0;
+    std::vector<RegionStyleZone> zones;
+    std::vector<RegionVegZone> veg_zones;
+    std::vector<RegionLandmark> landmarks;
+
+    uint8_t resolve_scenery(double lat, double lon, float elev) const {
+        for (const auto &z : zones) {
+            if (z.area.contains(lat, lon) && elev >= z.min_elev && elev <= z.max_elev) {
+                return z.scenery_style;
+            }
+        }
+        return default_zone;
+    }
+
+    int resolve_road_style(double lat, double lon, float elev) const {
+        for (const auto &z : zones) {
+            if (z.area.contains(lat, lon) && elev >= z.min_elev && elev <= z.max_elev) {
+                return static_cast<int>(z.road_style);
+            }
+        }
+        return static_cast<int>(default_road_style);
+    }
+
+    int resolve_species(double lat, double lon, float elev, float pick) const {
+        for (const auto &v : veg_zones) {
+            if (v.area.contains(lat, lon) && elev >= v.min_elev && elev <= v.max_elev) {
+                if (pick < v.w0) return static_cast<int>(v.sp0);
+                if (pick < v.w0 + v.w1) return static_cast<int>(v.sp1);
+                return static_cast<int>(v.sp2);
+            }
+        }
+        return -1;
+    }
+};
 
 } // namespace nsim

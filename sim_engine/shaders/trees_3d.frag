@@ -48,19 +48,21 @@ void main() {
         vec4 lsample = texture(u_leaf_albedo, v_uv);
         if (lsample.a < 0.42) discard;
         int sp = int(floor(v_meta.w));
-        bool conifer = sp == 1 || sp == 6 || sp == 7 || sp == 8;
         bool deciduous = sp == 2 || sp == 4 || sp == 5 || sp == 10 || sp == 11 || sp == 13;
 
         vec3 ln = texture(u_leaf_normal, v_uv).rgb * 2.0 - 1.0;
         vec3 ref = (abs(n_world.y) < 0.95) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
         vec3 T = normalize(cross(ref, n_world));
         vec3 B = cross(n_world, T);
-        n_world = normalize(n_world + (T * ln.x + B * ln.y) * 0.70);
+        n_world = normalize(n_world + (T * ln.x + B * ln.y) * 0.90);
 
-        float leaf_luma = max(0.015, dot(lsample.rgb, vec3(0.2126, 0.7152, 0.0722)));
-        float leaf_detail = clamp(leaf_luma / 0.095, 0.56, 1.36);
-        vec3 pnoa = clamp(v_meta.rgb, vec3(0.016, 0.022, 0.012), conifer ? vec3(0.075, 0.095, 0.060) : vec3(0.13, 0.16, 0.095));
-        col = mix(lsample.rgb, pnoa * leaf_detail, 0.56);
+        const vec3 luma_weights = vec3(0.2126, 0.7152, 0.0722);
+        float raw_luma = dot(lsample.rgb, luma_weights);
+        float leaf_detail = clamp(raw_luma / 0.105, 0.58, 1.38);
+        vec3 leaf_chroma = clamp(lsample.rgb / max(0.035, raw_luma), vec3(0.65), vec3(1.45));
+        vec3 textured_leaf = mix(vec3(leaf_detail), leaf_chroma * leaf_detail, 0.26);
+        float ground_luma = max(0.012, dot(v_meta.rgb, luma_weights));
+        col = v_meta.rgb * min(1.0, 0.25 / ground_luma) * mix(textured_leaf, vec3(1.0), smoothstep(320.0, 1200.0, v_dist) * 0.45);
 
         if (u_season == 0) {
             col *= deciduous ? vec3(0.82, 0.78, 0.68) : vec3(0.90, 0.94, 0.99);

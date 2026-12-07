@@ -39,5 +39,12 @@ __pycache__/
 /dist/
 /.agents/
 /.commandcode/
+/.agentctl/
+
+# Standalone aircraft add-on project: local tools, non-redistributable
+# manufacturer references (POH/TCDS) and generated build outputs.
+OpenSky-Aircraft/.reference/
+OpenSky-Aircraft/P2002-Sierra/build/
+OpenSky-Aircraft/P2002-Sierra/*/__pycache__/
 
 !game/bin/.gitkeep

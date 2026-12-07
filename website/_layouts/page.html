@@ -1,11 +1,11 @@
 ---
 layout: default
 ---
-<article class="text-page">
-  <header class="page-heading">
-    {% if page.eyebrow %}<p class="eyebrow">{{ page.eyebrow }}</p>{% endif %}
-    <h1>{{ page.heading | default: page.title }}</h1>
-    {% if page.description %}<p class="page-lead">{{ page.description }}</p>{% endif %}
-  </header>
+<section class="page-head">
+  <span class="mono">{{ page.eyebrow | default: "OpenSky" }}</span>
+  <h1>{{ page.heading | default: page.title }}</h1>
+  {% if page.description %}<p class="muted" style="max-width:44rem;margin:.7rem 0 0">{{ page.description }}</p>{% endif %}
+</section>
+<div style="padding-bottom:3.5rem">
   {{ content }}
-</article>
+</div>

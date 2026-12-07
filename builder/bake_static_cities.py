@@ -1142,14 +1142,47 @@ _G_WORKER_READER: PackReader | None = None
 _G_WORKER_SAMPLER: PackSampler | None = None
 
 
-def _worker_init() -> None:
+def _worker_init(
+    pack_path: Path | None = None,
+    bake_night: bool | None = None,
+    bbox: tuple[float, float, float, float] | None = None,
+    sh_res: int | None = None,
+    dsm_res: int | None = None,
+    sh_pad_px: int | None = None,
+) -> None:
+    global _G_PACK_PATH, _G_BAKE_NIGHT, BBOX, SH_RES, DSM_RES, SH_PAD_PX
     global _G_WORKER_READER, _G_WORKER_SAMPLER
+    if pack_path is not None:
+        _G_PACK_PATH = pack_path
+    if bake_night is not None:
+        _G_BAKE_NIGHT = bake_night
+    if bbox is not None:
+        BBOX = bbox
+    if sh_res is not None:
+        SH_RES = sh_res
+    if dsm_res is not None:
+        DSM_RES = dsm_res
+    if sh_pad_px is not None:
+        SH_PAD_PX = sh_pad_px
     _G_WORKER_READER = PackReader(_G_PACK_PATH)
     _G_WORKER_SAMPLER = PackSampler(_G_WORKER_READER)
 
 
-def _bake_batch(keys: list[tuple[int, int]]) -> list[tuple[int, int, bytes, int, np.ndarray | None, np.ndarray | None, tuple[float, float, float, float] | None]]:
+def _bake_chunk_item(cx: int, cy: int, cbldgs: list[PolyBldg], nbr_bldgs: list[PolyBldg]):
     assert _G_WORKER_SAMPLER is not None
+    dem, dsm, sh_u32, lamps, night_layers, min_e, max_e, min_n, max_n = bake_chunk_dsm_and_shadows(
+        cx, cy, cbldgs, nbr_bldgs, _G_WORKER_SAMPLER, bake_night_lights=_G_BAKE_NIGHT
+    )
+    sh_comp = zlib.compress(sh_u32.tobytes(), level=6)
+    built = build_chunk_geometry(cbldgs, dem, dsm, lamps, night_layers, min_e, max_e, min_n, max_n, _G_WORKER_SAMPLER)
+    is_urban = 1 if len(cbldgs) >= 25 else 0
+    if built is not None:
+        verts, inds, bounds = built
+        return (cx, cy, sh_comp, is_urban, verts, inds, bounds)
+    return (cx, cy, sh_comp, is_urban, None, None, None)
+
+
+def _bake_batch(keys: list[tuple[int, int]]) -> list[tuple[int, int, bytes, int, np.ndarray | None, np.ndarray | None, tuple[float, float, float, float] | None]]:
     out = []
     for cx, cy in keys:
         cbldgs = _G_CHUNKS_MAP[(cx, cy)]
@@ -1159,18 +1192,12 @@ def _bake_batch(keys: list[tuple[int, int]]) -> list[tuple[int, int, bytes, int,
                 nb = _G_CHUNKS_MAP.get((cx + dx, cy + dy))
                 if nb:
                     nbr_bldgs.extend(nb)
-        dem, dsm, sh_u32, lamps, night_layers, min_e, max_e, min_n, max_n = bake_chunk_dsm_and_shadows(
-            cx, cy, cbldgs, nbr_bldgs, _G_WORKER_SAMPLER, bake_night_lights=_G_BAKE_NIGHT
-        )
-        sh_comp = zlib.compress(sh_u32.tobytes(), level=6)
-        built = build_chunk_geometry(cbldgs, dem, dsm, lamps, night_layers, min_e, max_e, min_n, max_n, _G_WORKER_SAMPLER)
-        is_urban = 1 if len(cbldgs) >= 25 else 0
-        if built is not None:
-            verts, inds, bounds = built
-            out.append((cx, cy, sh_comp, is_urban, verts, inds, bounds))
-        else:
-            out.append((cx, cy, sh_comp, is_urban, None, None, None))
+        out.append(_bake_chunk_item(cx, cy, cbldgs, nbr_bldgs))
     return out
+
+
+def _bake_batch_spawn(items: list[tuple[int, int, list[PolyBldg], list[PolyBldg]]]) -> list[tuple[int, int, bytes, int, np.ndarray | None, np.ndarray | None, tuple[float, float, float, float] | None]]:
+    return [_bake_chunk_item(cx, cy, cbldgs, nbr_bldgs) for (cx, cy, cbldgs, nbr_bldgs) in items]
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -1239,9 +1266,27 @@ def main(argv: list[str] | None = None) -> None:
     idx_off = 0
     done_chunks = 0
 
-    ctx = mp.get_context("fork")
-    with ctx.Pool(processes=n_workers, initializer=_worker_init) as pool:
-        for batch_res in pool.imap(_bake_batch, batches):
+    use_fork = "fork" in mp.get_all_start_methods()
+    initargs = (pack_path, _G_BAKE_NIGHT, BBOX, SH_RES, DSM_RES, SH_PAD_PX)
+    ctx = mp.get_context("fork" if use_fork else "spawn")
+
+    def _spawn_batches():
+        for keys in batches:
+            items: list[tuple[int, int, list[PolyBldg], list[PolyBldg]]] = []
+            for cx, cy in keys:
+                cbldgs = chunks_map[(cx, cy)]
+                nbr_bldgs: list[PolyBldg] = []
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        nb = chunks_map.get((cx + dx, cy + dy))
+                        if nb:
+                            nbr_bldgs.extend(nb)
+                items.append((cx, cy, cbldgs, nbr_bldgs))
+            yield items
+
+    with ctx.Pool(processes=n_workers, initializer=_worker_init, initargs=initargs) as pool:
+        results_iter = pool.imap(_bake_batch, batches) if use_fork else pool.imap(_bake_batch_spawn, _spawn_batches())
+        for batch_res in results_iter:
             for cx, cy, sh_comp, is_urban, verts, inds, bounds in batch_res:
                 sh_tiles.append((cx, cy, sh_comp))
                 if verts is not None and inds is not None and bounds is not None:

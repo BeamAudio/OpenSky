@@ -114,7 +114,8 @@ GameFrontend::~GameFrontend() {
 }
 
 bool GameFrontend::init(const PackReader &pack, const std::string &shader_root, const std::string &asset_root,
-                        std::filesystem::path profile_file, const AircraftPackage &aircraft) {
+                        std::filesystem::path profile_file, const AircraftPackage &aircraft,
+                        const std::filesystem::path &legacy_profile_file) {
     pack_ = &pack;
     if (!profile_file.empty()) {
         first_flight_state_file_ = profile_file.parent_path() / "first_flight.ini";
@@ -204,7 +205,7 @@ bool GameFrontend::init(const PackReader &pack, const std::string &shader_root, 
     glNamedBufferStorage(bounds_, bounds.size() * sizeof(Vec4), bounds.data(), 0);
     glCreateVertexArrays(1, &vao_);
 
-    session_.init(pack, std::move(profile_file), aircraft);
+    session_.init(pack, std::move(profile_file), aircraft, legacy_profile_file);
     if (const auto *parked = parked_airport()) focus_airport(*parked, 1.0f);
     return true;
 }
@@ -899,7 +900,9 @@ void GameFrontend::draw_world(AircraftAndHud &ui, const PlatformWindow &win,
             stamped ? .42f : .57f, 1);
         if ((selected || is_parked) && p->x < map_area.x + map_area.w - 185) {
             ui.hud_rect(p->x+9, p->y-13, is_parked ? 172 : 107, 24, .028f, .062f, .088f, .96f);
-            std::snprintf(line, sizeof(line), "%s%s", is_parked ? "C172S / " : "", ap.id.c_str());
+            const char *aircraft_label = ui.aircraft_.id == "c172s" ? "C172S" : ui.aircraft_.name.c_str();
+            std::snprintf(line, sizeof(line), "%s%s%s", is_parked ? aircraft_label : "",
+                          is_parked ? " / " : "", ap.id.c_str());
             label(ui, p->x+15, p->y-9, 15, line);
         }
         const float distance = std::hypot(p->x - pointer_.x, p->y - pointer_.y);

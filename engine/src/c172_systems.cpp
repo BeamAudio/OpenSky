@@ -31,7 +31,8 @@ void PistonAircraftSystems::configure(const PistonSystemsConfig &config) {
     config_.right_tank_capacity_gal = std::clamp(config.right_tank_capacity_gal, 1.0, 150.0);
     config_.oil_capacity_quarts = std::clamp(config.oil_capacity_quarts, 1.0, 40.0);
     config_.max_flaps_deg = std::clamp(config.max_flaps_deg, 1.0, 60.0);
-    config_.bus_voltage = config.bus_voltage < 20.0 ? 14.0 : 28.0;
+    config_.profile = config.profile;
+    config_.bus_voltage = is_rotax_912() || config.bus_voltage < 20.0 ? 14.0 : 28.0;
     set_tank_gallons(fuel_left_gal_, fuel_right_gal_);
     set_oil_state(oil_quarts_, oil_hours_);
     set_flaps_immediate_deg(flaps_actual_deg_);
@@ -45,6 +46,8 @@ void PistonAircraftSystems::reset_to_running_default() {
     pitot_heat_switch_ = false;
     carb_heat_ = 0.0;
     magnetos_ = 3; // BOTH
+    starter_switch_ = false;
+    choke_ = false;
     light_switches_ = {true, false, true, true, true};
     breakers_pulled_.fill(false);
 
@@ -70,13 +73,14 @@ void PistonAircraftSystems::reset_to_running_default() {
     pitot_blocked_ = false;
     pitot_cover_on_ = false;
 
-    cht_f_ = 365.0;
+    cht_f_ = is_rotax_912() ? 200.0 : 365.0;
+    coolant_temp_f_ = 185.0;
     egt_f_ = 1340.0;
     oil_temp_f_ = 185.0;
     oil_press_psi_ = 74.0;
     oil_quarts_ = std::min(7.4, config_.oil_capacity_quarts);
     oil_hours_ = 0.0;
-    vacuum_inhg_ = 5.0;
+    vacuum_inhg_ = is_rotax_912() ? 0.0 : 5.0;
     spark_fouling_ = 0.0;
     shock_cooling_wear_ = 0.0;
     cylinder_wear_ = 0.0;
@@ -126,6 +130,7 @@ void PistonAircraftSystems::reset_cold_and_dark() {
     engine_power_mult_ = 0.0;
     actual_fuel_flow_gph_ = 0.0;
     cht_f_ = 62.0;
+    coolant_temp_f_ = 62.0;
     egt_f_ = 62.0;
     oil_temp_f_ = 62.0;
     oil_press_psi_ = 0.0;
@@ -225,6 +230,47 @@ void PistonAircraftSystems::set_flaps_target_deg(double deg) {
     flaps_target_deg_ = std::clamp(deg, 0.0, config_.max_flaps_deg);
 }
 
+double PistonAircraftSystems::mixture_command(double manual) const {
+    // At standard sea-level pressure, JSBSim maps a command of 0.88 to
+    // equivalence ratio 1.144. The flight adapter compensates ambient pressure.
+    if (!is_rotax_912()) return manual;
+    return choke_ && !engine_running_ ? 1.0 : 0.88;
+}
+
+void PistonAircraftSystems::set_magnetos(int pos) {
+    magnetos_ = std::clamp(pos, 0, is_rotax_912() ? 3 : 4);
+}
+
+bool PistonAircraftSystems::ignition_circuit_on(bool left) const {
+    return (magnetos_ & (left ? 1 : 2)) != 0;
+}
+
+void PistonAircraftSystems::set_ignition_circuit(bool left, bool on) {
+    // Keep the Rotax's left/right switch bits aligned with JSBSim's piston
+    // magneto convention: 1=left, 2=right, 3=both.
+    const int mask = left ? 1 : 2;
+    set_magnetos(on ? magnetos_ | mask : magnetos_ & ~mask);
+}
+
+void PistonAircraftSystems::set_starter_switch(bool on) {
+    if (is_rotax_912()) {
+        starter_switch_ = on;
+    } else if (on || magnetos_ == 4) {
+        set_magnetos(on ? 4 : 3);
+    }
+}
+
+bool PistonAircraftSystems::fuel_valve_open(bool left) const {
+    return fuel_selector_ == FUEL_SEL_BOTH || fuel_selector_ == (left ? FUEL_SEL_LEFT : FUEL_SEL_RIGHT);
+}
+
+void PistonAircraftSystems::set_fuel_valve(bool left, bool open) {
+    const bool left_open = left ? open : fuel_valve_open(true);
+    const bool right_open = left ? fuel_valve_open(false) : open;
+    set_fuel_selector(left_open ? (right_open ? FUEL_SEL_BOTH : FUEL_SEL_LEFT)
+                                : (right_open ? FUEL_SEL_RIGHT : FUEL_SEL_OFF));
+}
+
 void PistonAircraftSystems::set_fuel_selector(int pos) {
     fuel_selector_ = std::clamp(pos, 0, 3);
 }
@@ -273,12 +319,14 @@ void PistonAircraftSystems::set_engine_running_state(bool running, double ambien
     starter_cranking_ = false;
     crank_timer_s_ = 0.0;
     const double amb_f = ambient_temp_c * 1.8 + 32.0;
+    starter_switch_ = false;
+    coolant_temp_f_ = running && is_rotax_912() ? std::max(amb_f, 185.0) : amb_f;
     if (running) {
-        cht_f_ = std::max(amb_f + 120.0, 330.0);
+        cht_f_ = is_rotax_912() ? coolant_temp_f_ + 20.0 : std::max(amb_f + 120.0, 330.0);
         egt_f_ = 1220.0;
         oil_temp_f_ = std::max(amb_f + 70.0, 165.0);
         oil_press_psi_ = 72.0;
-        vacuum_inhg_ = 4.9;
+        vacuum_inhg_ = is_rotax_912() ? 0.0 : 4.9;
         engine_power_mult_ = 1.0;
     } else {
         cht_f_ = amb_f;
@@ -514,14 +562,19 @@ void PistonAircraftSystems::update(const C172EnvStep &in) {
         }
     }
 
-    fuel_starved_ = (!has_fuel_feed) || (in.mixture01 < 0.08);
+    const bool rotax = is_rotax_912();
+    const bool fuel_pump_available = !rotax || engine_running_ || is_fuel_pump_active() || in.rpm >= 200.0;
+    fuel_starved_ = !has_fuel_feed || !fuel_pump_available || (!rotax && in.mixture01 < 0.08);
     const bool ignition_on = (magnetos_ >= 1);
     const bool fatal_engine_failure = overtemp_failure_ || oil_starvation_failure_ || (carb_ice_level_ >= 0.98);
 
     // Pre-check 24V battery bus availability for electric starter motor cranking
     const bool bat_avail = master_battery_ && (battery_soc_ > 0.01);
-    const double pre_bat_v = bat_avail ? (20.5 + 3.9 * battery_soc_) : 0.0;
-    starter_cranking_ = (magnetos_ == 4) && (!engine_running_) && (pre_bat_v >= 14.0);
+    const double battery_voltage = rotax ? 11.6 + 1.2 * battery_soc_ : 20.5 + 3.9 * battery_soc_;
+    const double pre_bat_v = bat_avail ? battery_voltage : 0.0;
+    const double open_bus_v = rotax ? battery_voltage : config_.bus_voltage * (0.732 + 0.139 * battery_soc_);
+    const bool starter_requested = rotax ? starter_switch_ : magnetos_ == 4;
+    starter_cranking_ = starter_requested && !engine_running_ && pre_bat_v >= (rotax ? 10.0 : 14.0);
 
     if (engine_running_) {
         engine_running_ = ignition_on && (!fuel_starved_) && (!fatal_engine_failure);
@@ -529,13 +582,15 @@ void PistonAircraftSystems::update(const C172EnvStep &in) {
     } else if (ignition_on && (!fuel_starved_) && (!fatal_engine_failure)) {
         if (starter_cranking_) {
             crank_timer_s_ += dt;
-            const double req_crank_s = (primer_strokes_ >= 2 || is_fuel_pump_active()) ? 0.85 : 1.40;
-            if (crank_timer_s_ >= req_crank_s && in.mixture01 >= 0.20) {
+            const double req_crank_s = rotax
+                ? ((in.ambient_temp_c < 10.0 && !choke_) ? 4.0 : 1.2)
+                : ((primer_strokes_ >= 2 || is_fuel_pump_active()) ? 0.85 : 1.40);
+            if (crank_timer_s_ >= req_crank_s && (rotax || in.mixture01 >= 0.20)) {
                 engine_running_ = true;
                 starter_cranking_ = false;
                 crank_timer_s_ = 0.0;
                 primer_strokes_ = 0;
-                magnetos_ = 3; // Spring-return ignition key from START to BOTH
+                if (!rotax) magnetos_ = 3; // Spring-return ignition key from START to BOTH
             }
         } else if (in.ias_kt >= 55.0) {
             // In-flight airspeed windmilling restart when fuel & magnetos restored
@@ -570,16 +625,15 @@ void PistonAircraftSystems::update(const C172EnvStep &in) {
     }
 
     // 2. Configured 14/28V single-engine piston bus and 12 circuit breakers.
-    const bool alt_online = master_alternator_
-        && (!breakers_pulled_[CB_ALT_FIELD])
-        && engine_running_
-        && (in.rpm >= 720.0);
+    const bool alt_online = (rotax ? master_battery_ : master_alternator_)
+        && !breakers_pulled_[CB_ALT_FIELD] && engine_running_ && in.rpm >= (rotax ? 1400.0 : 720.0);
+    const double battery_capacity_ah = rotax ? 18.0 : 14.0;
 
     // Pre-update bus voltage availability to evaluate powered circuits
     if (alt_online) {
         bus_volts_ = config_.bus_voltage;
     } else if (master_battery_ && battery_soc_ > 0.01) {
-        bus_volts_ = config_.bus_voltage * (0.732 + 0.139 * battery_soc_);
+        bus_volts_ = open_bus_v;
     } else {
         bus_volts_ = 0.0;
     }
@@ -610,7 +664,14 @@ void PistonAircraftSystems::update(const C172EnvStep &in) {
 
     load_amps_ = load_a;
 
-    if (alt_online) {
+    if (alt_online && rotax) {
+        const double generator_limit = 18.0 * std::clamp(in.rpm / 4500.0, 0.0, 1.0);
+        const double available_a = generator_limit - load_amps_;
+        ammeter_amps_ = std::min(available_a, (1.0 - battery_soc_) * 8.0);
+        bus_volts_ = available_a >= 0.0 ? config_.bus_voltage
+                                       : std::max(0.0, pre_bat_v + 0.045 * ammeter_amps_);
+        battery_soc_ = std::clamp(battery_soc_ + ammeter_amps_ * dt / (3600.0 * battery_capacity_ah), 0.0, 1.0);
+    } else if (alt_online) {
         const double charge_a = master_battery_ ? std::clamp((1.0 - battery_soc_) * 16.0 + 1.2, 0.4, 18.0) : 0.0;
         ammeter_amps_ = charge_a;
         bus_volts_ = config_.bus_voltage - std::max(0.0, load_amps_ + charge_a - 55.0) * (0.15 * config_.bus_voltage / 28.0);
@@ -620,14 +681,14 @@ void PistonAircraftSystems::update(const C172EnvStep &in) {
     } else if (master_battery_ && battery_soc_ > 0.01) {
         ammeter_amps_ = -load_amps_;
         bus_volts_ = std::max(config_.bus_voltage * 0.5,
-            config_.bus_voltage * (0.732 + 0.139 * battery_soc_) - load_amps_ * (0.045 * config_.bus_voltage / 28.0));
-        battery_soc_ = std::clamp(battery_soc_ - (load_amps_ * (dt / 3600.0)) / 14.0, 0.0, 1.0);
+            open_bus_v - load_amps_ * (0.045 * config_.bus_voltage / 28.0));
+        battery_soc_ = std::clamp(battery_soc_ - (load_amps_ * (dt / 3600.0)) / battery_capacity_ah, 0.0, 1.0);
     } else {
         ammeter_amps_ = 0.0;
         bus_volts_ = 0.0;
     }
 
-    low_volts_annunciator_ = (bus_volts_ < config_.bus_voltage * 0.875);
+    low_volts_annunciator_ = rotax ? master_battery_ && !alt_online : bus_volts_ < config_.bus_voltage * 0.875;
 
     // 3. Carburetor / Induction Icing, Structural Airframe Icing & Pitot Heat
     const double spread_c = std::max(0.0, in.ambient_temp_c - in.dewpoint_c);
@@ -668,7 +729,9 @@ void PistonAircraftSystems::update(const C172EnvStep &in) {
 
     // 4. Engine Thermodynamics (CHT, EGT, Oil Temp/Press, Vacuum, Spark Fouling, Shock Cooling)
     const double amb_f = in.ambient_temp_c * 1.8 + 32.0;
-    if (engine_running_) {
+    if (rotax) {
+        update_rotax_thermals(in, amb_f, dt);
+    } else if (engine_running_) {
         // EGT peaks at peak-EGT mixture (~0.78)
         const double mix_delta = in.mixture01 - 0.78;
         const double egt_target_f = 1060.0 + 380.0 * in.throttle01 - 1650.0 * (mix_delta * mix_delta);
@@ -767,6 +830,31 @@ void PistonAircraftSystems::update(const C172EnvStep &in) {
 
     if (xpdr_ident_timer_s_ > 0.0) {
         xpdr_ident_timer_s_ = std::max(0.0, xpdr_ident_timer_s_ - dt);
+    }
+}
+
+void PistonAircraftSystems::update_rotax_thermals(const C172EnvStep &in, double ambient_f, double dt) {
+    // Separate liquid circuit for the heads and dry-sump oil circuit. Response
+    // rates are model parameters pending comparison with logged engine data.
+    const double airflow = std::clamp(in.ias_kt / 80.0 + in.rpm / 8500.0, 0.28, 1.75);
+    const double power = engine_running_ ? std::clamp(in.throttle01, 0.0, 1.0) : 0.0;
+    const double heat_input = engine_running_ ? 85.0 + 82.0 * power : 0.0;
+    coolant_temp_f_ += (ambient_f + heat_input / std::sqrt(airflow) - coolant_temp_f_) * std::min(1.0, dt * 0.02);
+    const double cht_target = engine_running_ ? coolant_temp_f_ + 12.0 + 32.0 * power : ambient_f;
+    cht_f_ += (cht_target - cht_f_) * std::min(1.0, dt * 0.03);
+    const double oil_heat = engine_running_ ? (83.0 + 70.0 * power) / std::sqrt(airflow) : 0.0;
+    oil_temp_f_ += (ambient_f + oil_heat - oil_temp_f_) * std::min(1.0, dt * 0.012);
+    const double viscosity = std::clamp(1.0 + (195.0 - oil_temp_f_) * 0.005, 0.55, 1.7);
+    const double oil_supply = std::clamp(oil_quarts_ / 2.1, 0.0, 1.0);
+    const double target_pressure = engine_running_ ? 62.0 * in.rpm / 5500.0 * viscosity * oil_supply : 0.0;
+    oil_press_psi_ += (std::clamp(target_pressure, 0.0, 101.5) - oil_press_psi_) * std::min(1.0, dt * 1.5);
+    egt_f_ += (ambient_f + (engine_running_ ? 950.0 + 400.0 * power : 0.0) - egt_f_) * std::min(1.0, dt * 0.45);
+    vacuum_inhg_ = 0.0;
+    sump_sputter_active_ = false;
+    if (engine_running_) {
+        oil_hours_ += dt / 3600.0;
+        if (coolant_temp_f_ > 248.0 || cht_f_ > 275.0 || oil_temp_f_ > 266.0) overtemp_failure_ = true;
+        if ((in.rpm > 3500.0 && oil_press_psi_ < 11.6) || oil_quarts_ < 0.4) oil_starvation_failure_ = true;
     }
 }
 

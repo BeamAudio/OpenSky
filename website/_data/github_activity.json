@@ -1,0 +1,88 @@
+{
+  "repo": "BeamAudio/OpenSky",
+  "repo_stats": {
+    "stars": 0,
+    "forks": 0,
+    "pushed_at": "2026-12-05"
+  },
+  "contributors": [
+    {
+      "login": "BeamAudio",
+      "avatar_url": "https://avatars.githubusercontent.com/u/169595582?v=4",
+      "url": "https://github.com/BeamAudio",
+      "contributions": 35
+    }
+  ],
+  "commits": [
+    {
+      "sha": "943e5e2",
+      "date": "2026-12-05",
+      "author": "BeamAudio",
+      "message": "Publish the OpenSky website from main",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/943e5e27654bb83672996c5129a987b94a97c155"
+    },
+    {
+      "sha": "8ca55cc",
+      "date": "2026-12-04",
+      "author": "BeamAudio",
+      "message": "Feature the latest native 4K scenery gallery",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/8ca55cc6b508c92a622326f217210a317916f7e8"
+    },
+    {
+      "sha": "6f0eee7",
+      "date": "2026-12-04",
+      "author": "BeamAudio",
+      "message": "Showcase four native 4K scenery flights and original Sierra renders",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/6f0eee7187493ef9612eb68041c1ef9c8ba43f1f"
+    },
+    {
+      "sha": "bd6f991",
+      "date": "2026-12-04",
+      "author": "BeamAudio",
+      "message": "Show latest OpenSky captures and link to release journal",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/bd6f9919a26c4e3ab76a5ae03c6d360dd14ff6e9"
+    },
+    {
+      "sha": "2405fea",
+      "date": "2026-12-04",
+      "author": "BeamAudio",
+      "message": "Expand OpenSky Pages with flight gallery and release journal",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/2405feadc226d21a8b25e32edf8e69ba62e9e16b"
+    },
+    {
+      "sha": "20c89ed",
+      "date": "2026-12-03",
+      "author": "BeamAudio",
+      "message": "Keep the Google verification file out of the public sitemap",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/20c89edcea3c98e313eb8f9ea5502319d1015725"
+    },
+    {
+      "sha": "78ca739",
+      "date": "2026-12-03",
+      "author": "BeamAudio",
+      "message": "Add Google Search Console ownership verification",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/78ca739c17d4dcc0a1a6faa3a334e8aeb15ca7ba"
+    },
+    {
+      "sha": "20ee854",
+      "date": "2026-12-03",
+      "author": "BeamAudio",
+      "message": "Keep the Google search title concise",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/20ee85438145553c84430aa8dc094dd872d10519"
+    },
+    {
+      "sha": "b25f112",
+      "date": "2026-12-03",
+      "author": "BeamAudio",
+      "message": "Publish OpenSky simulator landing page",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/b25f112f4ff09c4ae96af8943e0f349226f97095"
+    },
+    {
+      "sha": "83d1bdb",
+      "date": "2026-12-03",
+      "author": "BeamAudio",
+      "message": "Highlight OpenSky flight, weather, and terrain simulation",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/83d1bdb872cdebb1868fa52f2921f2bc5837c581"
+    }
+  ]
+}

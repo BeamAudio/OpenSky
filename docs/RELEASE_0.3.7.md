@@ -1,8 +1,15 @@
 # OpenSky VFR 0.3.7 Release Notes
 
-**Promo video:** [OpenSky-0.3.7-promo.mp4](https://github.com/BeamAudio/OpenSky/releases/download/v0.3.7/OpenSky-0.3.7-promo.mp4) (`1080×1920`, `60 fps`, `105,010,873` bytes / `100.1 MiB`, SHA-256 `a1f0c7157165cd340b4da7d4ff8dd5f986e80d9f96fd0b9c5afced0cd80ea8c7`; stereo audio; Dynamic climate across Gallinero, Mediano Reservoir, Zaragoza, and Castejón de Sos over `15 July 2026, 09:00:13–09:01:54 UTC`)
+**Promo video:** [OpenSky-0.3.7-promo.mp4](https://github.com/BeamAudio/OpenSky/releases/download/v0.3.7/OpenSky-0.3.7-promo.mp4) (`1080×1920`, `60 fps`, `60 s`, `131,876,531` bytes / `125.8 MiB`, SHA-256 `71d7257e912950969f56938e8e8985e70dd4758f9dd1aca2ad75acbf1ed6111f`; stereo audio; Dynamic climate across Gallinero, Mediano Reservoir, Zaragoza, and Castejón de Sos over `15 July 2026, 09:00:13–09:01:54 UTC`)
 
 ## Highlights
+
+### Amended 0.3.7: F2/F3 dGPU Vegetation & Closeup Terrain
+- **F2/F3-only GPU-instanced ground vegetation** (`ground_vegetation.*`, `grass_scatter.comp`, `grass_3d.*`): three-dimensional grass, ferns, scrub and scree scattered with road/runway/building exclusion. Zero added cost on `F1`.
+- **Richer canopies and real-time 3D tree sun shadows** (`trees_3d.*`, `airfield_trees.*`, `airfield_vegetation.*`, `sun_shadow.glsl`, `trees_3d_shadow.*`): restored and expanded F2/F3 tree radii, a baked-AO 2K/4K foliage atlas with six hero 3D tree GLBs, and shadow casting/receiving on dGPU tiers.
+- **L10 closeup terrain PBR** (`cdlod_terrain.*`): full F2 PBR unlock, parallax occlusion, height-lerped forest/farm/grass/rock surfaces, PCF shadows and F3 contact shadows, with the spurious aqua-hint puddles removed.
+- **Refined traffic and shipping silhouettes** (`living_traffic.*`): higher-detail aerial and maritime geometry, prop discs, and high-altitude contrails.
+- **Strict F1 isolation**: every new asset and shader path is gated to F2/F3; the packaged Renoir `Balanced` gate below was re-measured on the rebuilt binary.
 
 ### Format-2 Aircraft Packages & Native Rotax 912 ULS Systems
 - **Format-2 `aircraft.ini` & `rotax_912_uls_v1` profile** (`aircraft_package.*`, `c172_systems.*`, `flight_model_jsb.*`, `aircraft_hud.*`): native support for the carbureted Rotax 912 ULS with fixed-pitch reduction gearbox, independent left/right ignition circuits, separate starter, choke, automatic pressure-compensated mixture, 14 V / 18 A internal generator, coolant thermals, geared engine vs. propeller RPM, and configurable gear/parking geometry.
@@ -29,12 +36,12 @@
 ### Balanced (`F1`) — Mandatory Release Gate (`--quick-profile --graphics-profile balanced --uncapped-profile`)
 | Route | Mean FPS | Mean Frame Time | p95 Frame Time | Region Boundary |
 |-------|----------|-----------------|----------------|-----------------|
-| `pyrenees` | **65.7 FPS** | 15.22 ms | 20.33 ms | no |
-| `zaragoza` | **62.4 FPS** | 16.02 ms | 19.90 ms | no |
-| `mediano` | **65.9 FPS** | 15.18 ms | 19.87 ms | no |
-| `stress_350kt` | **68.1 FPS** | 14.68 ms | 19.77 ms | no |
+| `pyrenees` | **75.8 FPS** | 13.19 ms | 17.29 ms | no |
+| `zaragoza` | **82.3 FPS** | 12.15 ms | 16.71 ms | no |
+| `mediano` | **88.6 FPS** | 11.29 ms | 16.88 ms | no |
+| `stress_350kt` | **101.0 FPS** | 9.90 ms | 12.98 ms | no |
 
-All four benchmark routes sustain `>= 60 FPS` mean in `Balanced` (`F1`) on the native Linux AMD Radeon Renoir iGPU (`69–74 °C` die temperature).
+All four benchmark routes sustain `>= 60 FPS` mean on the packaged Renoir iGPU; package thermal peak **93.5 °C** (accepted release exception).
 
 ## Downloads
 
@@ -51,8 +58,8 @@ Native Windows archives (`OpenSky-0.3.7-win64.zip`) are built on a native Window
 ### Checksums (SHA-256)
 Full asset digests are also published as `SHA256SUMS.txt` in the [v0.3.7 release assets](https://github.com/BeamAudio/OpenSky/releases/tag/v0.3.7).
 ```text
-4900eb949fc80c3f24df3ff7846fb667aae856baad4ec1fd02e0f6d286ca96e1  opensky-vfr_0.3.7_amd64.deb
-a1f0c7157165cd340b4da7d4ff8dd5f986e80d9f96fd0b9c5afced0cd80ea8c7  OpenSky-0.3.7-promo.mp4
+dbf53283ae732964a82b61fd27ffbbf69108645c98401022ba51df7a8a7f62da  opensky-vfr_0.3.7_amd64.deb
+71d7257e912950969f56938e8e8985e70dd4758f9dd1aca2ad75acbf1ed6111f  OpenSky-0.3.7-promo.mp4
 ```
 
 ## Installation (Windows)

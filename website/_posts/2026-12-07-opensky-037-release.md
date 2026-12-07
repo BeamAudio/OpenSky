@@ -10,6 +10,8 @@ permalink: /releases/0.3.7/
 
 `0.3.7` is now the stable core release on `main`, published alongside two independent add-on channels: the **P2002 Sierra `0.2.0-beta`** aircraft and the **Northern Spain `1.0`** regional scenery installers. Each channel installs independently — none replace base-game files.
 
+**Amended release:** the 0.3.7 core package was rebuilt with the verified F2/F3 dGPU visual upgrade — GPU-instanced 3D ground cover, close-range `L10` terrain PBR with parallax occlusion, richer 3D canopies and real-time tree shadows — while F1 Balanced isolation was re-verified. The `v0.3.7` tag and release assets were updated in place; the P2002 and Northern Spain add-on releases are unchanged.
+
 ## What shipped
 
 - **Core — [OpenSky VFR 0.3.7](https://github.com/BeamAudio/OpenSky/releases/tag/v0.3.7):** format-2 aircraft packages with native Rotax 912 ULS systems, isolated per-add-on fleet saves, volumetric mountain rock PBR, pre-baked Ultra water/rain states, data-driven regional scenery, and smoother PNOA streaming.

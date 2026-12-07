@@ -15,6 +15,55 @@
   ],
   "commits": [
     {
+      "sha": "3851982",
+      "date": "2026-12-07",
+      "author": "BeamAudio",
+      "message": "Amend 0.3.7 notes for rebuilt package and F2/F3 visual upgrade",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/385198253cdce24fb3360d35aac673b83b4e0166"
+    },
+    {
+      "sha": "7777ed2",
+      "date": "2026-12-07",
+      "author": "BeamAudio",
+      "message": "Merge verified F2/F3 visual upgrade into 0.3.7 release",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/7777ed26d55b4445b98fa1a96be42896d6bf6cb4"
+    },
+    {
+      "sha": "a266f98",
+      "date": "2026-12-07",
+      "author": "BeamAudio",
+      "message": "Upgrade F2/F3 dGPU vegetation, closeup terrain and tree shadows for 0.3.7",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/a266f98c8231977a1c0279d89dc5e007d6966e54"
+    },
+    {
+      "sha": "f8457a1",
+      "date": "2026-12-07",
+      "author": "BeamAudio",
+      "message": "Publish 0.3.7 release journal, add-on reels, and synced GitHub data",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/f8457a1a4778f9e16e19b44cef327c9ab5d33e62"
+    },
+    {
+      "sha": "314c5ea",
+      "date": "2026-12-07",
+      "author": "BeamAudio",
+      "message": "Merge 0.3.7 release into main",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/314c5ea5e4f0aa52277ee380dfe6abc9ada01060"
+    },
+    {
+      "sha": "b0b9f2f",
+      "date": "2026-12-07",
+      "author": "BeamAudio",
+      "message": "Refresh 0.3.7 release notes with verified asset links and digests",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/b0b9f2fdb3dfb28e38a961b6d9fe21a54fefb398"
+    },
+    {
+      "sha": "e8c3c68",
+      "date": "2026-12-07",
+      "author": "BeamAudio",
+      "message": "Release 0.3.7, P2002 Sierra 0.2.0-beta, and Northern Spain 1.0 updates",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/e8c3c68f4cb13339724c50f3b662453c710057f0"
+    },
+    {
       "sha": "943e5e2",
       "date": "2026-12-05",
       "author": "BeamAudio",
@@ -22,67 +71,18 @@
       "url": "https://github.com/BeamAudio/OpenSky/commit/943e5e27654bb83672996c5129a987b94a97c155"
     },
     {
-      "sha": "8ca55cc",
+      "sha": "88e6bf2",
       "date": "2026-12-04",
       "author": "BeamAudio",
-      "message": "Feature the latest native 4K scenery gallery",
-      "url": "https://github.com/BeamAudio/OpenSky/commit/8ca55cc6b508c92a622326f217210a317916f7e8"
+      "message": "Diagnose trim failure: RunIC kills the engine during JSBSim trim",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/88e6bf23f49f4a2381544ed961f0aaea46846c27"
     },
     {
-      "sha": "6f0eee7",
+      "sha": "89aeb31",
       "date": "2026-12-04",
       "author": "BeamAudio",
-      "message": "Showcase four native 4K scenery flights and original Sierra renders",
-      "url": "https://github.com/BeamAudio/OpenSky/commit/6f0eee7187493ef9612eb68041c1ef9c8ba43f1f"
-    },
-    {
-      "sha": "bd6f991",
-      "date": "2026-12-04",
-      "author": "BeamAudio",
-      "message": "Show latest OpenSky captures and link to release journal",
-      "url": "https://github.com/BeamAudio/OpenSky/commit/bd6f9919a26c4e3ab76a5ae03c6d360dd14ff6e9"
-    },
-    {
-      "sha": "2405fea",
-      "date": "2026-12-04",
-      "author": "BeamAudio",
-      "message": "Expand OpenSky Pages with flight gallery and release journal",
-      "url": "https://github.com/BeamAudio/OpenSky/commit/2405feadc226d21a8b25e32edf8e69ba62e9e16b"
-    },
-    {
-      "sha": "20c89ed",
-      "date": "2026-12-03",
-      "author": "BeamAudio",
-      "message": "Keep the Google verification file out of the public sitemap",
-      "url": "https://github.com/BeamAudio/OpenSky/commit/20c89edcea3c98e313eb8f9ea5502319d1015725"
-    },
-    {
-      "sha": "78ca739",
-      "date": "2026-12-03",
-      "author": "BeamAudio",
-      "message": "Add Google Search Console ownership verification",
-      "url": "https://github.com/BeamAudio/OpenSky/commit/78ca739c17d4dcc0a1a6faa3a334e8aeb15ca7ba"
-    },
-    {
-      "sha": "20ee854",
-      "date": "2026-12-03",
-      "author": "BeamAudio",
-      "message": "Keep the Google search title concise",
-      "url": "https://github.com/BeamAudio/OpenSky/commit/20ee85438145553c84430aa8dc094dd872d10519"
-    },
-    {
-      "sha": "b25f112",
-      "date": "2026-12-03",
-      "author": "BeamAudio",
-      "message": "Publish OpenSky simulator landing page",
-      "url": "https://github.com/BeamAudio/OpenSky/commit/b25f112f4ff09c4ae96af8943e0f349226f97095"
-    },
-    {
-      "sha": "83d1bdb",
-      "date": "2026-12-03",
-      "author": "BeamAudio",
-      "message": "Highlight OpenSky flight, weather, and terrain simulation",
-      "url": "https://github.com/BeamAudio/OpenSky/commit/83d1bdb872cdebb1868fa52f2921f2bc5837c581"
+      "message": "Fix calibration protocols; record provisional P2002 results",
+      "url": "https://github.com/BeamAudio/OpenSky/commit/89aeb317d7e751e4e825490739827c13e78d9ebd"
     }
   ]
 }

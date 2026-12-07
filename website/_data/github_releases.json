@@ -13,14 +13,14 @@
       {
         "name": "opensky-vfr_0.3.7_amd64.deb",
         "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.7/opensky-vfr_0.3.7_amd64.deb",
-        "size_mb": 1543.5
+        "size_mb": 1566.9
       }
     ],
     "videos": [
       {
         "name": "OpenSky-0.3.7-promo.mp4",
         "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.7/OpenSky-0.3.7-promo.mp4",
-        "size_mb": 100.1
+        "size_mb": 125.8
       }
     ]
   },
@@ -38,14 +38,14 @@
         {
           "name": "opensky-vfr_0.3.7_amd64.deb",
           "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.7/opensky-vfr_0.3.7_amd64.deb",
-          "size_mb": 1543.5
+          "size_mb": 1566.9
         }
       ],
       "videos": [
         {
           "name": "OpenSky-0.3.7-promo.mp4",
           "url": "https://github.com/BeamAudio/OpenSky/releases/download/v0.3.7/OpenSky-0.3.7-promo.mp4",
-          "size_mb": 100.1
+          "size_mb": 125.8
         }
       ]
     },

@@ -58,33 +58,44 @@ permalink: /
     <div>
       <span class="mono">Vertical · 1080×1920 · 60 FPS</span>
       <h2 id="reels-title">Social Reels &amp; Flight Captures</h2>
-      <p>Native F3 Ultra vertical captures synced from GitHub Releases for social distribution.</p>
+      <p>Native F3 Ultra vertical captures from the 0.3.7 core release, the P2002 Sierra add-on, and the Northern Spain terrain channels, synced from GitHub Releases.</p>
     </div>
     <a class="btn" href="{{ '/releases/' | relative_url }}">All releases &amp; videos →</a>
   </div>
   <div class="reels">
     <figure class="reel">
-      <video controls playsinline preload="none" width="1080" height="1920" poster="{{ '/assets/images/opensky-036-trailer.png' | relative_url }}">
-        <source src="https://github.com/BeamAudio/OpenSky/releases/download/v0.3.6/opensky-promo-release-0.3.6.mp4" type="video/mp4">
+      <video controls playsinline preload="none" width="1080" height="1920" poster="{{ '/assets/images/opensky-037-zaragoza-f3.png' | relative_url }}">
+        <source src="https://github.com/BeamAudio/OpenSky/releases/download/v0.3.7/OpenSky-0.3.7-promo.mp4" type="video/mp4">
       </video>
       <figcaption>
-        <span class="tag">9:16 · 60 FPS</span>
-        <h3>OpenSky 0.3.6 Release</h3>
-        <p>Ultra sun shadows, aircraft reflections, and terrain streaming.</p>
+        <span class="tag">9:16 · 60 FPS · CORE 0.3.7</span>
+        <h3>OpenSky 0.3.7 Release</h3>
+        <p>Volumetric rock PBR, pre-baked FFT water, and the 60 FPS Renoir F1 gate.</p>
       </figcaption>
     </figure>
     <figure class="reel">
-      <video controls playsinline preload="none" width="1080" height="1920" poster="{{ '/assets/images/opensky-catalan-trailer.png' | relative_url }}">
-        <source src="https://raw.githubusercontent.com/BeamAudio/OpenSky/v0.3.6/docs/videos/releases/catalan-terrain-1.0/opensky-promo-catalan-scenery.mp4" type="video/mp4">
+      <video controls playsinline preload="none" width="1080" height="1920" poster="{{ '/assets/images/opensky-p2002-sierra-cockpit.png' | relative_url }}">
+        <source src="https://github.com/BeamAudio/OpenSky/releases/download/aircraft-p2002-sierra-0.2.0-beta/OpenSky-Aircraft-p2002_sierra-0.2.0-beta-promo.mp4" type="video/mp4">
       </video>
       <figcaption>
-        <span class="tag">9:16 · 60 FPS</span>
-        <h3>Catalan Scenery 1.0</h3>
-        <p>Coastal villages, urban streets, wetlands, and Pyrenean valleys.</p>
+        <span class="tag">9:16 · 60 FPS · AIRCRAFT 0.2.0-beta</span>
+        <h3>P2002 Sierra 0.2.0-beta</h3>
+        <p>Rotax 912 ULS, glass AvionicsStack, and the cobalt/copper livery.</p>
+      </figcaption>
+    </figure>
+    <figure class="reel">
+      <video controls playsinline preload="none" width="1080" height="1920" poster="{{ '/assets/images/ultra-picos-de-europa.webp' | relative_url }}">
+        <source src="https://github.com/BeamAudio/OpenSky/releases/download/terrain-northern-spain-1.0/OpenSky-Terrain-1.0-northern-spain-promo.mp4" type="video/mp4">
+      </video>
+      <figcaption>
+        <span class="tag">9:16 · 60 FPS · SCENERY 1.0</span>
+        <h3>Northern Spain Terrain Pack 1.0</h3>
+        <p>Santander, San Sebastián, Picos de Europa, Rías Baixas, and Segovia.</p>
       </figcaption>
     </figure>
     {% for v in site.data.github_releases.videos %}
       {% if v.name contains 'weather_release' or v.name contains 'regional_scenery' or (v.name contains 'OpenSky-' and v.name contains '-promo.mp4') %}
+      {% unless v.name contains 'OpenSky-0.3.7-promo' or v.name contains 'OpenSky-Aircraft-p2002_sierra-0.2.0-beta-promo' or v.name contains 'OpenSky-Terrain-1.0-northern-spain-promo' %}
       <figure class="reel">
         <video controls playsinline preload="none" width="1080" height="1920">
           <source src="{{ v.url }}" type="video/mp4">
@@ -95,6 +106,7 @@ permalink: /
           <p>{{ v.title }} · {{ v.published_at }}</p>
         </figcaption>
       </figure>
+      {% endunless %}
       {% endif %}
     {% endfor %}
   </div>
@@ -125,7 +137,7 @@ permalink: /
     <div>
       <span class="mono">Standalone Aircraft Channel · 0.2.0-beta</span>
       <h2 id="sierra-title">OpenSky P2002 Sierra</h2>
-      <p>Format-2 Rotax 912 ULS add-on with animated AvionicsStack glass GPS/AP module, 3D dual-yoke cockpit, and F3 canopy rain refraction.</p>
+      <p>Released at <code>0.2.0-beta</code> with a calibrated Rotax 912 ULS flight model, an animated AvionicsStack glass GPS/AP module, a 3D dual-yoke cockpit, and F3 canopy rain refraction. Installs independently of the core simulator.</p>
     </div>
   </div>
   <div class="grid-3">

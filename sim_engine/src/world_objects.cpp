@@ -1276,6 +1276,7 @@ void WorldObjects::shutdown() {
     del_p(sh_city_prog_); del_p(sh_bldg_prog_); del_p(sh_simple_prog_);
     if (sun_sh_fbo_) { glDeleteFramebuffers(1, &sun_sh_fbo_); sun_sh_fbo_ = 0; }
     del_t(sun_sh_tex_);
+    sun_sh_res_ = 0;
     for (auto &cr : city_regions_) unload_city_region_gpu(cr);
     city_regions_.clear();
     del_v(bldg_vao_); del_b(bldg_vbo_); del_b(bldg_ebo_);
@@ -2674,13 +2675,21 @@ void WorldObjects::render_sun_shadow_map(
     const Vec3 &cam_fwd_render, const AtmosphereState &atmo, int quality,
     const std::function<void(GLuint prog, GLint u_model, GLint u_use_model)> &draw_extra_casters
 ) {
-    if (quality < 2 || atmo.sun_dir.y < 0.04f || !sh_city_prog_ || !sh_bldg_prog_ || !sh_simple_prog_) {
+    if (quality < 1 || atmo.sun_dir.y < 0.04f || !sh_city_prog_ || !sh_bldg_prog_ || !sh_simple_prog_) {
         sun_sh_enabled_ = false;
         return;
     }
+    const int want_res = (quality >= 2) ? 4096 : 2048;
+    if (sun_sh_fbo_ && sun_sh_res_ != want_res) {
+        glDeleteFramebuffers(1, &sun_sh_fbo_);
+        glDeleteTextures(1, &sun_sh_tex_);
+        sun_sh_fbo_ = 0;
+        sun_sh_tex_ = 0;
+        sun_sh_res_ = 0;
+    }
     if (!sun_sh_fbo_) {
         glCreateTextures(GL_TEXTURE_2D, 1, &sun_sh_tex_);
-        glTextureStorage2D(sun_sh_tex_, 1, GL_DEPTH_COMPONENT24, 2048, 2048);
+        glTextureStorage2D(sun_sh_tex_, 1, GL_DEPTH_COMPONENT24, want_res, want_res);
         glTextureParameteri(sun_sh_tex_, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTextureParameteri(sun_sh_tex_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTextureParameteri(sun_sh_tex_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -2692,20 +2701,21 @@ void WorldObjects::render_sun_shadow_map(
         const GLenum none = GL_NONE;
         glNamedFramebufferDrawBuffers(sun_sh_fbo_, 1, &none);
         glNamedFramebufferReadBuffer(sun_sh_fbo_, GL_NONE);
+        sun_sh_res_ = want_res;
     }
 
     float fl = std::hypot(cam_fwd_render.x, cam_fwd_render.z);
     float fx = (fl > 1e-4f) ? (cam_fwd_render.x / fl) : 0.0f;
     float fz = (fl > 1e-4f) ? (cam_fwd_render.z / fl) : -1.0f;
-    float ctr_x = fx * 240.0f;
-    float ctr_z = fz * 240.0f;
+    const float kShadowR = (quality >= 2) ? 640.0f : 440.0f;
+    float ctr_x = fx * (kShadowR * 0.44f);
+    float ctr_z = fz * (kShadowR * 0.44f);
 
     Vec3 sdir = normalize(atmo.sun_dir);
     Vec3 up_hint = (std::abs(sdir.y) > 0.95f) ? Vec3{0.0f, 0.0f, 1.0f} : Vec3{0.0f, 1.0f, 0.0f};
     Mat4 lv_base = Mat4::look_at(sdir * 1300.0f, Vec3{0.0f, 0.0f, 0.0f}, up_hint);
 
-    constexpr float kShadowR = 540.0f;
-    constexpr float kTexelW = (2.0f * kShadowR) / 2048.0f;
+    const float kTexelW = (2.0f * kShadowR) / static_cast<float>(want_res);
     Vec4 lc = lv_base.mul({static_cast<float>(cam_east_m) + ctr_x, static_cast<float>(cam_alt_m),
                            static_cast<float>(-cam_north_m) + ctr_z, 1.0f});
     float snap_x = std::floor(lc.x / kTexelW + 0.5f) * kTexelW - lc.x;
@@ -2722,7 +2732,7 @@ void WorldObjects::render_sun_shadow_map(
     sun_sh_enabled_ = true;
 
     glBindFramebuffer(GL_FRAMEBUFFER, sun_sh_fbo_);
-    glViewport(0, 0, 2048, 2048);
+    glViewport(0, 0, want_res, want_res);
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
     glDepthFunc(GL_LESS);
@@ -2870,7 +2880,7 @@ void WorldObjects::update_and_render(
         glUniform3f(u_rwy_warm_, atmo.haze_warm.x, atmo.haze_warm.y, atmo.haze_warm.z);
         glUniform1f(u_rwy_hd_, atmo.haze_density);
         if (u_rwy_wet_ >= 0) glUniform1f(u_rwy_wet_, ground_wetness);
-        const bool rwy_rt_sh = (quality >= 2 && sun_sh_enabled_ && sun_sh_tex_ != 0);
+        const bool rwy_rt_sh = (quality >= 1 && sun_sh_enabled_ && sun_sh_tex_ != 0);
         if (u_rwy_sh_en_ >= 0) glUniform1i(u_rwy_sh_en_, rwy_rt_sh ? 1 : 0);
         if (rwy_rt_sh) {
             if (u_rwy_sh_vp_ >= 0) glUniformMatrix4fv(u_rwy_sh_vp_, 1, GL_FALSE, sun_sh_vp_.m);
@@ -2908,7 +2918,7 @@ void WorldObjects::update_and_render(
         glUniform1f(u_road_ph_, phase10);
         glUniform1i(u_road_detail_tier_, base_rq);
         if (u_road_wet_ >= 0) glUniform1f(u_road_wet_, ground_wetness);
-        const bool road_rt_sh = (quality >= 2 && sun_sh_enabled_ && sun_sh_tex_ != 0);
+        const bool road_rt_sh = (quality >= 1 && sun_sh_enabled_ && sun_sh_tex_ != 0);
         if (u_road_sh_en_ >= 0) glUniform1i(u_road_sh_en_, road_rt_sh ? 1 : 0);
         if (road_rt_sh) {
             if (u_road_sh_vp_ >= 0) glUniformMatrix4fv(u_road_sh_vp_, 1, GL_FALSE, sun_sh_vp_.m);
@@ -2960,7 +2970,7 @@ void WorldObjects::update_and_render(
         glBindTextureUnit(1, lm_nrm);
         if (mtn_gi_tex_) glBindTextureUnit(4, mtn_gi_tex_);
         glBindTextureUnit(5, env_t);
-        const bool lm_rt_sh = (quality >= 2 && sun_sh_enabled_ && sun_sh_tex_ != 0);
+        const bool lm_rt_sh = (quality >= 1 && sun_sh_enabled_ && sun_sh_tex_ != 0);
         if (u_lm_sh_en_ >= 0) glUniform1i(u_lm_sh_en_, lm_rt_sh ? 1 : 0);
         if (lm_rt_sh) {
             if (u_lm_sh_vp_ >= 0) glUniformMatrix4fv(u_lm_sh_vp_, 1, GL_FALSE, sun_sh_vp_.m);
@@ -3277,7 +3287,7 @@ void WorldObjects::update_and_render(
                 glUniform1i(u_city_atlas_mode_, use_reg_atlas ? 1 : 0);
                 glUniform1i(u_city_detail_tier_, wq);
                 if (u_city_wet_ >= 0) glUniform1f(u_city_wet_, ground_wetness);
-                const bool city_rt_sh = (quality >= 2 && sun_sh_enabled_ && sun_sh_tex_ != 0);
+                const bool city_rt_sh = (quality >= 1 && sun_sh_enabled_ && sun_sh_tex_ != 0);
                 if (u_city_sh_en_ >= 0) glUniform1i(u_city_sh_en_, city_rt_sh ? 1 : 0);
                 if (city_rt_sh) {
                     if (u_city_sh_vp_ >= 0) glUniformMatrix4fv(u_city_sh_vp_, 1, GL_FALSE, sun_sh_vp_.m);

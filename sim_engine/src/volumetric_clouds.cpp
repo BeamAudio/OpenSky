@@ -451,7 +451,8 @@ void SkyAndClouds::update_solar_and_weather(
     WeatherSource source,
     const Vec3 &ground_albedo,
     float water_frac,
-    float cam_agl
+    float cam_agl,
+    float max_advect_dt
 ) {
     atmo_.fair_vfr = (tod_slot < 0 || (tod_slot >= 0 && tod_slot <= 9));
 
@@ -466,7 +467,7 @@ void SkyAndClouds::update_solar_and_weather(
         cloud_steer_wind_init_ = false;
         cloud_advect_time_ = sim_time_sec;
     } else {
-        const float adv_dt = static_cast<float>(std::clamp(sim_time_sec - cloud_advect_time_, 0.0, 2.0));
+        const float adv_dt = static_cast<float>(std::clamp(sim_time_sec - cloud_advect_time_, 0.0, static_cast<double>(std::max(2.0f, max_advect_dt))));
         cloud_advect_time_ = sim_time_sec;
         float wx_u = 9.5f, wx_v = 4.2f;
         if (cloud_steer_wind_en_mps) {

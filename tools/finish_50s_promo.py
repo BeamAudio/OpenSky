@@ -9,6 +9,7 @@ import wave
 from pathlib import Path
 
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 from promo_3d_explainers import render_explainer_clip, save_explainer_preview_frame
 from promo_branding import render_bumper_clip, save_bumper_preview_frames
@@ -84,12 +85,15 @@ def build_original_music(path: Path, seconds: int = SECONDS) -> None:
     hat = noise * np.exp(-hat_phase * 24.0) * 0.085
 
     riser = np.zeros(n, dtype=np.float32)
-    for cut_t in (1.0, 10.0, 20.0, 30.0, 40.0, max(1.5, seconds - CLOSER_S)):
+    cuts = [max(0.5, seconds * i / 5.0) for i in range(1, 5) if seconds * i / 5.0 < seconds - CLOSER_S]
+    cuts.extend((1.0, max(1.5, seconds - CLOSER_S)))
+    for cut_t in cuts:
         if cut_t < seconds:
             dt = cut_t - t
+            dt_pos = np.maximum(0.0, t - cut_t)
             sweep = np.where((dt > 0.0) & (dt < 0.85), (1.0 - dt / 0.85) ** 2, 0.0)
-            impact = np.where((t >= cut_t) & (t < cut_t + 0.6), np.exp(-(t - cut_t) * 6.5), 0.0)
-            riser += noise * sweep * 0.14 + np.sin(2.0 * math.pi * 55.0 * np.maximum(0.0, t - cut_t)) * impact * 0.22
+            impact = np.where((t >= cut_t) & (t < cut_t + 0.6), np.exp(-dt_pos * 6.5), 0.0)
+            riser += noise * sweep * 0.14 + np.sin(2.0 * math.pi * 55.0 * dt_pos) * impact * 0.22
 
     env = np.minimum(1.0, np.minimum(t / 0.35, (seconds - t) / 1.4))
     left = np.tanh((kick + bass + pad_l + arp_l + hat + riser) * env * 1.15) * 0.78
@@ -113,13 +117,73 @@ def filter_text(value: str) -> str:
     return value.replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:")
 
 
-def _build_filter_graph(font: Path, captions: list, seconds: int,
+def _load_var_font(font_path: Path, size: int, weight: int) -> ImageFont.FreeTypeFont:
+    font = ImageFont.truetype(str(font_path), size)
+    try:
+        font.set_variation_by_axes([weight])
+    except Exception:
+        pass
+    return font
+
+
+def _draw_shadow_text(draw: ImageDraw.ImageDraw, pos: tuple[float, float], text: str,
+                      font: ImageFont.FreeTypeFont, fill: tuple[int, int, int, int]) -> None:
+    x, y = pos
+    draw.text((x + 2, y + 2), text, font=font, fill=(6, 12, 20, 220))
+    draw.text((x, y), text, font=font, fill=fill)
+
+
+def render_caption_overlays(out_dir: Path, font: Path, captions: list, opener_s: float,
+                            closer_start: float, start_stream_idx: int) -> tuple[list[Path], list[tuple[int, int, int, float, float]]]:
+    """Render bold Pillow RGBA caption and credit cards so variable fonts never fall back to Thin weight."""
+    f_head = _load_var_font(font, 42, 700)
+    f_det = _load_var_font(font, 26, 600)
+    f_meta = _load_var_font(font, 22, 600)
+    f_cred = _load_var_font(font, 25, 600)
+
+    pngs: list[Path] = []
+    specs: list[tuple[int, int, int, float, float]] = []
+    for idx, (start, end, headline, detail, metadata) in enumerate(captions):
+        c_start = max(start, opener_s + 0.15)
+        c_end = min(end, closer_start - 0.15)
+        if c_end - c_start < 1.1:
+            continue
+        box_h = 136 if metadata else 102
+        img = Image.new("RGBA", (1080, box_h + 16), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        draw.rounded_rectangle([52, 8, 1028, 8 + box_h], radius=10, fill=(10, 17, 25, 186))
+        draw.rounded_rectangle([52, 14, 60, box_h + 2], radius=3, fill=(61, 160, 255, 255))
+        _draw_shadow_text(draw, (82, 22), headline, f_head, (255, 255, 255, 255))
+        _draw_shadow_text(draw, (82, 72), detail, f_det, (205, 228, 250, 255))
+        if metadata:
+            _draw_shadow_text(draw, (82, 106), metadata, f_meta, (232, 184, 104, 255))
+        png = out_dir / f"caption_{idx:02d}.png"
+        img.save(png)
+        specs.append((start_stream_idx + len(pngs), 0, 104, c_start, c_end))
+        pngs.append(png)
+
+    cred_img = Image.new("RGBA", (1080, 68), (0, 0, 0, 0))
+    cred_draw = ImageDraw.Draw(cred_img)
+    cred_draw.rounded_rectangle([34, 4, 1046, 64], radius=10, fill=(10, 17, 25, 198))
+    bbox = cred_draw.textbbox((0, 0), CREDITS_TEXT, font=f_cred)
+    tw = bbox[2] - bbox[0]
+    _draw_shadow_text(cred_draw, ((1080 - tw) / 2.0, 20), CREDITS_TEXT, f_cred, (248, 251, 255, 255))
+    cred_png = out_dir / "credits_bar.png"
+    cred_img.save(cred_png)
+    specs.append((start_stream_idx + len(pngs), 0, 1802, opener_s, closer_start))
+    pngs.append(cred_png)
+    return pngs, specs
+
+
+def _build_filter_graph(overlay_specs: list[tuple[int, int, int, float, float]], seconds: int,
                         explainers: list[tuple[int, float, float]] = (),
-                        opener_s: float = OPENER_S, closer_s: float = CLOSER_S) -> list[str]:
+                        opener_s: float = OPENER_S, closer_s: float = CLOSER_S,
+                        cut_times: tuple[float, ...] | None = None) -> list[str]:
+    cuts = cut_times if cut_times is not None else tuple(seconds * i / 5.0 for i in range(1, 5))
     cut_fades = [
         f"fade=t=out:st={c - 0.14:.2f}:d=0.14:enable='between(t,{c - 0.14:.2f},{c:.2f})',"
         f"fade=t=in:st={c:.2f}:d=0.14:enable='between(t,{c:.2f},{c + 0.14:.2f})'"
-        for c in (seconds * i / 5.0 for i in range(1, 5)) if c < seconds - closer_s
+        for c in cuts if c < seconds - closer_s
     ]
     grade = "eq=contrast=1.05:saturation=1.08:brightness=0.01,vignette=PI/7"
     v_chain = ",".join([grade, *cut_fades]) if cut_fades else grade
@@ -139,65 +203,21 @@ def _build_filter_graph(font: Path, captions: list, seconds: int,
         graph.append(f"[{stream_idx}:v]setpts=PTS-STARTPTS+{ex_start:.3f}/TB{shifted}")
         graph.append(f"{current}{shifted}overlay=0:0:enable='between(t,{ex_start:.3f},{ex_end:.3f})'{out_lbl}")
         current = out_lbl
-    for idx, (start, end, headline, detail, metadata) in enumerate(captions):
-        c_start = max(start, opener_s + 0.20)
-        c_end = min(end, closer_start - 0.20)
-        if c_end - c_start < 1.1:
-            continue
-        box_h = 152 if metadata else 120
-        pill = f"[pill_{idx}]"
-        bar = f"[bar_{idx}]"
-        head = f"[head_{idx}]"
-        det = f"[det_{idx}]"
+    for idx, (stream_idx, ox, oy, o_start, o_end) in enumerate(overlay_specs):
+        out_lbl = f"[ovr_{idx}]"
         graph.append(
-            f"{current}drawbox=x=56:y=148:w=968:h={box_h}:color=0x0a111998:t=fill:"
-            f"enable='between(t,{c_start:.3f},{c_end:.3f})'{pill}"
+            f"{current}[{stream_idx}:v]overlay={ox}:{oy}:"
+            f"enable='between(t,{o_start:.3f},{o_end:.3f})'{out_lbl}"
         )
-        graph.append(
-            f"{pill}drawbox=x=56:y=148:w=6:h={box_h}:color=0x3da0ffff:t=fill:"
-            f"enable='between(t,{c_start:.3f},{c_end:.3f})'{bar}"
-        )
-        y_slide = f"168+16*max(0,1-(t-{c_start:.3f})/0.20)"
-        graph.append(
-            f"{bar}drawtext=fontfile='{filter_path(font)}':text='{filter_text(headline)}':"
-            f"fontsize=50:fontcolor=white:borderw=2:bordercolor=0x07111c:"
-            f"x=84:y='{y_slide}':enable='between(t,{c_start:.3f},{c_end:.3f})'{head}"
-        )
-        graph.append(
-            f"{head}drawtext=fontfile='{filter_path(font)}':text='{filter_text(detail)}':"
-            f"fontsize=28:fontcolor=0xa9ccf2:borderw=1:bordercolor=0x07111c:"
-            f"x=84:y=226:enable='between(t,{c_start:.3f},{c_end:.3f})'{det}"
-        )
-        if metadata:
-            meta = f"[meta_{idx}]"
-            graph.append(
-                f"{det}drawtext=fontfile='{filter_path(font)}':text='{filter_text(metadata)}':"
-                f"fontsize=22:fontcolor=0xd8a85c:borderw=1:bordercolor=0x07111c:"
-                f"x=84:y=262:enable='between(t,{c_start:.3f},{c_end:.3f})'{meta}"
-            )
-            current = meta
-        else:
-            current = det
-
-    # Persistent bottom credits during flight (closer carries its own styled credits)
-    cred_bg = "[cred_bg]"
-    cred_txt = "[cred_txt]"
-    graph.append(
-        f"{current}drawbox=x=34:y=1806:w=1012:h=60:color=0x0a1119b8:t=fill:"
-        f"enable='between(t,{opener_s:.3f},{closer_start:.3f})'{cred_bg}"
-    )
-    graph.append(
-        f"{cred_bg}drawtext=fontfile='{filter_path(font)}':text='{filter_text(CREDITS_TEXT)}':"
-        f"fontsize=25:fontcolor=white:borderw=1:bordercolor=0x07111c:"
-        f"x=(w-text_w)/2:y=1823:enable='between(t,{opener_s:.3f},{closer_start:.3f})'{cred_txt}"
-    )
-    graph.append(f"{cred_txt}format=yuv420p[vout]")
+        current = out_lbl
+    graph.append(f"{current}format=yuv420p[vout]")
     return graph
 
 
 def encode(ffmpeg: str, capture: Path, output: Path, score: Path, font: Path, logo: Path,
            captions: list, crf: int, recording: Path | None, opener_title: str, opener_sub: str,
-           seconds: int = SECONDS, include_explainers: bool = True) -> None:
+           seconds: int = SECONDS, include_explainers: bool = True,
+           cut_times: tuple[float, ...] | None = None) -> None:
     if recording:
         if not recording.is_file():
             raise FileNotFoundError(recording)
@@ -242,8 +262,13 @@ def encode(ffmpeg: str, capture: Path, output: Path, score: Path, font: Path, lo
             render_explainer_clip(ffmpeg, font, mov, kind, max(1.5, s1 - s0), FPS)
 
         explainers = [(idx, s0, s1) for idx, _, s0, s1 in ex_specs]
-        graph = _build_filter_graph(font, captions, seconds, explainers, opener_s, closer_s)
-        aud_base = 3 + len(ex_movs)
+        closer_start = max(opener_s + 0.2, seconds - closer_s)
+        ovr_base = 3 + len(ex_movs)
+        overlay_pngs, overlay_specs = render_caption_overlays(
+            tmp_dir, font, captions, opener_s, closer_start, ovr_base
+        )
+        graph = _build_filter_graph(overlay_specs, seconds, explainers, opener_s, closer_s, cut_times)
+        aud_base = ovr_base + len(overlay_pngs)
         graph.append(
             f"[{aud_base}:a]volume=0.72[sim];[{aud_base + 1}:a]volume=0.38[music];"
             "[sim][music]amix=inputs=2:duration=first:dropout_transition=2,"
@@ -253,6 +278,7 @@ def encode(ffmpeg: str, capture: Path, output: Path, score: Path, font: Path, lo
             ffmpeg, "-y", "-v", "error", *video_input,
             "-i", str(opener_mov), "-i", str(closer_mov),
             *(arg for m in ex_movs for arg in ("-i", str(m))),
+            *(arg for p in overlay_pngs for arg in ("-i", str(p))),
             "-i", str(audio), "-i", str(score),
             "-filter_complex", ";".join(graph),
             "-map", "[vout]", "-map", "[aout]", "-c:v", "libx264",
@@ -291,18 +317,25 @@ def run_preview_bumpers(ffmpeg: str, out_dir: Path, logo: Path, font: Path) -> N
                        "OPENSKY", "FLY IBERIA IN REAL-TIME WEATHER", CREDITS_TEXT)
     render_explainer_clip(ffmpeg, font, ex_mov, "weather_mesh_3d", 3.4, FPS)
 
-    graph = _build_filter_graph(
-        font,
+    overlay_pngs, overlay_specs = render_caption_overlays(
+        out_dir, font,
         [(OPENER_S + 0.2, dur - CLOSER_S - 0.2, "8-LEVEL WEATHER", "Terrain-coupled clouds & emergent rain", "SOLVER · 10–4500m AGL")],
+        OPENER_S, dur - CLOSER_S, start_stream_idx=4,
+    )
+    graph = _build_filter_graph(
+        overlay_specs,
         dur,
         explainers=[(3, 2.9, 6.3)],
     )
-    graph.append("[4:a]aresample=48000[aout]")
+    aud_idx = 4 + len(overlay_pngs)
+    graph.append(f"[{aud_idx}:a]aresample=48000[aout]")
     out_mp4 = out_dir / "bumper_preview_60fps.mp4"
     cmd = [
         ffmpeg, "-y", "-v", "error",
         "-f", "lavfi", "-i", f"color=c=#1e3a58:s=1080x1920:r={FPS}:d={dur}",
-        "-i", str(opener_mov), "-i", str(closer_mov), "-i", str(ex_mov), "-i", str(score),
+        "-i", str(opener_mov), "-i", str(closer_mov), "-i", str(ex_mov),
+        *(arg for p in overlay_pngs for arg in ("-i", str(p))),
+        "-i", str(score),
         "-filter_complex", ";".join(graph),
         "-map", "[vout]", "-map", "[aout]", "-c:v", "libx264",
         "-preset", "fast", "-crf", "18", "-r", str(FPS),
@@ -322,6 +355,8 @@ def main() -> None:
     parser.add_argument("--logo", type=Path, default=DEFAULT_LOGO)
     parser.add_argument("--ffmpeg", default=shutil.which("ffmpeg"))
     parser.add_argument("--northern-spain", action="store_true")
+    parser.add_argument("--release-037", action="store_true",
+                        help="Apply OpenSky 0.3.7 60s showcase titles (P2002 Sierra, 3D trees, shafts, timelapse)")
     parser.add_argument("--sierra-preview", action="store_true",
                         help="Identify the aircraft as the OpenSky P2002 Sierra preview")
     parser.add_argument("--p2002", action="store_true",
@@ -344,26 +379,50 @@ def main() -> None:
 
     seconds = args.seconds
     build_original_music(args.score, seconds=seconds)
-    aircraft_line = (
-        "OpenSky P2002 Sierra · F3 Ultra · ~500 m AGL"
-        if args.p2002
-        else ("P2002 Sierra preview · F3 Ultra · ~500 m AGL" if args.sierra_preview else None)
-    )
-    if args.northern_spain:
-        opener_title, opener_sub = "OPENSKY TERRAIN", "NORTHERN SPAIN · 60 FPS F3 ULTRA"
+    cut_times = None
+    if args.release_037:
+        opener_title, opener_sub = "OPENSKY 0.3.7", "NEW TREES · VOLUMETRIC SHAFTS · P2002 SIERRA"
+        cut_times = (12.0, 23.0, 35.0, 45.0)
         captions = [] if args.no_captions else [
-            (2.5, 5.9, "NORTHERN SPAIN PACK 1.0", aircraft_line or "Cantabria · Asturias · Basque · Galicia · Castilla", ""),
-            (min(seconds - 2.8, 12.2), min(seconds - 2.4, 15.8), "DYNAMIC WEATHER · F3 ULTRA", "Rias Baixas regional climate · 60 fps", args.weather_window),
+            (2.8, 11.8, "NEW P2002 SIERRA", "Rotax 912 ULS grass takeoff & glass cockpit", "DYNAMIC CLIMATE · ES-0205 · JUL 2026"),
+            (12.2, 22.8, "4K REAL-TIME 3D FORESTS", "Six hero tree species & real-time 4K sun shadows", "F3 ULTRA · SIERRA DE LA DEMANDA · DYNAMIC"),
+            (23.2, 34.8, "VOLUMETRIC RAIN & SUN SHAFTS", "3D convective rain curtains & crepuscular god rays", "MANUAL QA STORM CELL · MEDIANO VALLEY"),
+            (35.2, 44.8, "10s GROUND WEATHER TIMELAPSE", "Dynamic afternoon convection evolving to sunset", args.weather_window),
+            (45.2, max(46.2, seconds - CLOSER_S - 0.2), "FLY ALL OF NORTHERN SPAIN", "P2002 Sierra add-on · 450% Ultra Pyrenees vista", "DYNAMIC CLIMATE · BENASQUE VALLEY · F3 ULTRA"),
+        ]
+    elif args.northern_spain:
+        opener_title, opener_sub = "OPENSKY TERRAIN", "NORTHERN SPAIN · 60 FPS F3 ULTRA"
+        s = float(seconds) / 5.0
+        opener_dur = 2.0 if seconds < 35 else OPENER_S
+        captions = [] if args.no_captions else [
+            (opener_dur + 0.2, s - 0.3, "CANTABRIAN COASTLINES", "Sandbars, ports & vessels frame VFR harbor arrivals", ""),
+            (s + 0.3, 2 * s - 0.3, "BASQUE TOWNS & FORESTS", "Regional slate roofs & oaks guide low coastal hops", ""),
+            (2 * s + 0.3, 3 * s - 0.3, "SCULPTED PICOS CRAGS", "Normal-mapped limestone ridges sharpen valley passes", ""),
+            (3 * s + 0.3, 4 * s - 0.3, "GALICIAN RIAS & WEATHER", "Atlantic inlets & Dynamic clouds along coastal routes", args.weather_window),
+            (4 * s + 0.3, max(4 * s + 1.5, seconds - 2.6), "MESETA STREET GRIDS", "Distinct stone plazas & roads aid highland navigation", ""),
+        ]
+    elif args.p2002:
+        opener_title, opener_sub = "OPENSKY P2002 SIERRA", "ROTAX 912 ULS · GLASS AP · 60 FPS"
+        captions = [] if args.no_captions else [
+            (2.8, 9.6, "COLD START & ROTAX 912", "Walkaround, 14V bus & dual A/B ignition startup", ""),
+            (10.3, 19.6, "GRASS TAKEOFF & CLIMBOUT", "Calibrated gear & 834 fpm climb clear valleys fast", ""),
+            (20.3, 29.6, "GLASS GPS, 2-AXIS AP & FUSES", "Hands-free Cerdanya turn while recovering bus faults", ""),
+            (30.3, 39.6, "45°/S ROLL & 360° CANOPY", "Mont-rebei gorge agility with unobstructed bubble view", args.weather_window),
+            (40.3, max(41.8, seconds - 3.6), "HIGH-SPEED CRUISE & CANOPY FX", "118 kt Rotax endurance & live rain streaks across glass", ""),
         ]
     else:
-        opener_title, opener_sub = "OPENSKY", "THE OPEN FLIGHT SIMULATOR"
+        opener_title, opener_sub = "OPENSKY 0.3.7", "THE OPEN FLIGHT SIMULATOR"
         captions = [] if args.no_captions else [
-            (3.2, 7.0, "OPENSKY 0.3.7", aircraft_line or "Volumetric Rock · FFT Water · 8-Level Weather", ""),
-            (min(seconds - 4.0, 22.0), min(seconds - 3.6, 26.2), "DYNAMIC WEATHER & 2-AXIS AP", "Mediano & Zaragoza · Dynamic Climate", args.weather_window),
+            (2.8, 9.6, "REAL 3D FOREST CANOPIES", "Branched trunks & leaf silhouettes sharpen valley passes", ""),
+            (10.3, 19.6, "FFT WAVES & COASTAL GUSTS", "Live Costa Brava swells reveal surface winds offshore", ""),
+            (20.3, 29.6, "VOLUMETRIC CANYON ROCK", "Normal-mapped Sil gorge cliffs boost VFR terrain clarity", ""),
+            (30.3, 39.6, "GLASS GPS, AP & CITY CACHE", "Lookahead city/PNOA prefetch holds turns in dynamic wx", args.weather_window),
+            (40.3, max(41.8, seconds - 3.6), "450% ULTRA LOD & 8-LEVEL WX", "Volumetric clouds & skyline relief span Pedraforca", ""),
         ]
     encode(args.ffmpeg, args.capture.resolve(), args.output.resolve(), args.score.resolve(),
            args.font.resolve(), args.logo.resolve(), captions, args.crf, args.recording,
-           opener_title, opener_sub, seconds, include_explainers=args.explainers and not args.no_captions)
+           opener_title, opener_sub, seconds, include_explainers=args.explainers and not args.no_captions,
+           cut_times=cut_times)
     print(f"Finished a {seconds}-second, 1080x1920, 60 fps stereo promo at {args.output}")
 
 

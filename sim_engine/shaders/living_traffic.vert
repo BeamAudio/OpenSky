@@ -26,10 +26,14 @@ out float v_dist;
 void main() {
     EntityGpu e = entities[u_base_instance + gl_InstanceID];
     vec3 sp = a_pos * e.pr_scale.z;
-    // Scale wake length smoothly with vessel speed (0 when docked in port!).
-    if (a_part > 6.5) {
+    // Scale ship wake or high-altitude jet contrail dynamically.
+    if (a_part > 6.5 && a_part < 7.8) {
         sp.z *= (0.15 + 0.85 * e.lights.w);
         sp.x *= (0.45 + 0.55 * e.lights.w);
+    } else if (a_part > 8.5) {
+        sp *= step(0.02, e.lights.w);
+    } else if (a_part > 7.7) {
+        sp *= step(0.01, e.lights.w);
     }
 
     // Apply local roll (around -Z forward), pitch (around +X right), then yaw (around +Y up).

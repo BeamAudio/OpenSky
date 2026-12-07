@@ -17,6 +17,21 @@ struct CdlodDrawStats {
     int visible_by_lod[12]{};
 };
 
+struct CdlodNodeGpu {
+    float min_e_rel;      // patch SW corner east relative to camera
+    float min_n_rel;      // patch SW corner north relative to camera
+    float size_m;         // patch world span in meters
+    float morph_start;    // distance where geomorph begins (0 -> 1)
+    float morph_end;      // distance where geomorph hits 1.0 (matches parent grid!)
+    float page_slice;     // child GPU cache slice
+    float parent_slice;   // parent GPU cache slice (for seamless morph & fade!)
+    float fade_in;        // smooth arrival fade [0..1]
+    float parent_uv_off_x;// 0.0 or 0.5
+    float parent_uv_off_y;// 0.0 or 0.5
+    float world_min_e;    // absolute anchor-relative east (for world-locked satellite/PMRF UVs!)
+    float world_min_n;    // absolute anchor-relative north
+};
+
 struct TerrainGrassZone {
     Vec2 center_en{};
     Vec2 axis_en{1.0f, 0.0f};
@@ -62,7 +77,8 @@ public:
         float debug_lod_alpha = 0.0f,
         GLuint sun_sh_tex = 0, const Mat4 *sun_sh_vp = nullptr, Vec4 sun_sh_bounds = {},
         float water_rain_mm_hr = 0.0f,
-        double fwd_east = 0.0, double fwd_north = 0.0
+        double fwd_east = 0.0, double fwd_north = 0.0,
+        double anchor_lat = 42.10, double anchor_lon = -0.30
     );
     void set_anisotropy(int max_aniso);
 
@@ -72,23 +88,10 @@ public:
     GLuint rock_albedo_tex() const { return rock_albedo_tex_; }
     GLuint rock_normal_tex() const { return rock_normal_tex_; }
     GLuint lut_tex() const { return lut_tex_; }
+    const std::vector<CdlodNodeGpu> &visible_nodes() const { return visible_; }
     CdlodDrawStats last_stats() const { return stats_; }
 
 private:
-    struct NodeInstanceGpu {
-        float min_e_rel;      // patch SW corner east relative to camera
-        float min_n_rel;      // patch SW corner north relative to camera
-        float size_m;         // patch world span in meters
-        float morph_start;    // distance where geomorph begins (0 -> 1)
-        float morph_end;      // distance where geomorph hits 1.0 (matches parent grid!)
-        float page_slice;     // child GPU cache slice
-        float parent_slice;   // parent GPU cache slice (for seamless morph & fade!)
-        float fade_in;        // smooth arrival fade [0..1]
-        float parent_uv_off_x;// 0.0 or 0.5
-        float parent_uv_off_y;// 0.0 or 0.5
-        float world_min_e;    // absolute anchor-relative east (for world-locked satellite/PMRF UVs!)
-        float world_min_n;    // absolute anchor-relative north
-    };
 
     void select_node(
         AsyncTerrainStreamer &streamer,
@@ -106,6 +109,8 @@ private:
 
     bool load_sat_array_16(const std::string &atlas_path);
     bool load_cloud_vol_3d(const std::string &atlas_path);
+    void ensure_dgpu_mat_arrays();
+    void release_dgpu_mat_arrays();
     GLuint load_water_states() const;
     GLuint load_tex2d(const std::string &path, bool srgb, bool mipmaps, bool repeat = true);
     void build_procedural_cloud_and_micro_tex();
@@ -120,6 +125,8 @@ private:
         GLint veg_fade = -1;
         GLint sun_sh_enable = -1, sun_sh_vp = -1, sun_sh_bounds = -1;
         GLint water_states_enabled = -1, water_rain = -1;
+        GLint dgpu_mats_enabled = -1;
+        GLint canopy_biome_enabled = -1, anchor_latlon = -1;
     } u_{};
     GLuint vao_ = 0;
     GLuint vbo_ = 0;
@@ -128,6 +135,7 @@ private:
     int inst_ring_ = 0;
     int index_count_ = 0;
 
+    std::string asset_root_;
     GLuint sat_array_tex_ = 0; // True 16-layer 512x512 GL_TEXTURE_2D_ARRAY (native mipmaps + repeat!)
     GLuint rock_albedo_tex_ = 0;
     GLuint rock_normal_tex_ = 0;
@@ -135,19 +143,24 @@ private:
     GLuint grass_normal_tex_ = 0;
     GLuint gravel_albedo_tex_ = 0;
     GLuint gravel_normal_tex_ = 0;
+    GLuint dgpu_mat_alb_arr_ = 0; // Lazy F2/F3 4-layer SRGB8_ALPHA8 (grass, gravel, forest, farm + POM height in A)
+    GLuint dgpu_mat_nrm_arr_ = 0; // Lazy F2/F3 4-layer RGBA8 (normal XY, AO in B, roughness in A)
+    bool dgpu_mats_attempted_ = false;
+    GLint max_tex_units_ = 16;
     GLuint cloud_noise_tex_ = 0;
     GLuint cloud_vol_tex_ = 0;
     GLuint cloud_detail_tex_ = 0;
     GLuint vegetation_volume_tex_ = 0; // Pre-baked tree-turf and ground-grass density volume.
     GLuint vegetation_sss_lut_tex_ = 0; // Pre-baked wrapped-light/thickness foliage scattering lookup.
     GLuint micro_detail_tex_ = 0;
+    GLuint canopy_biome_arr_ = 0; // 6 climate-specific canopy parallax & normal layers
     GLuint lut_tex_ = 0;
     std::string water_states_path_;
     GLuint water_states_tex_ = 0;
     bool water_states_load_attempted_ = false;
 
     float lod_ranges_[AsyncTerrainStreamer::MAX_LOD + 1]{};
-    std::vector<NodeInstanceGpu> visible_;
+    std::vector<CdlodNodeGpu> visible_;
     CdlodDrawStats stats_{};
 };
 

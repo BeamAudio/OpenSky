@@ -147,6 +147,9 @@ class GLBBuilder:
                 "NORMAL": self._add_accessor(nrm, 5126, "VEC3", 34962),
                 "TEXCOORD_0": self._add_accessor(uv, 5126, "VEC2", 34962),
             }
+            if "col" in pr and pr["col"] is not None and len(pr["col"]) == pos.shape[0]:
+                col = np.asarray(pr["col"], dtype=np.float32)
+                attrs["COLOR_0"] = self._add_accessor(col, 5126, "VEC4", 34962)
             if pos.shape[0] < 65535:
                 i_acc = self._add_accessor(idx_arr.astype(np.uint16), 5123, "SCALAR", 34963)
             else:

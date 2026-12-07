@@ -1,0 +1,205 @@
+#version 460 core
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+struct CloseNodeGpu {
+    float min_e_rel;
+    float min_n_rel;
+    float size_m;
+    float morph_start;
+    float morph_end;
+    float page_slice;
+    float parent_slice;
+    float fade_in;
+    float parent_uv_off_x;
+    float parent_uv_off_y;
+    float world_min_e;
+    float world_min_n;
+};
+
+struct GrassClumpGpu {
+    vec4 pos_h;      // xyz = world (east, ground_y, north), w = height_m
+    vec4 col_meta;   // rgb = ground ortho linear, w = float(biome_0_to_3 * 16) + seed_0_to_1
+};
+
+layout(std430, binding = 0) readonly buffer CloseNodeBuf {
+    CloseNodeGpu nodes[];
+};
+layout(std430, binding = 1) writeonly buffer GrassOutBuf {
+    GrassClumpGpu clumps[];
+};
+layout(std430, binding = 2) buffer IndirectCmdBuf {
+    uint count;
+    uint instanceCount;
+    uint first;
+    uint baseInstance;
+} cmd;
+
+layout(binding = 0) uniform sampler2DArray u_height_arr;
+layout(binding = 1) uniform sampler2DArray u_ortho_arr;
+layout(binding = 2) uniform sampler2DArray u_norm_arr;
+layout(binding = 3) uniform sampler2DArray u_surf_arr;
+layout(binding = 4) uniform sampler2D u_occ_tex;
+
+uniform int u_node_count = 0;
+uniform int u_max_instances = 160000;
+uniform ivec2 u_base_cell = ivec2(0);
+uniform int u_grid_cells = 360;
+uniform float u_step_m = 1.0;
+uniform float u_radius_m = 150.0;
+uniform float u_snowline_m = 2600.0;
+uniform int u_season = 2;
+uniform vec3 u_camera = vec3(0.0);
+uniform vec4 u_frustum_planes[5];
+uniform vec4 u_occ_bounds = vec4(0.0, 0.0, 512.0, 1.0); // xy = min_en, z = span_m, w = valid
+uniform vec4 u_grass_zone = vec4(0.0);
+uniform vec4 u_grass_zone_bounds = vec4(0.0);
+
+uint mix_u(uint x) {
+    x ^= x >> 16u;
+    x *= 0x7feb352du;
+    x ^= x >> 15u;
+    x *= 0x846ca68bu;
+    return x ^ (x >> 16u);
+}
+
+float u01(uint x) {
+    return float(x & 0xFFFFu) * (1.0 / 65536.0);
+}
+
+vec2 height_uv(vec2 uv) {
+    return (vec2(1.5) + uv * 64.0) / 67.0;
+}
+
+vec2 aux_uv(vec2 uv) {
+    return (vec2(0.5) + uv * 128.0) / 129.0;
+}
+
+vec2 ortho_uv(vec2 uv) {
+    return (vec2(0.5) + uv * 511.0) / 512.0;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= u_grid_cells || gid.y >= u_grid_cells || u_node_count <= 0) return;
+
+    ivec2 cell = u_base_cell + gid;
+    uint hsh = mix_u(uint(cell.x) * 0x9e3779b9u ^ uint(cell.y) * 0x85ebca6bu ^ 0x517cc1b7u);
+    vec2 en = (vec2(cell) + vec2(0.08 + 0.84 * u01(hsh), 0.08 + 0.84 * u01(hsh >> 12u))) * u_step_m;
+
+    vec2 dcam = en - u_camera.xz;
+    float r2 = dot(dcam, dcam);
+    if (r2 > u_radius_m * u_radius_m) return;
+
+    // CPU occupancy mask (buildings, roads, water margins)
+    if (u_occ_bounds.w > 0.5) {
+        vec2 ouv = (en - u_occ_bounds.xy) / max(1.0, u_occ_bounds.z);
+        if (all(greaterThanEqual(ouv, vec2(0.002))) && all(lessThanEqual(ouv, vec2(0.998)))) {
+            if (textureLod(u_occ_tex, ouv, 0.0).r > 0.003) return;
+        }
+    }
+
+    // Check mowed airfield grass zone / paved runway exclusion
+    bool in_grass_runway = false;
+    bool in_verge = false;
+    if (u_grass_zone_bounds.x > 5.0 && u_grass_zone_bounds.y > 5.0) {
+        vec2 rel = en - u_grass_zone.xy;
+        vec2 ax = u_grass_zone.zw;
+        vec2 pr = vec2(-ax.y, ax.x);
+        float along = abs(dot(rel, ax));
+        float perp = abs(dot(rel, pr));
+        float half_l = u_grass_zone_bounds.x;
+        float rwy_hw = u_grass_zone_bounds.z;
+        float out_hw = u_grass_zone_bounds.y;
+        bool has_grass_rwy = u_grass_zone_bounds.w > 0.5;
+        if (!has_grass_rwy && along < half_l + 10.0 && perp < rwy_hw + 3.0) return;
+        if (has_grass_rwy && along < half_l + 8.0 && perp < rwy_hw) in_grass_runway = true;
+        else if (along < half_l + 32.0 && perp < out_hw) in_verge = true;
+    }
+
+    // Find finest matching close CDLOD node (list sorted small -> large)
+    int best_i = -1;
+    vec2 best_uv = vec2(0.0);
+    float best_size = 1e9;
+    for (int i = 0; i < u_node_count; ++i) {
+        CloseNodeGpu nd = nodes[i];
+        vec2 loc = (en - vec2(nd.world_min_e, nd.world_min_n)) / nd.size_m;
+        if (all(greaterThanEqual(loc, vec2(0.0))) && all(lessThanEqual(loc, vec2(1.0))) && nd.size_m < best_size) {
+            best_i = i;
+            best_uv = loc;
+            best_size = nd.size_m;
+        }
+    }
+    if (best_i < 0) return;
+
+    CloseNodeGpu nd = nodes[best_i];
+    float sl = nd.page_slice;
+    float ground_y = textureLod(u_height_arr, vec3(height_uv(best_uv), sl), 0.0).r;
+    if (ground_y <= 0.14) return;
+
+    // Frustum cull with clump bounding radius
+    vec3 ctr = vec3(en.x - u_camera.x, ground_y - u_camera.y + 0.5, u_camera.z - en.y);
+    for (int p = 0; p < 5; ++p) {
+        if (dot(u_frustum_planes[p].xyz, ctr) + u_frustum_planes[p].w < -2.4) return;
+    }
+
+    vec4 nao = textureLod(u_norm_arr, vec3(aux_uv(best_uv), sl), 0.0);
+    vec2 n_xz = nao.rg * 2.0 - 1.0;
+    float ny = sqrt(max(0.01, 1.0 - clamp(dot(n_xz, n_xz), 0.0, 0.99)));
+    if (ny < 0.72) return; // Skip cliff rock faces
+
+    vec4 surf = textureLod(u_surf_arr, vec3(aux_uv(best_uv), sl), 0.0);
+    vec4 ortho = textureLod(u_ortho_arr, vec3(ortho_uv(best_uv), sl), 0.0);
+    if (surf.b > 0.06 || ortho.a > 0.12 || surf.a > 0.06) return;
+
+    float slope = 1.0 - ny;
+    float elev_snow = ground_y + smoothstep(-0.35, 0.55, -n_xz.y) * 180.0;
+    if (u_season == 0 && elev_snow > u_snowline_m - 40.0) return;
+    if (ground_y > u_snowline_m + 180.0) return;
+
+    // Exclude paved / gray rock / barren asphalt using PNOA ortho color unless airfield shoulder
+    float luma = dot(ortho.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float cmax = max(ortho.r, max(ortho.g, ortho.b));
+    float cmin = min(ortho.r, min(ortho.g, ortho.b));
+    float sat = (cmax - cmin) / max(0.03, cmax);
+    float green_dom = clamp((ortho.g - ortho.r * 0.84) * 10.0 + (ortho.g - ortho.b) * 3.0, 0.0, 1.0);
+    bool is_forest = (surf.r > 0.10);
+    bool is_steppe = (!is_forest && green_dom < 0.28 && ortho.r >= ortho.g * 0.86 && sat > 0.14 && luma < 0.34);
+    if (!in_grass_runway && !in_verge && !is_forest && green_dom < 0.16 && !is_steppe) {
+        // Sparse gravel/roadside grass tufts only 25% on dry light dirt
+        if (luma > 0.25 || sat < 0.10 || u01(hsh >> 20u) > 0.25) return;
+    }
+
+    uint h2 = mix_u(hsh ^ 0x27d4eb2du);
+    float seed = clamp(u01(h2), 0.002, 0.995);
+
+    int biome = 0; // 0=meadow/turf, 1=forest fern, 2=golden steppe, 3=alpine scrub
+    float h_m = 0.42 + u01(h2 >> 10u) * 0.34;
+    if (in_grass_runway) {
+        biome = 0;
+        h_m = 0.16 + u01(h2 >> 10u) * 0.09;
+    } else if (in_verge) {
+        biome = 0;
+        h_m = 0.22 + u01(h2 >> 10u) * 0.14;
+    } else if (is_forest) {
+        biome = 1;
+        h_m = 0.48 + u01(h2 >> 10u) * 0.46;
+    } else if (ground_y > 1150.0 || slope > 0.16) {
+        biome = 3;
+        h_m = 0.24 + u01(h2 >> 10u) * 0.22;
+    } else if (is_steppe) {
+        biome = 2;
+        h_m = 0.32 + u01(h2 >> 10u) * 0.28;
+    }
+
+    // Snow suppression fade on cold high meadows in Winter/Spring
+    if (u_season == 0) h_m *= mix(0.62, 0.85, seed);
+
+    uint idx = atomicAdd(cmd.instanceCount, 1u);
+    if (idx >= uint(u_max_instances)) {
+        atomicMin(cmd.instanceCount, uint(u_max_instances));
+        return;
+    }
+    clumps[idx].pos_h = vec4(en.x, ground_y - 0.03, en.y, h_m);
+    clumps[idx].col_meta = vec4(ortho.rgb, float(biome * 16) + seed);
+}

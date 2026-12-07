@@ -64,6 +64,7 @@ if (next_frame) {
     objects_.cancel_road_stream();
     pack_.commit_world_frame(next_frame);
     vegetation_.invalidate();
+    ground_veg_.invalidate();
     if (loading_title) show_loading(loading_title, "Streaming coarse terrain & IGN PNOA...", 0.50f);
     streamer_.invalidate_all_and_prewarm(sky_clouds_.atmo().sun_dir);
     if (loading_title) show_loading(loading_title, "Loading local buildings, roads & traffic...", 0.78f);
@@ -87,6 +88,7 @@ if (async_cross_.active && async_cross_.stage2_streaming) {
         pack_.commit_world_frame(async_cross_.prepared.frame);
         streamer_.commit_async_transition();
         vegetation_.invalidate();
+        ground_veg_.invalidate();
         objects_.commit_staged_reanchor_upload();
         living_traffic_.on_reanchor();
         sky_clouds_.reset_temporal_history();
@@ -216,11 +218,13 @@ if (reg_atmo_.has_model()) {
 const double env_agl = std::max(0.0, (walking ? walker.alt : aircraft.alt_msl_m) - cam_ground);
 const Vec3 env_gnd_alb = pack_.sample_imagery_rgb(lat, lon);
 const float env_water = pack_.sample_surface(lat, lon).z;
+const auto walk_air = (walking && reg_atmo_.has_model())
+    ? reg_atmo_.sample_published_at(lat, lon, walker.alt) : std::nullopt;
 sky_clouds_.update_solar_and_weather(cam_ground, tod_slot_, sim_time_, date_time, sun,
                                     regime_fog_mult(), wx_advance_, bakedw,
                                     have_steer_wind ? &steer_wind_en : nullptr,
-                                    &ac_hud_.last_air(), reg_atmo_.model_source(),
-                                    env_gnd_alb, env_water, static_cast<float>(env_agl));
+                                    walk_air ? &*walk_air : &ac_hud_.last_air(), reg_atmo_.model_source(),
+                                    env_gnd_alb, env_water, static_cast<float>(env_agl), promo_max_advect_dt_);
 streamer_.set_sun_direction(sky_clouds_.atmo().sun_dir);
 if (dot(sky_clouds_.atmo().sun_dir, last_stream_sun_) < 0.996f) {
     last_stream_sun_ = sky_clouds_.atmo().sun_dir;
@@ -332,7 +336,7 @@ Mat4 cam_rot = ac_rot * look_rot;
 Vec3 cam_off{0.0f, 0.0f, 0.0f};
 if (walking) {
     cam_rot = Mat4::rotate_yxz(float(-walker.heading * DEG2RAD_D), float(walker.pitch * DEG2RAD_D), 0);
-    fov_deg = 46.0f; // Natural human-eye perspective (~74 deg horizontal on 16:9, no wide-angle fisheye!)
+    fov_deg = cfg_.portrait_promo ? 58.0f : 46.0f; // Natural human-eye perspective
 } else if (st.view_mode == 0) {
     if (std::abs(fov_deg - 50.0f) < 0.05f) {
         const float spd_breath = (!st.paused && render_settings.head_motion_mode > 0)
@@ -381,8 +385,15 @@ Frustum frustum = Frustum::from_vp_reverse_z(vp);
 
 profiler_.cpu_end(FlightProfiler::Prepare, prepare_start);
 
-// F3-only 2048x2048 real-time sun shadow map before opaque scene pass
-if (!cfg_.cockpit_qa && quality_ >= 2) {
+const int q_to_detail = (quality_ == 0) ? 0 : (quality_ == 1 ? 2 : 3);
+const int q_to_world  = (quality_ == 0) ? 0 : (quality_ == 1 ? 2 : 4);
+const int eff_terrain_q = render_settings.terrain_detail == 0
+    ? q_to_detail : std::clamp(render_settings.terrain_detail - 1, 0, 3);
+const int eff_veg_q = render_settings.vegetation_detail == 0
+    ? q_to_detail : std::clamp(render_settings.vegetation_detail - 1, 0, 3);
+
+// Real-time directional sun shadow map on High (F2, 2048) and Ultra (F3, 4096) before opaque scene pass
+if (!cfg_.cockpit_qa && quality_ >= 1) {
     const Vec4 cf_sh = cam_rot.mul({0.0f, 0.0f, -1.0f, 0.0f});
     objects_.render_sun_shadow_map(
         cam_e, cam_n, cam_alt, {cf_sh.x, cf_sh.y, cf_sh.z}, sky_clouds_.atmo(), quality_,
@@ -397,6 +408,18 @@ if (!cfg_.cockpit_qa && quality_ >= 2) {
                                               static_cast<float>(st.heading_deg),
                                               static_cast<float>(st.pitch_deg),
                                               static_cast<float>(st.roll_deg));
+            }
+            if (eff_veg_q >= 2 && cfg_.topdown_dir.empty()) {
+                const Vec4 sun_b = objects_.sun_shadow_bounds();
+                const double sway_t = promo_sway_time_ >= 0.0 ? promo_sway_time_ : sim_time_;
+                vegetation_.draw_shadow_casters(
+                    objects_.sun_shadow_vp(),
+                    Vec3{static_cast<float>(cam_e), static_cast<float>(cam_alt), static_cast<float>(cam_n)},
+                    Vec3{sun_b.x, 0.0f, sun_b.y}, sun_b.z,
+                    static_cast<float>(cam_agl),
+                    static_cast<float>(std::fmod(sway_t * 1.1, 2.0 * PI_D)),
+                    scenery_wind_en_, eff_veg_q, reg_atmo_.weather().season
+                );
             }
         }
     );
@@ -449,12 +472,6 @@ const Vec4 terrain_wx_env{
     ac_hud_.last_air().lightning_flash,
     std::max(reg_atmo_.weather().storm_int, sky_clouds_.atmo().precip)
 };
-const int q_to_detail = (quality_ == 0) ? 0 : (quality_ == 1 ? 2 : 3);
-const int q_to_world  = (quality_ == 0) ? 0 : (quality_ == 1 ? 2 : 4);
-const int eff_terrain_q = render_settings.terrain_detail == 0
-    ? q_to_detail : std::clamp(render_settings.terrain_detail - 1, 0, 3);
-const int eff_veg_q = render_settings.vegetation_detail == 0
-    ? q_to_detail : std::clamp(render_settings.vegetation_detail - 1, 0, 3);
 const int base_world_q = render_settings.world_detail == 0 ? q_to_world :
      (render_settings.world_detail == 4 ? 4 : render_settings.world_detail - 1);
 const int eff_world_q = budget_dec.reduce_distant_detail ? 0 : base_world_q;
@@ -473,7 +490,8 @@ terrain_.update_and_render(
     eff_terrain_q, eff_veg_q, budget_dec.terrain_lod_scale, promo_cdlod_debug_alpha_,
     objects_.sun_shadow_tex(), &objects_.sun_shadow_vp(), objects_.sun_shadow_bounds(), scenery_rain_mm_hr_,
     walking ? static_cast<double>(cam_fwd_v.x) : std::sin(hdg_rad),
-    walking ? static_cast<double>(-cam_fwd_v.z) : std::cos(hdg_rad)
+    walking ? static_cast<double>(-cam_fwd_v.z) : std::cos(hdg_rad),
+    pack_.anchor_lat(), pack_.anchor_lon()
 );
 profiler_.end(FlightProfiler::Terrain);
 const double t_p2 = PlatformWindow::now_sec();
@@ -497,15 +515,32 @@ if (!cfg_.cockpit_qa) {
         const Vec4 cam_fwd = cam_rot.mul({0.0f, 0.0f, -1.0f, 0.0f});
         const float veg_fwd_e = walking ? cam_fwd.x : static_cast<float>(std::sin(st.heading_deg * DEG2RAD_D));
         const float veg_fwd_n = walking ? -cam_fwd.z : static_cast<float>(std::cos(st.heading_deg * DEG2RAD_D));
+        const Vec3 veg_cam{static_cast<float>(cam_e), static_cast<float>(cam_alt), static_cast<float>(cam_n)};
         vegetation_.update_around(pack_, lat, lon, static_cast<float>(cam_agl), eff_veg_q, veg_fwd_e, veg_fwd_n);
+        const double sway_t = promo_sway_time_ >= 0.0 ? promo_sway_time_ : sim_time_;
         vegetation_.draw(
-            vp, Vec3{static_cast<float>(cam_e), static_cast<float>(cam_alt), static_cast<float>(cam_n)},
+            vp, veg_cam,
             sky_clouds_.atmo(), static_cast<float>(cam_agl),
-            static_cast<float>(std::fmod(sim_time_ * 1.1, 2.0 * PI_D)),
+            static_cast<float>(std::fmod(sway_t * 1.1, 2.0 * PI_D)),
             streamer_.transition_time(), scenery_wind_en_, reg_atmo_.weather().season, reg_atmo_.weather().snowline_m, eff_veg_q,
             budget_dec.veg_density_scale, objects_.mtn_gi_tex(), objects_.mtn_gi_bounds(),
             quality_ == 2 ? objects_.dem_tex() : 0, objects_.dem_bounds(),
-            &frustum
+            &frustum,
+            objects_.sun_shadow_tex(), &objects_.sun_shadow_vp(), objects_.sun_shadow_bounds()
+        );
+        const Vec3 ac_rel_grass = walking
+            ? Vec3{static_cast<float>((frontend_.parking_spot().lon - lon) * pack_.anchor_m_lon()),
+                   static_cast<float>(frontend_.parking_spot().alt - cam_alt),
+                   static_cast<float>((lat - frontend_.parking_spot().lat) * pack_.anchor_m_lat())}
+            : Vec3{0.0f, 0.0f, 0.0f};
+        const float propwash = (!walking && cam_agl < 18.0) ? static_cast<float>((1.0 - cam_agl / 18.0) * 0.85) : 0.0f;
+        ground_veg_.draw(
+            pack_, streamer_, terrain_.visible_nodes(), vp, frustum,
+            veg_cam, static_cast<float>(cam_agl), static_cast<float>(sway_t),
+            scenery_wind_en_, sky_clouds_.atmo(), reg_atmo_.weather().season, reg_atmo_.weather().snowline_m,
+            eff_veg_q, grass_zone, ac_rel_grass, propwash,
+            objects_.mtn_gi_tex(), objects_.mtn_gi_bounds(),
+            objects_.sun_shadow_tex(), &objects_.sun_shadow_vp(), objects_.sun_shadow_bounds()
         );
     }
 }
@@ -520,7 +555,8 @@ const double t_p4 = PlatformWindow::now_sec();
 // 4. Living AI aircraft/maritime traffic + C172S interior/exterior GLBs (after CloudDepth so moving silhouettes never ghost in cloud history).
 profiler_.begin(FlightProfiler::Aircraft);
 if (!cfg_.cockpit_qa) {
-    living_traffic_.update_and_render(vp, cam_e, cam_n, cam_alt, sky_clouds_.atmo(), static_cast<float>(sim_time_), eff_world_q);
+    living_traffic_.update_and_render(vp, cam_e, cam_n, cam_alt, sky_clouds_.atmo(), static_cast<float>(sim_time_),
+                                      eff_world_q, scenery_wind_en_);
 }
 const bool native_cockpit = !walking && st.view_mode == 0 && render_settings.cockpit_native;
 const bool use_ext_ssr = (quality_ == 2 && sky_clouds_.post_history_valid());
@@ -539,8 +575,8 @@ if (walking) {
 } else if (!native_cockpit && !cfg_.weather_model_video && !weather_overhead_capture_)
     ac_hud_.render_aircraft_3d(vp, cam_off, sky_clouds_.atmo(), sky_clouds_.refl_env_tex(), static_cast<float>(sim_time_),
                               false, 0, 0, ext_hdr_tex, ext_refl_vp_ptr);
-// 4b. Lightweight 3D exterior precipitation streaks (rain/snow past cockpit; 0 cost when dry!)
-if (cfg_.topdown_dir.empty()) {
+// 4b. Lightweight 3D exterior precipitation streaks (skip static close-up needle artifacts in multi-hour timelapse)
+if (cfg_.topdown_dir.empty() && !(walking && promo_sway_time_ >= 0.0)) {
     ac_hud_.render_precip_streaks(
         vp, Vec3{static_cast<float>(cam_e), static_cast<float>(cam_alt), static_cast<float>(-cam_n)},
         Vec3{cam_rot.m[0], cam_rot.m[1], cam_rot.m[2]},
@@ -744,8 +780,9 @@ auto cover = [&](double lat, double lon) {
     constexpr double span = AsyncTerrainStreamer::WORLD_SPAN_M;
     const double x = (lon - pack_.anchor_lon()) * pack_.anchor_m_lon() / span + .5;
     const double y = (lat - pack_.anchor_lat()) * pack_.anchor_m_lat() / span + .5;
-    // CDLOD splits four siblings together. Queue the whole path up front.
-    for (int lod = 1; lod <= AsyncTerrainStreamer::MAX_LOD; ++lod) {
+    // CDLOD splits four siblings together. Queue the whole path up front (F1 stays <= L9).
+    const int ap_max_lod = (quality_ >= 1) ? AsyncTerrainStreamer::MAX_LOD : std::min(AsyncTerrainStreamer::MAX_LOD, 9);
+    for (int lod = 1; lod <= ap_max_lod; ++lod) {
         int width = 1 << lod;
         int qx = std::clamp(int(x * width), 0, width - 1) & ~1;
         int qy = std::clamp(int(y * width), 0, width - 1) & ~1;
@@ -1171,6 +1208,9 @@ if (!cfg_.cockpit_qa && !living_traffic_.init(&pack_, root + "/sim_engine/shader
 }
 if (!cfg_.cockpit_qa && cfg_.topdown_dir.empty() && !vegetation_.init(root + "/game/assets", root + "/sim_engine/shaders")) {
     std::fprintf(stderr, "[VEG] Warning: volumetric airfield vegetation failed to initialize.\n");
+}
+if (!cfg_.cockpit_qa && cfg_.topdown_dir.empty()) {
+    ground_veg_.init(root + "/sim_engine/shaders");
 }
 profiler_.startup_stage("world_resources");
 ac_hud_.set_graphics_settings(graphics_settings);

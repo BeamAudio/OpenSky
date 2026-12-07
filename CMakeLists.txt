@@ -30,6 +30,7 @@ set(SIM_SOURCES
     sim_engine/src/world_objects.cpp
     sim_engine/src/living_traffic.cpp
     sim_engine/src/airfield_vegetation.cpp
+    sim_engine/src/ground_vegetation.cpp
     sim_engine/src/audio_engine.cpp
     sim_engine/src/aircraft_package.cpp
     sim_engine/src/aircraft_hud.cpp

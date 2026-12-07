@@ -228,6 +228,12 @@ auto warm_scene = [&](double lat, double lon, double alt_agl = 400.0,
         if (elapsed >= 16.0 || (w >= 14 && z_ok && cache_ready && terrain_.last_stats().max_active_lod >= 8)) break;
     }
     scenic_preparing_ = false;
+    const int vg_q = ac_hud_.graphics_settings().vegetation_detail == 0
+        ? ((quality_ == 0) ? 0 : (quality_ == 1 ? 2 : 3))
+        : std::clamp(ac_hud_.graphics_settings().vegetation_detail - 1, 0, 3);
+    const double veg_off = std::min(leg_dist_m * 0.38, 300.0);
+    vegetation_.prepare_near(pack_, lat + std::cos(hr) * veg_off / mlat,
+                             lon + std::sin(hr) * veg_off / mlon, vg_q);
     std::printf("[PROMO-WARM] pnoa=%s used=%d fetched=%d max_lod=%d\n",
                 pack_.online_provider_name(), pack_.online_tiles_used(),
                 pack_.online_tiles_fetched(), terrain_.last_stats().max_active_lod);
@@ -269,7 +275,8 @@ const bool catalan_scenery_capture = catalan_delta_capture || cfg_.promo_clip ==
 reg_atmo_.set_manual_weather_override(cloud_manual_capture ||
     (cfg_.promo_clip != "engine_weather_cloud_terrain" &&
      cfg_.promo_clip != "regional_scenery_035" && cfg_.promo_clip != "release_036" &&
-     cfg_.promo_clip != "release_037" && cfg_.promo_clip != "northern_spain_10" &&
+     cfg_.promo_clip != "release_037" && cfg_.promo_clip != "scout_037" && cfg_.promo_clip != "northern_spain_10" &&
+     cfg_.promo_clip != "aircraft_showcase" &&
      !catalan_scenery_capture && !weather_release_capture_));
 
 if (weather_overhead_capture_) {
@@ -664,34 +671,530 @@ if (weather_overhead_capture_) {
         std::printf("[PROMO-036] %s | %s used=%d | total=%d frames\n",
                     shot.name, pack_.online_provider_name(), pack_.online_tiles_used(), video_frame);
     }
-} else if (cfg_.promo_clip == "release_037" || cfg_.promo_clip == "northern_spain_10") {
+} else if (cfg_.promo_clip == "release_037" || cfg_.promo_clip == "scout_037") {
+    const bool is_scout = (cfg_.promo_clip == "scout_037");
+    const AirportInfo *es_ap = pack_.find_airport("ES-0205");
+    if (!es_ap) es_ap = pack_.find_airport("LESU");
+    if (!es_ap) { std::fprintf(stderr, "[PROMO-037] ES-0205/LESU missing\n"); return 1; }
+    const int total_frames = (cfg_.promo_seconds > 0 ? cfg_.promo_seconds : 60) * kVideoFps;
+    // Proportional beat counts summing to total_frames (default 3600 = 60s, Beat 4 exact 600 = 10s).
+    const int f_b4 = std::min(600, total_frames);
+    const int rem = std::max(0, total_frames - f_b4);
+    const int f_b1 = (rem * 720) / 3000;
+    const int f_b2 = (rem * 660) / 3000;
+    const int f_b3 = (rem * 720) / 3000;
+    const int f_b5 = rem - f_b1 - f_b2 - f_b3;
+    const int vg_q = ac_hud_.graphics_settings().vegetation_detail == 0
+        ? ((quality_ == 0) ? 0 : (quality_ == 1 ? 2 : 3))
+        : std::clamp(ac_hud_.graphics_settings().vegetation_detail - 1, 0, 3);
+    auto &st = ac_hud_.state();
+    auto smooth01 = [](double t) {
+        t = std::clamp(t, 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    };
+    auto reset_dynamic_wx = [&](double start_sim_s) {
+        sim_time_ = start_sim_s;
+        cfg_.season_override = -1;
+        tod_slot_ = -1;
+        wx_advance_ = 0.28f;
+        reg_atmo_.clear_initial_condition();
+        reg_atmo_.set_manual_weather_override(false);
+        reg_atmo_.set_season(-1);
+        reg_atmo_.set_slot(-1.0f);
+        const auto dt_now = simulation_date_time(sim_time_, -1);
+        const auto sun_now = simulation_sun(dt_now, pack_.anchor_lat(), pack_.anchor_lon(), -1);
+        reg_atmo_.update_field(sun_now.direction, sim_time_, true, wx_advance_);
+    };
+    auto settle_camera = [&](const char *label, const std::function<void()> &stage_fn,
+                             const std::function<void(int)> &step_fn, int n_frames) {
+        stage_fn();
+        scenic_preparing_ = true;
+        const int rstep = std::max(1, n_frames / 8);
+        for (int f = 0; f < n_frames && !win_.should_close(); f += rstep) {
+            win_.poll_events();
+            step_fn(f);
+            streamer_.flush_pending_sync(64, 0.18);
+            capture_frame(rstep * kFrameDt, false, 96);
+        }
+        stage_fn();
+        streamer_.flush_pending_sync(96, 0.25);
+        int quiet = 0;
+        StreamStats stream = streamer_.stats();
+        for (int f = 0; f < 56 && !win_.should_close(); ++f) {
+            win_.poll_events();
+            streamer_.flush_pending_sync(48, 0.10);
+            capture_frame(kFrameDt, false, 96);
+            const StreamStats cur = streamer_.stats();
+            quiet = (cur.total_uploads == stream.total_uploads) ? (quiet + 1) : 0;
+            stream = cur;
+            if (quiet >= 22 && terrain_.last_stats().max_active_lod >= 8) break;
+        }
+        scenic_preparing_ = false;
+        for (int f = 0; f < 6 && !win_.should_close(); ++f) {
+            win_.poll_events();
+            capture_frame(kFrameDt, false, 96);
+        }
+        std::printf("[PROMO-037] %s | resident=%d queued=%d quiet=%d lod=%d\n",
+                    label, stream.resident_pages, stream.queued_jobs, quiet, terrain_.last_stats().max_active_lod);
+        std::fflush(stdout);
+    };
+    auto save_scout = [&](const char *fname, float fov = 50.0f) {
+        capture_frame(kFrameDt, false, 96, (std::filesystem::path(cfg_.autotest_dir) / fname).string(), fov, false);
+    };
+
+    show_diagnostics_ = false;
+    promo_max_advect_dt_ = 2.0f;
+    promo_sway_time_ = -1.0;
+
+    // -------------------------------------------------------------------------
+    // Beat 1 (0..12s): New P2002 Sierra — Grass Departure & Glass Bubble Cockpit
+    // -------------------------------------------------------------------------
+    reset_dynamic_wx(12.0);
+    {
+        const double dn1 = (es_ap->rwy_lat_b - es_ap->rwy_lat_a) * 111132.0;
+        const double de1 = (es_ap->rwy_lon_b - es_ap->rwy_lon_a) * 111320.0 * std::cos(es_ap->lat * DEG2RAD_D);
+        const double es_hdg = std::fmod(std::atan2(de1, dn1) * RAD2DEG_D + 360.0, 360.0);
+        const double es_rad = es_hdg * DEG2RAD_D;
+        double mlat = 111132.0, mlon = 82000.0;
+        nspain::meters_per_degree(es_ap->rwy_lat_a, mlat, mlon);
+        const double start_lat = es_ap->rwy_lat_a + std::cos(es_rad) * 5.0 / mlat;
+        const double start_lon = es_ap->rwy_lon_a + std::sin(es_rad) * 5.0 / mlon;
+        const double start_gnd = std::max(es_ap->rwy_elev_a, pack_.sample_elevation(start_lat, start_lon));
+        warm_scene(start_lat, start_lon, 120.0, es_hdg, 950.0, true);
+        frontend_.open_airport(*es_ap);
+        frontend_.board(ac_hud_, 14.0);
+        ac_hud_.clear_owned_restraints();
+        prepare_airfield(*es_ap);
+        vegetation_.prepare(pack_, *es_ap, vg_q);
+        const int b1_ext = (f_b1 * 340) / 720;
+        auto track_rwy_rcmd = [&] {
+            const auto &fs = ac_hud_.jsb_state();
+            const double rel_n = (fs.lat_deg - es_ap->rwy_lat_a) * mlat;
+            const double rel_e = (fs.lon_deg - es_ap->rwy_lon_a) * mlon;
+            const double xtrack = rel_e * std::cos(es_rad) - rel_n * std::sin(es_rad);
+            const double aim_hdg = es_hdg - std::atan2(xtrack, 65.0) * RAD2DEG_D;
+            const double hdg_err = std::remainder(aim_hdg - fs.heading_deg, 360.0);
+            return std::clamp(hdg_err * 0.04 - fs.r_rps * 0.20, -0.18, 0.18);
+        };
+        auto stage_b1 = [&] {
+            sim_time_ = std::max(sim_time_, 14.0);
+            reg_atmo_.update_field(sky_clouds_.atmo().sun_dir, sim_time_, true, 0.24f);
+            ac_hud_.clear_owned_restraints();
+            ac_hud_.systems().reset_to_running_default();
+            ac_hud_.systems().set_ignition_circuit(true, true);
+            ac_hud_.systems().set_ignition_circuit(false, true);
+            ac_hud_.systems().set_flaps_immediate_deg(10.0);
+            ac_hud_.systems().set_avionics_master(true);
+            ac_hud_.systems().set_xpdr_mode(3);
+            ac_hud_.systems().set_xpdr_vfr_7000();
+            ac_hud_.systems().set_light_switch(1, true);
+            ac_hud_.systems().set_light_switch(2, true);
+            ac_hud_.systems().set_light_switch(3, true);
+            ac_hud_.reset_flight(start_lat, start_lon, start_gnd + 0.15, es_hdg, 0.0, true);
+            st.paused = false; st.parking_brake = false; st.view_mode = 1; st.chase_dist_m = 7.8f;
+            st.throttle = 1.0; st.ap_master = false; st.wiper_mode = 0;
+            st.look_yaw_deg = -16.0f; st.look_pitch_deg = -10.5f;
+            // Pre-roll 18.0s on ES-0205 grass centerline so Beat 1 opens ~40 kt and lifts off cleanly mid-exterior!
+            for (int r = 0; r < 1080; ++r) {
+                step_physics_frame(track_rwy_rcmd(), 0.0, 1.0, 0.0);
+                sim_time_ += kFrameDt;
+            }
+            sky_clouds_.reset_temporal_history();
+        };
+        auto step_b1 = [&](int f) {
+            const auto &fs = ac_hud_.jsb_state();
+            if (f == b1_ext) {
+                st.view_mode = 0;
+                st.ap_hdg_deg = std::fmod(es_hdg + 16.0, 360.0);
+                st.ap_alt_ft = std::round((fs.alt_msl_m * 3.28084 + 450.0) / 100.0) * 100.0;
+                st.ap_hdg_hold = true; st.ap_vs_hold = true; st.ap_vs_fpm = 550.0;
+                st.ap_alt_arm = true;
+                sky_clouds_.reset_temporal_history();
+            }
+            if (!st.ap_master && f >= b1_ext && !fs.on_ground && fs.ias_kt >= 56.0 && fs.agl_m >= 25.0) {
+                st.ap_master = true;
+            }
+            if (f == 250 || (!fs.on_ground && fs.agl_m > 28.0)) ac_hud_.systems().set_flaps_target_deg(0.0);
+            const double pcmd = (fs.ias_kt >= 42.0) ? (fs.agl_m > 85.0 ? 0.32 : 0.88) : 0.0;
+            if (f < b1_ext) {
+                const double rcmd = fs.on_ground ? track_rwy_rcmd() : 0.0;
+                const double sm = smooth01(double(f) / std::max(1, b1_ext - 1));
+                st.look_yaw_deg = static_cast<float>(std::lerp(-16.0, 28.0, sm));
+                st.look_pitch_deg = static_cast<float>(std::lerp(-10.5, -8.0, sm));
+                step_physics_frame(rcmd, pcmd, 1.0, 0.0);
+            } else {
+                const double sm = smooth01(double(f - b1_ext) / std::max(1, f_b1 - b1_ext - 1));
+                st.look_yaw_deg = static_cast<float>(std::lerp(-18.0, -5.0, sm));
+                st.look_pitch_deg = static_cast<float>(std::lerp(-12.5, -8.5, sm));
+                step_physics_frame(0.0, fs.agl_m < 45.0 ? pcmd : 0.0, 0.96, 0.0);
+            }
+            if (is_scout) sim_time_ += kFrameDt;
+        };
+        settle_camera("Beat 1: P2002 Sierra ES-0205", stage_b1, step_b1, f_b1);
+        const double b1_wx_t0 = sim_time_;
+        stage_b1();
+        for (int f = 0; f < f_b1 && !win_.should_close(); ++f) {
+            win_.poll_events();
+            step_b1(f);
+            if (f == 0 || f == (f_b1 * 210) / 720 || f == (f_b1 * 540) / 720) {
+                const auto &fs = ac_hud_.jsb_state();
+                std::printf("[BEAT1-STATE] f=%d on_gnd=%d ias=%.1f agl=%.1f rpm=%.0f eng_rpm=%.0f avn=%d\n",
+                            f, fs.on_ground ? 1 : 0, fs.ias_kt, fs.agl_m, fs.rpm, fs.engine_rpm,
+                            ac_hud_.systems().is_avionics_bus_powered(1) ? 1 : 0);
+            }
+            if (is_scout) {
+                if (f == (f_b1 * 210) / 720) save_scout("beat1_ext_takeoff.png");
+                if (f == (f_b1 * 540) / 720) save_scout("beat1_cockpit_glass.png", cfg_.portrait_promo ? 62.0f : 54.0f);
+            } else {
+                save_sim_frame();
+                push_audio(st.view_mode == 0);
+            }
+        }
+        std::printf("[PROMO-WX-WINDOW] location=Beat1 ES-0205 source=%s start_sim_s=%.3f end_sim_s=%.3f frames=%d\n",
+                    weather_source_label(reg_atmo_.model_source()), b1_wx_t0, sim_time_, f_b1);
+    }
+
+    // -------------------------------------------------------------------------
+    // Beat 2 (12..23s): New 3D Trees, Real-Time Sun Shadows & Ground Flora
+    // -------------------------------------------------------------------------
+    {
+        auto run_forest_shot = [&](const char *label, double lat, double lon, double hdg, double agl,
+                                   const char *scout_png, bool record_it) {
+            if (!pack_.find_region_at(lat, lon)) {
+                std::fprintf(stderr, "[PROMO-037] Pack missing for %s\n", label);
+                return;
+            }
+            sim_time_ = std::max(sim_time_, 45.0);
+            tod_slot_ = 1; // Golden ~20 deg morning sun for long real-time tree shadows & leaf SSS
+            reg_atmo_.set_slot(1.0f);
+            warm_scene(lat, lon, agl, hdg, 450.0, true);
+            const double alt0 = pack_.sample_elevation(lat, lon) + agl;
+            const int n_f = f_b2;
+            const int split = n_f / 2;
+            auto stage_b2 = [&] {
+                ac_hud_.systems().reset_to_running_default();
+                ac_hud_.systems().set_ignition_circuit(true, true);
+                ac_hud_.systems().set_ignition_circuit(false, true);
+                ac_hud_.systems().set_flaps_immediate_deg(0.0);
+                ac_hud_.reset_flight(lat, lon, alt0, hdg, 90.0, false);
+                st.paused = false; st.view_mode = 1; st.chase_dist_m = 6.8f; st.ap_master = false;
+                st.look_yaw_deg = -18.0f; st.look_pitch_deg = -12.0f;
+                sky_clouds_.reset_temporal_history();
+            };
+            auto step_b2 = [&](int f) {
+                const double u = double(f) / std::max(1, n_f - 1);
+                if (f < split) {
+                    const double sm = smooth01(double(f) / std::max(1, split - 1));
+                    st.chase_dist_m = 6.8f;
+                    st.look_yaw_deg = static_cast<float>(std::lerp(-18.0, 20.0, sm));
+                    st.look_pitch_deg = static_cast<float>(std::lerp(-12.0, -9.0, sm));
+                } else {
+                    const double sm = smooth01(double(f - split) / std::max(1, n_f - split - 1));
+                    st.chase_dist_m = static_cast<float>(std::lerp(6.8, 5.8, sm));
+                    st.look_yaw_deg = static_cast<float>(std::lerp(20.0, -24.0, sm));
+                    st.look_pitch_deg = static_cast<float>(std::lerp(-9.0, -10.5, sm));
+                }
+                const double rcmd = -0.18 * std::sin(2.0 * PI_D * u);
+                step_physics_frame(rcmd, 0.0, 0.80, 0.0);
+                if (is_scout) sim_time_ += kFrameDt;
+            };
+            settle_camera(label, stage_b2, step_b2, n_f);
+            const double b2_wx_t0 = sim_time_;
+            stage_b2();
+            const int frames_run = record_it ? n_f : 90;
+            for (int f = 0; f < frames_run && !win_.should_close(); ++f) {
+                win_.poll_events();
+                step_b2(f);
+                if (is_scout) {
+                    if (f == 45 && scout_png) save_scout(scout_png);
+                } else if (record_it) {
+                    save_sim_frame();
+                    push_audio(false);
+                }
+            }
+            if (record_it) {
+                std::printf("[PROMO-WX-WINDOW] location=%s source=%s start_sim_s=%.3f end_sim_s=%.3f frames=%d\n",
+                            label, weather_source_label(reg_atmo_.model_source()), b2_wx_t0, sim_time_, n_f);
+            }
+        };
+        if (is_scout) {
+            run_forest_shot("Scout 2C Demanda Low", 42.34200, -2.91600, 355.0, 32.0, "beat2c_demanda_trees.png", false);
+        } else {
+            run_forest_shot("Beat 2: Sierra de la Demanda 3D Forest", 42.34200, -2.91600, 355.0, 32.0, nullptr, true);
+        }
+        tod_slot_ = -1;
+        reg_atmo_.set_slot(-1.0f);
+    }
+
+    // -------------------------------------------------------------------------
+    // Beat 3 (23..35s): Volumetric Rain Shafts & Sun Shafts (Labeled Manual QA Cell)
+    // -------------------------------------------------------------------------
+    {
+        const double b3_lat = 42.3100, b3_lon = 0.2050, b3_hdg = 304.0, b3_agl = 360.0;
+        sim_time_ = 9950.0; // ~18:35 UTC: ~16 deg golden low sun (~280 deg) 24 deg left -> vivid rays + dark shafts
+        tod_slot_ = -1;
+        reg_atmo_.set_slot(-1.0f);
+        reg_atmo_.set_manual_weather_override(true);
+        // Clear valley air outside compact R1 convective rain columns so sun shafts & dark rain curtains contrast starkly!
+        reg_atmo_.set_regime(WindRegime::PYRENEAN_THERMAL);
+        wx_advance_ = 0.42f;
+        WeatherInitialCondition ic{};
+        ic.active = true;
+        ic.cloud_cov = 0.16f;
+        ic.cloud_base_m = 1650.0f;
+        ic.cloud_thick_m = 1900.0f;
+        ic.wind_dir_from_deg = 275.0f;
+        ic.wind_speed_mps = 8.5f;
+        ic.precip_mm_hr = 0.0f;
+        auto add_cell = [&](float dist_m, float brg_deg, float rad_m, float rain, float cld_f, bool rel) {
+            const float rad = brg_deg * DEG2RAD_F;
+            ic.cells.push_back(WeatherCellSeed{dist_m * std::sin(rad), dist_m * std::cos(rad),
+                                               rad_m, rain, cld_f, 5.5f, rel});
+        };
+        add_cell(2900.0f, 307.0f, 800.0f, 95.0f, 0.98f, true); // Towering dark pouring storm shaft on right-center
+        reg_atmo_.set_initial_condition(ic);
+        reg_atmo_.update_refinement_center(b3_lat, b3_lon);
+        const auto sun3 = simulation_sun(simulation_date_time(sim_time_, -1), b3_lat, b3_lon, -1);
+        reg_atmo_.update_field(sun3.direction, sim_time_, true, wx_advance_);
+        for (int s = 0; s < 30; ++s) {
+            sim_time_ += 0.5;
+            reg_atmo_.update_field(sun3.direction, sim_time_, false, wx_advance_);
+        }
+        warm_scene(b3_lat, b3_lon, b3_agl, b3_hdg, 900.0, true);
+        const double b3_alt = pack_.sample_elevation(b3_lat, b3_lon) + b3_agl;
+        const int b3_ext = (f_b3 * 450) / 720;
+        auto stage_b3 = [&] {
+            ac_hud_.systems().reset_to_running_default();
+            ac_hud_.systems().set_ignition_circuit(true, true);
+            ac_hud_.systems().set_ignition_circuit(false, true);
+            ac_hud_.systems().set_flaps_immediate_deg(0.0);
+            ac_hud_.systems().set_light_switch(1, true);
+            ac_hud_.systems().set_light_switch(2, true);
+            ac_hud_.systems().set_light_switch(3, true);
+            ac_hud_.reset_flight(b3_lat, b3_lon, b3_alt, b3_hdg, 96.0, false);
+            st.paused = false; st.view_mode = 1; st.chase_dist_m = 8.4f; st.ap_master = false;
+            st.look_yaw_deg = -12.0f; st.look_pitch_deg = -2.5f;
+            sky_clouds_.reset_temporal_history();
+        };
+        auto step_b3 = [&](int f) {
+            if (f == b3_ext) {
+                st.view_mode = 0;
+                sky_clouds_.reset_temporal_history();
+            }
+            if (f < b3_ext) {
+                const double sm = smooth01(double(f) / std::max(1, b3_ext - 1));
+                st.look_yaw_deg = static_cast<float>(std::lerp(-18.0, -5.0, sm));
+                st.look_pitch_deg = static_cast<float>(std::lerp(-2.5, -0.5, sm));
+                step_physics_frame(-0.18 * std::sin(PI_D * sm), 0.0, 0.80, 0.0);
+            } else {
+                const double sm = smooth01(double(f - b3_ext) / std::max(1, f_b3 - b3_ext - 1));
+                st.look_yaw_deg = static_cast<float>(std::lerp(-12.0, 2.0, sm));
+                st.look_pitch_deg = -2.0f;
+                step_physics_frame(0.12 * std::sin(PI_D * sm), 0.0, 0.82, 0.0);
+            }
+            if (is_scout) sim_time_ += kFrameDt;
+        };
+        settle_camera("Beat 3: Volumetric Rain & Sun Shafts", stage_b3, step_b3, f_b3);
+        const double b3_wx_t0 = sim_time_;
+        stage_b3();
+        for (int f = 0; f < f_b3 && !win_.should_close(); ++f) {
+            win_.poll_events();
+            step_b3(f);
+            if (is_scout) {
+                if (f == 90) save_scout("beat3_rain_sun_shafts_ext.png");
+                if (f == b3_ext + 140) save_scout("beat3_canopy_rain_shafts.png", cfg_.portrait_promo ? 62.0f : 54.0f);
+            } else {
+                save_sim_frame();
+                push_audio(st.view_mode == 0);
+            }
+        }
+        std::printf("[PROMO-WX-WINDOW] location=Beat3 Mediano Manual QA storm cell source=%s start_sim_s=%.3f end_sim_s=%.3f frames=%d\n",
+                    weather_source_label(reg_atmo_.model_source()), b3_wx_t0, sim_time_, f_b3);
+    }
+
+    // -------------------------------------------------------------------------
+    // Beat 4 (35..45s, exact 10s = 600 frames): Ground Weather Timelapse (Dynamic Climate)
+    // -------------------------------------------------------------------------
+    {
+        auto run_ground_timelapse = [&](const char *label, double g_lat, double g_lon, float g_hdg, float g_pitch,
+                                        bool scout_only_snap, bool quick_horizon_check) {
+            if (!pack_.find_region_at(g_lat, g_lon)) return;
+            reset_dynamic_wx(0.0);
+            reg_atmo_.set_solver_seed(0x1725u, true);
+            reg_atmo_.configure_timelapse(0.0f);
+            warm_scene(g_lat, g_lon, 35.0, g_hdg, 400.0, true);
+            frontend_.open_airport(*es_ap);
+            const double g_alt = pack_.sample_elevation(g_lat, g_lon) + 18.0;
+            frontend_.set_demo_walk(g_lat, g_lon, g_alt, g_hdg, g_pitch, false);
+            reg_atmo_.update_refinement_center(g_lat, g_lon);
+            reset_dynamic_wx(0.0);
+            reg_atmo_.configure_timelapse(95.0f);
+            for (int w = 0; w < 65; ++w) {
+                sim_time_ += 95.0;
+                const auto sun_w = simulation_sun(simulation_date_time(sim_time_, -1), g_lat, g_lon, -1);
+                reg_atmo_.update_field(sun_w.direction, sim_time_, false, 1.0f);
+            }
+            vegetation_.prepare_near(pack_, g_lat, g_lon, vg_q);
+            sky_clouds_.reset_temporal_history();
+
+            scenic_preparing_ = true;
+            for (int w = 0; w < 24 && !win_.should_close(); ++w) {
+                win_.poll_events();
+                streamer_.flush_pending_sync(64, 0.18);
+                capture_frame(0.0, false, 96, "", 58.0f, false);
+            }
+            scenic_preparing_ = false;
+            for (int w = 0; w < 6 && !win_.should_close(); ++w) {
+                win_.poll_events();
+                capture_frame(0.0, false, 96, "", 58.0f, false);
+            }
+
+            static constexpr double kTlStepS = 7.15; // ~15:10 UTC -> ~19:04 UTC (~3.9h convection to warm golden clouds)
+            reg_atmo_.configure_timelapse(static_cast<float>(kTlStepS));
+            promo_max_advect_dt_ = 8.0f;
+            promo_sway_time_ = 0.0;
+            char utc_start[40]{}, utc_end[40]{};
+            simulation_date_time(sim_time_, -1).format_utc(utc_start, sizeof(utc_start));
+            const double tl_t0 = sim_time_;
+            float peak_rain_mmh = 0.0f;
+            float min_cov = 1.0f, max_cov = 0.0f;
+
+            if (quick_horizon_check) {
+                update_environment(true);
+                save_scout("beat4b_es0205_morning.png", 58.0f);
+                sim_time_ = 10450.0;
+                update_environment(true);
+                save_scout("beat4b_es0205_evening.png", 58.0f);
+            } else {
+                for (int f = 0; f < f_b4 && !win_.should_close(); ++f) {
+                    win_.poll_events();
+                    if (f > 0) {
+                        sim_time_ += kTlStepS;
+                        promo_sway_time_ += 2.5 * kFrameDt;
+                    }
+                    update_environment(true);
+                    sky_clouds_.reset_temporal_history();
+                    if (scout_only_snap) {
+                        streamer_.flush_pending_sync(24, 0.08);
+                        if (f == 0) save_scout("beat4_tl_000_morning.png", 58.0f);
+                        else if (f == 210) save_scout("beat4_tl_210_midday.png", 58.0f);
+                        else if (f == 420) save_scout("beat4_tl_420_afternoon.png", 58.0f);
+                        else if (f == f_b4 - 1) save_scout("beat4_tl_599_evening.png", 58.0f);
+                        else if (f % 30 == 0) capture_frame(0.0, false, 96, "", 58.0f, false);
+                    } else {
+                        streamer_.flush_pending_sync(20, 0.04);
+                        render_one_frame(false, 96, next_frame_path(), 58.0f, false, false);
+                        AudioState ground_snd{};
+                        ground_snd.paused = false;
+                        ground_snd.walking = true;
+                        ground_snd.in_cockpit = false;
+                        ground_snd.on_ground = true;
+                        ground_snd.master_volume = 0.55f;
+                        const auto air_g = reg_atmo_.sample_published_at(g_lat, g_lon, g_alt);
+                        ground_snd.wind_speed_mps = air_g ? static_cast<float>(std::hypot(air_g->wind_east_mps, air_g->wind_north_mps)) : 4.5f;
+                        ground_snd.precip_mm_hr = air_g ? air_g->precipitation_mm_hr : 0.0f;
+                        audio_timeline.push_back(ground_snd);
+                    }
+                    const auto &mp = reg_atmo_.map_grid();
+                    min_cov = std::min(min_cov, mp.mean_cloud);
+                    max_cov = std::max(max_cov, mp.mean_cloud);
+                    peak_rain_mmh = std::max(peak_rain_mmh, mp.max_precip_mm_hr);
+                }
+            }
+            simulation_date_time(sim_time_, -1).format_utc(utc_end, sizeof(utc_end));
+            std::printf("[PROMO-TIMELAPSE] %s | source=%s | %s -> %s (sim_s %.0f -> %.0f, %.2fs/frame x %d) | cloud %.0f%%..%.0f%% | peak_rain=%.1f mm/h\n",
+                        label, weather_source_label(reg_atmo_.model_source()),
+                        utc_start, utc_end, tl_t0, sim_time_, kTlStepS, f_b4,
+                        min_cov * 100.0f, max_cov * 100.0f, peak_rain_mmh);
+            std::fflush(stdout);
+            reg_atmo_.configure_timelapse(0.0f);
+            promo_max_advect_dt_ = 2.0f;
+            promo_sway_time_ = -1.0;
+            frontend_.board(ac_hud_, 16.0);
+            ac_hud_.clear_owned_restraints();
+        };
+        run_ground_timelapse("Beat 4 Sobrarbe Valley Mediano", 42.3118, 0.1844, 302.0f, 20.0f, is_scout, false);
+    }
+
+    // -------------------------------------------------------------------------
+    // Beat 5 (45..60s): P2002 Sierra Golden-Hour Finale — 450% Ultra Vista
+    // -------------------------------------------------------------------------
+    {
+        auto run_finale_shot = [&](const char *label, double lat, double lon, double hdg, double agl,
+                                   double sun_t, const char *scout_png, bool record_it) {
+            if (!pack_.find_region_at(lat, lon)) return;
+            warm_scene(lat, lon, agl, hdg, 900.0, true);
+            reg_atmo_.set_solver_seed(0x1725u, false);
+            reset_dynamic_wx(sun_t);
+            const double alt0 = pack_.sample_elevation(lat, lon) + agl;
+            auto stage_b5 = [&] {
+                ac_hud_.systems().reset_to_running_default();
+                ac_hud_.systems().set_ignition_circuit(true, true);
+                ac_hud_.systems().set_ignition_circuit(false, true);
+                ac_hud_.systems().set_flaps_immediate_deg(0.0);
+                ac_hud_.systems().set_light_switch(2, true);
+                ac_hud_.systems().set_light_switch(3, true);
+                ac_hud_.reset_flight(lat, lon, alt0, hdg, 94.0, false);
+                st.paused = false; st.view_mode = 1; st.chase_dist_m = 8.4f; st.ap_master = false;
+                st.look_yaw_deg = 32.0f; st.look_pitch_deg = -11.0f;
+                sky_clouds_.reset_temporal_history();
+            };
+            auto step_b5 = [&](int f) {
+                const double u = double(f) / std::max(1, f_b5 - 1);
+                const double sm = smooth01(u);
+                st.look_yaw_deg = static_cast<float>(std::lerp(32.0, -28.0, sm));
+                st.look_pitch_deg = static_cast<float>(std::lerp(-17.5, -21.0, sm));
+                const double roll_c = -0.30 * std::sin(2.0 * PI_D * u);
+                step_physics_frame(roll_c, 0.01, 0.86, 0.0);
+                if (is_scout) sim_time_ += kFrameDt;
+            };
+            settle_camera(label, stage_b5, step_b5, f_b5);
+            const double b5_wx_t0 = sim_time_;
+            stage_b5();
+            const int frames_run = record_it ? f_b5 : 80;
+            for (int f = 0; f < frames_run && !win_.should_close(); ++f) {
+                win_.poll_events();
+                step_b5(f);
+                if (is_scout) {
+                    if (f == 60 && scout_png) save_scout(scout_png);
+                } else if (record_it) {
+                    save_sim_frame();
+                    push_audio(false);
+                }
+            }
+            if (record_it) {
+                std::printf("[PROMO-WX-WINDOW] location=%s source=%s start_sim_s=%.3f end_sim_s=%.3f frames=%d\n",
+                            label, weather_source_label(reg_atmo_.model_source()), b5_wx_t0, sim_time_, f_b5);
+            }
+        };
+        if (is_scout) {
+            run_finale_shot("Scout 5E High Pyrenees Benasque", 42.5850, 0.4950, 322.0, 460.0, 10420.0, "beat5e_pyrenees_finale.png", false);
+        } else {
+            run_finale_shot("Beat 5: High Pyrenees Golden Finale", 42.5850, 0.4950, 322.0, 460.0, 10420.0, nullptr, true);
+        }
+    }
+} else if (cfg_.promo_clip == "northern_spain_10") {
+    enum class ShotKind { CliffBank, WaterWaves, PrefetchScan, ApTurnWeather, StripLanding, CoastalBank };
     struct Shot037 {
         const char *name;
-        double lat, lon, heading, agl;
-        float chase_dist, yaw0, yaw1, pitch0, pitch1;
+        double lat, lon, heading, agl, ias_kt;
+        float chase_dist, yaw0, yaw1, pitch0, pitch1, wx0, wx1;
         bool cockpit;
+        ShotKind kind;
         int frames;
     };
-    static constexpr Shot037 kShots037[] = {
-        {"Gallinero — Pyrenees Rock",    42.59200,  0.53200,  28.0, 210.0, 10.5f,  26.0f, -20.0f, -15.0f, -18.0f, false, 600},
-        {"Embalse de Mediano — Water",   42.31250,  0.20150,  12.0,  88.0, 10.0f, -32.0f,  26.0f, -13.0f, -16.0f, false, 600},
-        {"Embalse de Mediano — Cockpit", 42.31500,  0.19800,  15.0, 420.0, 11.0f,   8.0f,  20.0f, -10.5f,  -9.0f, true,  600},
-        {"Zaragoza — Basilica & Ebro",   41.65400, -0.88100,  58.0, 130.0, 10.5f, -26.0f,  28.0f, -14.0f, -16.0f, false, 600},
-        {"Castejon de Sos — Pyrenees",   42.51100,  0.49100, 315.0, 360.0, 11.5f,  24.0f, -18.0f, -14.0f, -17.0f, false, 600},
-    };
     static constexpr Shot037 kShotsNSpain[] = {
-        {"Santander — Cantabria",         43.46917, -3.76621, 245.0, 500.0, 11.0f,  24.0f, -20.0f, -16.0f, -22.0f, false, 600},
-        {"San Sebastian — Basque Coast",  43.32100, -1.98500, 260.0, 500.0, 11.5f, -22.0f,  18.0f, -16.0f, -20.0f, false, 600},
-        {"Picos de Europa — Covadonga",   43.26500, -4.96000, 140.0, 540.0, 12.0f,  20.0f, -22.0f, -14.0f, -18.0f, false, 600},
-        {"Rias Baixas — Galicia",         42.24000, -8.72000, 310.0, 480.0, 11.0f, -12.0f,  12.0f,  -6.0f,  -8.0f, true,  600},
-        {"Segovia — Castilla y Leon",     40.94800, -4.11800,  45.0, 500.0, 12.0f,  22.0f, -18.0f, -16.0f, -20.0f, false, 600},
+        {"Santander — Cantabria",         43.46917, -3.76621, 245.0, 360.0,  90.0,  9.6f,  24.0f, -20.0f, -14.0f, -20.0f, 0.28f, 0.34f, false, ShotKind::CoastalBank,  600},
+        {"San Sebastian — Basque Coast",  43.32100, -1.98500, 260.0, 390.0,  90.0,  9.8f, -22.0f,  18.0f, -15.0f, -19.0f, 0.30f, 0.36f, false, ShotKind::CoastalBank,  600},
+        {"Picos de Europa — Covadonga",   43.26500, -4.96000, 140.0, 420.0,  92.0,  9.4f,  24.0f, -22.0f, -13.0f, -18.0f, 0.32f, 0.38f, false, ShotKind::CliffBank,    600},
+        {"Rias Baixas — Galicia",         42.24000, -8.72000, 310.0, 340.0,  90.0, 10.5f, -12.0f,  12.0f,  -7.0f,  -9.0f, 0.42f, 0.88f, true,  ShotKind::WaterWaves,   600},
+        {"Segovia — Castilla y Leon",     40.94800, -4.11800,  45.0, 400.0,  92.0,  9.8f,  22.0f, -18.0f, -14.0f, -19.0f, 0.28f, 0.32f, false, ShotKind::CoastalBank,  600},
     };
-    const bool is_nspain = (cfg_.promo_clip == "northern_spain_10");
-    const Shot037 *shots = is_nspain ? kShotsNSpain : kShots037;
-    const size_t n_shots = is_nspain ? std::size(kShotsNSpain) : std::size(kShots037);
-    // This promo showcases live regional weather. Remove the
-    // autotest time-of-day defaults and keep the July 2026
-    // simulation clock and dynamic atmosphere in control.
+    const Shot037 *shots = kShotsNSpain;
+    const size_t n_shots = std::size(kShotsNSpain);
+    const AirportInfo *es_ap = pack_.find_airport("LESU");
+    if (!es_ap) es_ap = pack_.find_airport("ES-0205");
+    // Preserve July 2026 simulation clock & emergent Dynamic climate across every beat.
     cfg_.season_override = -1; tod_slot_ = -1; wx_advance_ = 0.28f;
     reg_atmo_.set_manual_weather_override(false);
     reg_atmo_.set_season(-1);
@@ -699,54 +1202,164 @@ if (weather_overhead_capture_) {
     show_diagnostics_ = false;
     auto &st = ac_hud_.state();
     for (size_t si = 0; si < n_shots; ++si) {
-        Shot037 timed_shot = shots[si];
+        Shot037 shot = shots[si];
         if (cfg_.promo_seconds > 0) {
             const int start = (si * cfg_.promo_seconds * kVideoFps) / n_shots;
             const int end = ((si + 1) * cfg_.promo_seconds * kVideoFps) / n_shots;
-            timed_shot.frames = end - start;
+            shot.frames = end - start;
         }
-        const Shot037 &shot = timed_shot;
-        if (!pack_.find_region_at(shot.lat, shot.lon)) {
+        double shot_lat = shot.lat, shot_lon = shot.lon, shot_hdg = shot.heading;
+        double rwy_elev_a = 0.0, rwy_elev_b = 0.0, rwy_len_m = 600.0;
+        if (shot.kind == ShotKind::StripLanding && es_ap) {
+            const double dn = (es_ap->rwy_lat_b - es_ap->rwy_lat_a) * 111132.0;
+            const double de = (es_ap->rwy_lon_b - es_ap->rwy_lon_a) * 111320.0 * std::cos(es_ap->lat * DEG2RAD_D);
+            shot_hdg = std::fmod(std::atan2(de, dn) * RAD2DEG_D + 360.0, 360.0);
+            rwy_len_m = std::max(300.0, std::hypot(de, dn));
+            rwy_elev_a = es_ap->rwy_elev_a;
+            rwy_elev_b = es_ap->rwy_elev_b;
+            double mlat = 111132.0, mlon = 82000.0;
+            nspain::meters_per_degree(es_ap->rwy_lat_a, mlat, mlon);
+            shot_lat = es_ap->rwy_lat_a + std::cos(shot_hdg * DEG2RAD_D) * 35.0 / mlat;
+            shot_lon = es_ap->rwy_lon_a + std::sin(shot_hdg * DEG2RAD_D) * 35.0 / mlon;
+        }
+        if (!pack_.find_region_at(shot_lat, shot_lon)) {
             std::fprintf(stderr, "[PROMO-037] No installed pack for %s (%.4f, %.4f)\n",
-                         shot.name, shot.lat, shot.lon);
+                         shot.name, shot_lat, shot_lon);
             return 1;
         }
         profiler_.set_scene(std::string(shot.name) + " warmup");
-        warm_scene(shot.lat, shot.lon, shot.agl, shot.heading, 450.0, true);
-        const double altitude = pack_.sample_elevation(shot.lat, shot.lon) + shot.agl;
+        warm_scene(shot_lat, shot_lon, shot.agl, shot_hdg, 450.0, true);
+        if (shot.kind == ShotKind::StripLanding && es_ap) {
+            prepare_airfield(*es_ap);
+        }
+        const double altitude = (shot.kind == ShotKind::StripLanding && es_ap)
+            ? (rwy_elev_a + shot.agl)
+            : (pack_.sample_elevation(shot_lat, shot_lon) + shot.agl);
+        auto smooth01 = [](double t) {
+            t = std::clamp(t, 0.0, 1.0);
+            return t * t * (3.0 - 2.0 * t);
+        };
+        bool touched_down = false;
         auto stage_shot = [&] {
+            touched_down = false;
+            wx_advance_ = shot.wx0;
+            reg_atmo_.update_field(sky_clouds_.atmo().sun_dir, sim_time_, true, wx_advance_);
             ac_hud_.systems().reset_to_running_default();
-            ac_hud_.reset_flight(shot.lat, shot.lon, altitude, shot.heading, 78.0, false);
+            st.wiper_mode = 0;
+            st.parking_brake = false;
+            ac_hud_.reset_flight(shot_lat, shot_lon, altitude, shot_hdg, shot.ias_kt, false);
             st.paused = false;
             st.view_mode = shot.cockpit ? 0 : 1;
-            if (shot.cockpit && !is_nspain) {
+            st.chase_dist_m = shot.chase_dist;
+            st.look_pitch_deg = shot.pitch0;
+            st.look_yaw_deg = shot.yaw0;
+            if (shot.kind == ShotKind::ApTurnWeather || shot.kind == ShotKind::PrefetchScan) {
                 ac_hud_.systems().set_avionics_master(true);
-                st.ap_hdg_deg = shot.heading;
-                st.ap_alt_ft = std::round((altitude * 3.28084 + 200.0) / 100.0) * 100.0;
+                st.ap_hdg_deg = shot_hdg;
+                st.ap_alt_ft = std::round((altitude * 3.28084 + (shot.kind == ShotKind::PrefetchScan ? 80.0 : 250.0)) / 100.0) * 100.0;
                 st.ap_hdg_hold = true;
+                st.ap_vs_hold = true;
+                st.ap_vs_fpm = (shot.kind == ShotKind::PrefetchScan) ? 150.0 : 350.0;
                 st.ap_alt_arm = true;
+                st.ap_alt_hold = false;
                 st.ap_master = true;
             } else {
                 st.ap_master = false;
             }
-            st.chase_dist_m = shot.chase_dist;
-            st.look_pitch_deg = shot.pitch0;
-            st.look_yaw_deg = shot.yaw0;
+            if (shot.kind == ShotKind::StripLanding) {
+                ac_hud_.systems().set_flaps_immediate_deg(20.0);
+                ac_hud_.systems().set_light_switch(1, true);
+                st.throttle = 0.14;
+            }
             sky_clouds_.reset_temporal_history();
         };
-        auto advance_shot = [&](int f) {
-            const float u = f / float(shot.frames - 1);
-            const float sm = u * u * (3.0f - 2.0f * u);
-            st.look_yaw_deg = std::lerp(shot.yaw0, shot.yaw1, sm);
-            st.look_pitch_deg = std::lerp(shot.pitch0, shot.pitch1, sm);
-            step_physics_frame(0.0, 0.02, 0.56, 0.0);
+        auto advance_shot = [&](int f, bool /*live_env*/) {
+            const float u = f / float(std::max(1, shot.frames - 1));
+            const float sm = static_cast<float>(smooth01(u));
+            wx_advance_ = std::lerp(shot.wx0, shot.wx1, sm);
+            double roll_c = 0.0, pitch_c = 0.02, thr = 0.58, brk = 0.0;
+            if (shot.kind == ShotKind::CliffBank) {
+                roll_c = -0.34 * std::sin(2.0 * PI_D * u);
+                pitch_c = 0.03;
+                thr = 0.64;
+                st.look_yaw_deg = std::lerp(shot.yaw0, shot.yaw1, sm);
+                st.look_pitch_deg = std::lerp(shot.pitch0, shot.pitch1, sm);
+            } else if (shot.kind == ShotKind::CoastalBank) {
+                roll_c = (si % 2 == 0 ? -0.26 : 0.24) * std::sin(PI_D * u);
+                pitch_c = 0.04;
+                thr = 0.62;
+                st.look_yaw_deg = std::lerp(shot.yaw0, shot.yaw1, sm);
+                st.look_pitch_deg = std::lerp(shot.pitch0, shot.pitch1, sm);
+            } else if (shot.kind == ShotKind::WaterWaves) {
+                roll_c = 0.20 * std::sin(PI_D * u);
+                pitch_c = 0.01;
+                thr = 0.60;
+                st.look_yaw_deg = std::lerp(shot.yaw0, shot.yaw1, sm);
+                st.look_pitch_deg = std::lerp(shot.pitch0, shot.pitch1, sm);
+            } else if (shot.kind == ShotKind::PrefetchScan) {
+                thr = 0.78;
+                if (f == shot.frames / 4) {
+                    st.ap_hdg_deg = std::fmod(shot_hdg + 28.0, 360.0);
+                }
+                if (ac_hud_.last_air().precipitation_mm_hr > 0.05f) {
+                    st.wiper_mode = 3;
+                }
+                if (u < 0.34f) {
+                    const float p = static_cast<float>(smooth01(u / 0.34));
+                    st.look_yaw_deg = std::lerp(-6.0f, 4.0f, p);
+                    st.look_pitch_deg = std::lerp(-20.0f, -22.0f, p);
+                } else if (u < 0.54f) {
+                    const float p = static_cast<float>(smooth01((u - 0.34) / 0.20));
+                    st.look_yaw_deg = std::lerp(4.0f, -2.0f, p);
+                    st.look_pitch_deg = std::lerp(-22.0f, -6.0f, p);
+                } else {
+                    const float p = static_cast<float>(smooth01((u - 0.54) / 0.46));
+                    st.look_yaw_deg = std::lerp(-2.0f, 12.0f, p);
+                    st.look_pitch_deg = std::lerp(-6.0f, -7.5f, p);
+                }
+            } else if (shot.kind == ShotKind::ApTurnWeather) {
+                thr = st.ap_alt_hold ? 0.66 : 0.78;
+                if (f == shot.frames / 6) {
+                    st.ap_hdg_deg = std::fmod(shot_hdg + 36.0, 360.0);
+                }
+                if (ac_hud_.last_air().precipitation_mm_hr > 0.05f) {
+                    st.wiper_mode = 3;
+                }
+                st.look_yaw_deg = std::lerp(shot.yaw0, shot.yaw1, sm);
+                st.look_pitch_deg = std::lerp(shot.pitch0, shot.pitch1, sm);
+            } else if (shot.kind == ShotKind::StripLanding && es_ap) {
+                const auto &fs = ac_hud_.jsb_state();
+                if (fs.on_ground) touched_down = true;
+                const double rwy_rad = shot_hdg * DEG2RAD_D;
+                const double rel_n = (fs.lat_deg - es_ap->rwy_lat_a) * 111132.0;
+                const double rel_e = (fs.lon_deg - es_ap->rwy_lon_a) * 111320.0 * std::cos(es_ap->rwy_lat_a * DEG2RAD_D);
+                const double along = rel_e * std::sin(rwy_rad) + rel_n * std::cos(rwy_rad);
+                const double hdg_err = std::remainder(shot_hdg - fs.heading_deg, 360.0);
+                if (!touched_down) {
+                    const double rwy_frac = std::clamp(along / rwy_len_m, 0.0, 1.0);
+                    const double rwy_msl = rwy_elev_a * (1.0 - rwy_frac) + rwy_elev_b * rwy_frac + 0.35;
+                    const double h_rwy = fs.alt_msl_m - rwy_msl;
+                    thr = (h_rwy < 5.0) ? 0.0 : 0.12;
+                    const double tgt_vsi = (h_rwy < 4.5) ? -0.60 : -2.20;
+                    pitch_c = std::clamp((tgt_vsi - fs.vsi_mps) * 0.14, -0.30, 0.45);
+                    roll_c = std::clamp(hdg_err * 0.03, -0.22, 0.22);
+                } else {
+                    thr = 0.0;
+                    brk = (fs.ground_speed_mps > 5.0) ? 0.60 : 0.95;
+                    pitch_c = 0.05;
+                    roll_c = std::clamp(hdg_err * 0.05, -0.25, 0.25);
+                }
+                st.look_yaw_deg = std::lerp(shot.yaw0, shot.yaw1, sm);
+                st.look_pitch_deg = std::lerp(shot.pitch0, shot.pitch1, sm);
+            }
+            step_physics_frame(roll_c, pitch_c, thr, brk);
         };
         stage_shot();
         scenic_preparing_ = true;
         const int rehearse_step = std::max(1, shot.frames / 8);
         for (int f = 0; f < shot.frames && !win_.should_close(); f += rehearse_step) {
             win_.poll_events();
-            advance_shot(f);
+            advance_shot(f, false);
             streamer_.flush_pending_sync(64, 0.18);
             capture_frame(rehearse_step * kFrameDt, false, 96);
         }
@@ -781,7 +1394,7 @@ if (weather_overhead_capture_) {
         const double capture_start_sim_s = sim_time_;
         for (int f = 0; f < shot.frames && !win_.should_close(); ++f) {
             win_.poll_events();
-            advance_shot(f);
+            advance_shot(f, true);
             const bool inside = shot.cockpit;
             const int shot_view = inside ? 0 : 1;
             if (st.view_mode != shot_view) {
@@ -1583,186 +2196,206 @@ if (weather_overhead_capture_) {
 } else if (cfg_.promo_clip == "aircraft_showcase") {
     const AirportInfo *es = pack_.find_airport("ES-0205");
     if (!es) { std::fprintf(stderr, "[PROMO-CLIP] ES-0205 missing\n"); return 1; }
-    cfg_.season_override = 1; // Midsummer July bright sunny Pyrenees weather
-    tod_slot_ = 2; // Crisp golden morning sun (shows every cockpit switch, bevel, & exterior aluminum seam!)
-    wx_advance_ = 0.14f;
-    reg_atmo_.set_season(1);
-    reg_atmo_.set_regime(WindRegime::PYRENEAN_THERMAL);
+    // Keep July 2026 bright summer morning daylight and emergent Dynamic climate across every beat.
+    cfg_.season_override = -1; tod_slot_ = -1; wx_advance_ = 0.22f;
+    reg_atmo_.set_manual_weather_override(false);
+    reg_atmo_.set_season(-1);
+    reg_atmo_.set_slot(-1.0f);
     show_diagnostics_ = false;
-
+    auto smooth01 = [](double t) {
+        t = std::clamp(t, 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    };
     const int vg_q = ac_hud_.graphics_settings().vegetation_detail == 0
         ? ((quality_ == 0) ? 0 : (quality_ == 1 ? 2 : 3))
         : std::clamp(ac_hud_.graphics_settings().vegetation_detail - 1, 0, 3);
+    auto &st = ac_hud_.state();
+    const double wx_start_s = sim_time_;
+
+    // Beat 1 (0..600, 10.0 s): Sunlit walkaround -> Fast cold-and-dark Rotax 912 ULS start on ES-0205 ramp
     transition_world(es->lat, es->lon);
     frontend_.open_airport(*es);
     vegetation_.prepare(pack_, *es, vg_q);
     const auto spot = frontend_.parking_spot();
     double mlat = 111132.0, mlon = 82000.0;
     nspain::meters_per_degree(spot.lat, mlat, mlon);
-    warm_scene(spot.lat, spot.lon, 25.0, spot.heading, 700.0);
+    warm_scene(spot.lat, spot.lon, 25.0, spot.heading, 700.0, true);
     frontend_.open_airport(*es);
     vegetation_.prepare(pack_, *es, vg_q);
     ac_hud_.systems().reset_cold_and_dark();
     ac_hud_.systems().set_fuel_selector(nspain::FUEL_SEL_OFF);
-
-    // Beat 1 (0..300, 5.0 s): Dark apron ground walkaround around parked aircraft
-    for (int f = 0; f < 300 && !win_.should_close(); ++f) {
+    for (int f = 0; f < 150 && !win_.should_close(); ++f) {
         win_.poll_events();
-        const double u = f / 299.0;
-        const double sm = u * u * (3.0 - 2.0 * u);
-        const double ang = std::lerp(-1.45, 0.85, sm);
-        const double rad = std::lerp(6.4, 3.6, sm);
+        const double sm = smooth01(f / 149.0);
+        const double ang = std::lerp(-1.25, 0.55, sm);
+        const double rad = std::lerp(5.2, 3.1, sm);
         const double wl = spot.lat + std::cos(ang) * rad / mlat;
         const double wn = spot.lon + std::sin(ang) * rad / mlon;
-        const double wa = pack_.sample_elevation(wl, wn) + 1.55;
+        const double wa = pack_.sample_elevation(wl, wn) + 1.50;
         const float yaw = static_cast<float>(std::fmod(std::atan2((spot.lon - wn) * mlon, (spot.lat - wl) * mlat) * RAD2DEG_D + 360.0, 360.0));
-        frontend_.set_demo_walk(wl, wn, wa, yaw, -6.5f, false);
+        frontend_.set_demo_walk(wl, wn, wa, yaw, -6.0f, false);
         save_sim_frame(false);
         AudioState silent{}; silent.paused = false; silent.in_cockpit = false; silent.master_volume = 0.40f;
         silent.wind_speed_mps = 3.2f;
         audio_timeline.push_back(silent);
     }
-
-    // Beat 2 (300..1200, 15.0 s): Black cold-and-dark cockpit -> power up -> Rotax/piston start
     frontend_.board(ac_hud_, 14.0);
     ac_hud_.systems().reset_cold_and_dark();
     ac_hud_.systems().set_fuel_selector(nspain::FUEL_SEL_OFF);
-    auto &st = ac_hud_.state();
     st.paused = false; st.view_mode = 0; st.throttle = 0.0; st.mixture = 0.0; st.parking_brake = true;
     sky_clouds_.reset_temporal_history();
-    for (int f = 0; f < 900 && !win_.should_close(); ++f) {
+    for (int f = 0; f < 450 && !win_.should_close(); ++f) {
         win_.poll_events();
-        if (f == 80)  ac_hud_.systems().set_fuel_selector(nspain::FUEL_SEL_BOTH);
-        if (f == 135) ac_hud_.systems().set_master_battery(true);
-        if (f == 185) { ac_hud_.systems().set_light_switch(4, true); ac_hud_.systems().set_light_switch(0, true); ac_hud_.systems().set_light_switch(2, true); }
-        if (f == 240) { ac_hud_.systems().set_master_alternator(true); ac_hud_.systems().set_avionics_master(true); }
-        if (f == 300) {
-            st.mixture = 1.0;
-            ac_hud_.systems().set_choke(true);
-            ac_hud_.systems().actuate_primer();
-            ac_hud_.systems().actuate_primer();
-        }
-        if (f == 350) st.throttle = 0.16;
-        if (f == 380) {
-            ac_hud_.systems().set_ignition_circuit(true, true);
-            ac_hud_.systems().set_ignition_circuit(false, true);
-            ac_hud_.systems().set_magnetos(3);
-        }
-        if (f >= 415 && f < 510) {
-            ac_hud_.systems().set_starter_switch(true);
-            ac_hud_.systems().set_magnetos(4);
-        }
-        if (f == 510) {
-            ac_hud_.systems().set_starter_switch(false);
-            ac_hud_.systems().set_magnetos(3);
-        }
-        if (f == 630) ac_hud_.systems().set_choke(false);
-        const double u1 = std::clamp(f / 400.0, 0.0, 1.0);
-        const double u2 = std::clamp((f - 420.0) / 479.0, 0.0, 1.0);
-        const double sm1 = u1 * u1 * (3.0 - 2.0 * u1);
-        const double sm2 = u2 * u2 * (3.0 - 2.0 * u2);
-        st.look_yaw_deg = static_cast<float>(std::lerp(6.0, 0.0, sm1) + std::lerp(0.0, -14.0, sm2));
-        st.look_pitch_deg = static_cast<float>(std::lerp(-13.5, -14.5, sm1) + std::lerp(0.0, 2.0, sm2));
+        if (f == 15)  { ac_hud_.systems().set_fuel_selector(nspain::FUEL_SEL_BOTH); ac_hud_.systems().set_master_battery(true); }
+        if (f == 45)  { ac_hud_.systems().set_master_alternator(true); ac_hud_.systems().set_avionics_master(true); ac_hud_.systems().set_light_switch(0, true); ac_hud_.systems().set_light_switch(2, true); }
+        if (f == 80)  { st.mixture = 1.0; ac_hud_.systems().set_choke(true); ac_hud_.systems().actuate_primer(); st.throttle = 0.16; ac_hud_.systems().set_ignition_circuit(true, true); ac_hud_.systems().set_ignition_circuit(false, true); ac_hud_.systems().set_magnetos(3); }
+        if (f >= 115 && f < 195) { ac_hud_.systems().set_starter_switch(true); ac_hud_.systems().set_magnetos(4); }
+        if (f == 195) { ac_hud_.systems().set_starter_switch(false); ac_hud_.systems().set_magnetos(3); }
+        if (f == 270) ac_hud_.systems().set_choke(false);
+        if (f == 310) st.throttle = 0.38;
+        const double sm = smooth01(f / 449.0);
+        st.look_yaw_deg = static_cast<float>(std::lerp(2.0, -19.0, sm));
+        st.look_pitch_deg = static_cast<float>(std::lerp(-16.0, -11.5, sm));
         step_physics_frame(0.0, 0.0, st.throttle, 1.0);
         save_sim_frame(false);
         push_audio(true);
     }
 
-    // Beat 3 (1200..1740, 9.0 s): Ground systems & Glass Avionics/AP checks (mag drop, breaker fault/reset, AP/HDG/ALT modes, flaps & lights)
-    for (int f = 0; f < 540 && !win_.should_close(); ++f) {
-        win_.poll_events();
-        if (f == 20)  st.throttle = 0.56;
-        if (f == 90)  { ac_hud_.systems().set_ignition_circuit(true, false); ac_hud_.systems().set_magnetos(1); }
-        if (f == 150) { ac_hud_.systems().set_ignition_circuit(true, true); ac_hud_.systems().set_magnetos(3); }
-        if (f == 180) { ac_hud_.systems().set_ignition_circuit(false, false); ac_hud_.systems().set_magnetos(2); }
-        if (f == 240) { ac_hud_.systems().set_ignition_circuit(false, true); ac_hud_.systems().set_magnetos(3); }
-        if (f == 275) {
-            st.ap_hdg_hold = true;
-            st.ap_alt_arm = true;
-            st.ap_hdg_deg = 240.0;
-            st.ap_alt_ft = 4500.0;
-            ac_hud_.systems().set_xpdr_mode(3);
-            ac_hud_.systems().set_xpdr_vfr_7000();
-        }
-        if (f == 325) {
-            ac_hud_.systems().trip_breaker(nspain::CB_INST_LIGHTS);
-            ac_hud_.systems().trip_breaker(nspain::CB_AVIONICS_BUS_1);
-        }
-        if (f == 395) {
-            ac_hud_.systems().set_breaker_pulled(nspain::CB_INST_LIGHTS, false);
-            ac_hud_.systems().set_breaker_pulled(nspain::CB_AVIONICS_BUS_1, false);
-        }
-        if (f == 430) {
-            st.throttle = 0.20;
-            ac_hud_.systems().set_flaps_target_deg(25.0);
-            ac_hud_.systems().set_light_switch(1, true);
-            ac_hud_.systems().set_light_switch(3, true);
-        }
-        if (f == 495) ac_hud_.systems().set_flaps_target_deg(15.0);
-        const double u = f / 539.0;
-        const double sm = u * u * (3.0 - 2.0 * u);
-        // Pan cleanly across center Glass Avionics/AP stack & right Rotax gauges/VOLT/GEN/FUSES
-        const double pan_u = (u < 0.55) ? (u / 0.55) : (1.0 - (u - 0.55) / 0.45);
-        st.look_yaw_deg = static_cast<float>(std::lerp(-2.0, -18.0, pan_u * pan_u * (3.0 - 2.0 * pan_u)));
-        st.look_pitch_deg = static_cast<float>(std::lerp(-13.5, -11.5, std::sin(PI_D * sm)));
-        step_physics_frame(0.0, 0.0, st.throttle, 1.0);
-        save_sim_frame(false);
-        push_audio(true);
-    }
-
-    // Close ground exterior orbit (1740..2250, 8.5 s): control surfaces, flaps, lights & prop blur
-    st.view_mode = 1;
-    st.chase_dist_m = 7.4f;
-    sky_clouds_.reset_temporal_history();
-    for (int f = 0; f < 510 && !win_.should_close(); ++f) {
-        win_.poll_events();
-        const double u = f / 509.0;
-        const double sm = u * u * (3.0 - 2.0 * u);
-        if (f == 120) ac_hud_.systems().set_flaps_target_deg(35.0);
-        if (f == 300) ac_hud_.systems().set_flaps_target_deg(15.0);
-        const double ail_c = 0.75 * std::sin(2.0 * PI_D * u * 2.0);
-        const double elv_c = 0.55 * std::cos(2.0 * PI_D * u * 2.0);
-        st.look_yaw_deg = static_cast<float>(std::lerp(-35.0, 145.0, sm));
-        st.look_pitch_deg = static_cast<float>(std::lerp(-11.0, -5.0, sm));
-        step_physics_frame(ail_c, elv_c, 0.24, 1.0);
-        save_sim_frame(false);
-        push_audio(false);
-    }
-
-    // Beat 4 (2250..3000, 12.5 s): Line up, takeoff roll down ES-0205 & brief valley climbout
+    // Beat 2 (600..1200, 10.0 s): Clear walkaround restraints, ES-0205 takeoff roll -> climbing valley turn
+    ac_hud_.clear_owned_restraints();
     streamer_.invalidate_shadows();
     const double dn1 = (es->rwy_lat_b - es->rwy_lat_a) * 111132.0;
     const double de1 = (es->rwy_lon_b - es->rwy_lon_a) * 111320.0 * std::cos(es->lat * DEG2RAD_D);
     const double es_hdg = std::fmod(std::atan2(de1, dn1) * RAD2DEG_D + 360.0, 360.0);
-    warm_scene(es->rwy_lat_a, es->rwy_lon_a, 60.0, es_hdg, 900.0);
+    warm_scene(es->rwy_lat_a, es->rwy_lon_a, 140.0, es_hdg, 900.0, true);
+    prepare_airfield(*es);
     ac_hud_.systems().reset_to_running_default();
     ac_hud_.systems().set_flaps_immediate_deg(10.0);
     ac_hud_.systems().set_light_switch(1, true);
     ac_hud_.systems().set_light_switch(2, true);
     ac_hud_.systems().set_light_switch(3, true);
-    st.parking_brake = false;
-    ac_hud_.reset_flight(es->rwy_lat_a, es->rwy_lon_a, es->rwy_elev_a + 1.5, es_hdg, 56.0, true);
+    ac_hud_.reset_flight(es->rwy_lat_a, es->rwy_lon_a, es->rwy_elev_a + 1.5, es_hdg, 32.0, true);
     st.paused = false; st.parking_brake = false; st.view_mode = 0; st.throttle = 1.0;
     sky_clouds_.reset_temporal_history();
-    for (int f = 0; f < 750 && !win_.should_close(); ++f) {
+    for (int f = 0; f < 600 && !win_.should_close(); ++f) {
         win_.poll_events();
         const auto &fs = ac_hud_.jsb_state();
-        if (!fs.on_ground && fs.agl_m > 38.0) ac_hud_.systems().set_flaps_target_deg(0.0);
-        const double pcmd = (fs.ias_kt >= 50.0) ? 0.88 : 0.0;
-        if (f == 270) { st.view_mode = 1; st.chase_dist_m = 10.5f; sky_clouds_.reset_temporal_history(); }
+        if (f == 210) { st.view_mode = 1; st.chase_dist_m = 9.0f; sky_clouds_.reset_temporal_history(); }
+        if (f == 300 || (!fs.on_ground && fs.agl_m > 40.0)) ac_hud_.systems().set_flaps_target_deg(0.0);
+        const double hdg_err = std::remainder(es_hdg - fs.heading_deg, 360.0);
+        const double rcmd = fs.on_ground ? std::clamp(hdg_err * 0.04, -0.25, 0.25) : 0.0;
+        const double pcmd = (fs.ias_kt >= 48.0) ? (fs.agl_m > 120.0 ? 0.35 : 0.72) : 0.0;
         if (st.view_mode == 0) {
             st.look_yaw_deg = 0.0f;
-            st.look_pitch_deg = -7.0f;
+            st.look_pitch_deg = -7.5f;
         } else {
-            const double u = (f - 270) / 479.0;
-            const double sm = u * u * (3.0 - 2.0 * u);
-            st.look_yaw_deg = static_cast<float>(std::lerp(-24.0, 32.0, sm));
-            st.look_pitch_deg = static_cast<float>(std::lerp(-10.0, -6.0, sm));
+            const double sm = smooth01((f - 210) / 389.0);
+            st.look_yaw_deg = static_cast<float>(std::lerp(-28.0, 42.0, sm));
+            st.look_pitch_deg = static_cast<float>(std::lerp(-14.0, -9.0, sm));
         }
-        step_physics_frame(0.0, pcmd, 1.0, 0.0);
+        step_physics_frame(rcmd, pcmd, 1.0, 0.0);
         save_sim_frame(false);
         push_audio(st.view_mode == 0);
     }
+
+    // Beat 3 (1200..1800, 10.0 s): In-flight AvionicsStack Glass GPS, 2-Axis AP turn & live bus breaker recovery
+    const double mid_lat = 42.3850, mid_lon = 1.8600, mid_hdg = 248.0;
+    warm_scene(mid_lat, mid_lon, 650.0, mid_hdg, 900.0, true);
+    ac_hud_.systems().reset_to_running_default();
+    ac_hud_.systems().set_flaps_immediate_deg(0.0);
+    ac_hud_.systems().set_avionics_master(true);
+    ac_hud_.systems().set_xpdr_mode(3);
+    ac_hud_.systems().set_xpdr_vfr_7000();
+    const double mid_alt = pack_.sample_elevation(mid_lat, mid_lon) + 650.0;
+    ac_hud_.reset_flight(mid_lat, mid_lon, mid_alt, mid_hdg, 112.0, false);
+    st.paused = false; st.view_mode = 0; st.throttle = 0.78;
+    st.ap_hdg_deg = mid_hdg;
+    st.ap_alt_ft = std::round((mid_alt * 3.28084 + 250.0) / 100.0) * 100.0;
+    st.ap_hdg_hold = true; st.ap_vs_hold = true; st.ap_vs_fpm = 300.0; st.ap_alt_arm = true; st.ap_master = true;
+    sky_clouds_.reset_temporal_history();
+    for (int f = 0; f < 600 && !win_.should_close(); ++f) {
+        win_.poll_events();
+        if (f == 60)  st.ap_hdg_deg = std::fmod(mid_hdg + 45.0, 360.0);
+        if (f == 220) ac_hud_.systems().trip_breaker(nspain::CB_INST_LIGHTS);
+        if (f == 360) ac_hud_.systems().set_breaker_pulled(nspain::CB_INST_LIGHTS, false);
+        const double sm = smooth01(f / 599.0);
+        st.look_yaw_deg = static_cast<float>(std::lerp(-20.0, -7.0, sm));
+        st.look_pitch_deg = static_cast<float>(std::lerp(-14.0, -8.5, sm));
+        step_physics_frame(0.0, 0.0, 0.76, 0.0);
+        save_sim_frame(false);
+        push_audio(true);
+    }
+
+    // Beat 4 (1800..2400, 10.0 s): Mont-rebei high canyon 45 deg/s S-roll agility -> 360 deg bubble canopy view
+    st.ap_master = false;
+    const double cr_lat = 42.08400, cr_lon = 0.68200, cr_hdg = 12.0;
+    warm_scene(cr_lat, cr_lon, 360.0, cr_hdg, 900.0, true);
+    ac_hud_.systems().reset_to_running_default();
+    ac_hud_.systems().set_avionics_master(true);
+    ac_hud_.reset_flight(cr_lat, cr_lon, pack_.sample_elevation(cr_lat, cr_lon) + 360.0, cr_hdg, 110.0, false);
+    st.paused = false; st.view_mode = 1; st.chase_dist_m = 8.8f; st.throttle = 0.82;
+    sky_clouds_.reset_temporal_history();
+    for (int f = 0; f < 600 && !win_.should_close(); ++f) {
+        win_.poll_events();
+        if (f == 300) {
+            st.view_mode = 0;
+            wx_advance_ = 0.86f;
+            sky_clouds_.reset_temporal_history();
+        }
+        double roll_c = 0.0;
+        if (f < 300) {
+            const double u = f / 299.0;
+            roll_c = 0.58 * std::sin(2.0 * PI_D * u);
+            const double sm = smooth01(u);
+            st.look_yaw_deg = static_cast<float>(std::lerp(-34.0, 36.0, sm));
+            st.look_pitch_deg = static_cast<float>(std::lerp(-14.0, -8.0, sm));
+        } else {
+            const double sm = smooth01((f - 300) / 299.0);
+            roll_c = -0.24 * std::sin(PI_D * ((f - 300) / 299.0));
+            st.look_yaw_deg = static_cast<float>(std::lerp(-8.0, 46.0, sm));
+            st.look_pitch_deg = static_cast<float>(std::lerp(-4.0, 8.0, sm));
+        }
+        step_physics_frame(roll_c, 0.02, 0.82, 0.0);
+        save_sim_frame(false);
+        push_audio(st.view_mode == 0);
+    }
+
+    // Beat 5 (2400..3000, 10.0 s): 118 kt coastal cruise & live rain-filmed canopy over Roses Bay (460 m AGL)
+    const double co_lat = 42.25500, co_lon = 3.23500, co_hdg = 225.0;
+    warm_scene(co_lat, co_lon, 460.0, co_hdg, 1100.0, true);
+    ac_hud_.systems().reset_to_running_default();
+    ac_hud_.systems().set_flaps_immediate_deg(0.0);
+    ac_hud_.systems().set_avionics_master(true);
+    ac_hud_.systems().set_light_switch(2, true);
+    ac_hud_.systems().set_light_switch(3, true);
+    ac_hud_.reset_flight(co_lat, co_lon, pack_.sample_elevation(co_lat, co_lon) + 460.0, co_hdg, 118.0, false);
+    st.paused = false; st.view_mode = 1; st.chase_dist_m = 9.2f; st.throttle = 0.88;
+    wx_advance_ = 0.38f;
+    sky_clouds_.reset_temporal_history();
+    for (int f = 0; f < 600 && !win_.should_close(); ++f) {
+        win_.poll_events();
+        const double u = f / 599.0;
+        wx_advance_ = static_cast<float>(std::lerp(0.38, 0.94, smooth01(u)));
+        if (f == 300) {
+            st.view_mode = 0;
+            sky_clouds_.reset_temporal_history();
+        }
+        double roll_c = -0.22 * std::sin(2.0 * PI_D * u);
+        if (f < 300) {
+            const double sm = smooth01(f / 299.0);
+            st.look_yaw_deg = static_cast<float>(std::lerp(30.0, -28.0, sm));
+            st.look_pitch_deg = static_cast<float>(std::lerp(-14.0, -9.0, sm));
+        } else {
+            const double sm = smooth01((f - 300) / 299.0);
+            st.look_yaw_deg = static_cast<float>(std::lerp(-10.0, 22.0, sm));
+            st.look_pitch_deg = static_cast<float>(std::lerp(-6.0, -10.0, sm));
+        }
+        step_physics_frame(roll_c, 0.01, 0.88, 0.0);
+        save_sim_frame(false);
+        push_audio(st.view_mode == 0);
+    }
+    std::printf("[PROMO-WX-WINDOW] location=ES-0205 / Pyrenees source=%s start_sim_s=%.3f end_sim_s=%.3f frames=%d\n",
+                weather_source_label(reg_atmo_.model_source()), wx_start_s, sim_time_, video_frame);
     std::printf("[PROMO-AIRCRAFT] aircraft_showcase | Dynamic weather=%s frames=%d\n",
                 weather_source_label(reg_atmo_.model_source()), video_frame);
 } else {

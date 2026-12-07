@@ -7,9 +7,9 @@ All shaders in `sim_engine/shaders/` target OpenGL 4.6 (`#version 460 core`).
 - **Terrain:** `cdlod_terrain.vert`, `cdlod_terrain.frag`
 - **Baked & instanced cities/buildings:** `city_baked.vert`, `city_baked.frag`, `city_baked_far.frag`, `building.vert`, `building.frag`, `bldg_lod1.vert`, `bldg_lod1.frag`, `bldg_shadow.vert`, `bldg_shadow.frag`, `landmark.vert`, `landmark.frag`
 - **Roads & runways:** `road.vert`, `road.frag`, `runway.vert`, `runway.frag`
-- **Vegetation:** `airfield_trees.vert`, `airfield_trees.frag`, `trees_3d.vert`, `trees_3d.frag`
+- **Vegetation & ground:** `airfield_trees.vert`, `airfield_trees.frag`, `trees_3d.vert`, `trees_3d.frag`, `trees_3d_shadow.vert`, `trees_3d_shadow.frag`, `grass_scatter.comp`, `grass_3d.vert`, `grass_3d.frag`
 - **Aircraft & cockpit FX:** `aircraft.vert`, `aircraft.frag` (dispatches to `aircraft_common.glsl`, `aircraft_ssr.glsl`, `aircraft_rain.glsl`, `aircraft_interior.glsl`), `windshield_rain_sim.frag`
-- **Include support:** `sim_engine/src/gl_loader.cpp` expands relative `#include "file.glsl"` directives (max depth 8) at shader load time; keep `#version 460 core` and uniform/interface declarations in the root `.frag`/`.vert` before `#include`s.
+- **Include support:** `sim_engine/src/gl_loader.cpp` expands relative `#include "file.glsl"` directives (max depth 8) at shader load time (`sun_shadow.glsl`, `aircraft_*.glsl`); keep `#version 460 core` and uniform/interface declarations in the root `.frag`/`.vert` before `#include`s.
 - **Traffic & precipitation:** `living_traffic.vert`, `living_traffic.frag`, `traffic.vert`, `traffic.frag`, `precip.vert`, `precip.frag`
 - **Sky, clouds, reflections & post:** `sky.frag`, `clouds_qres.frag`, `env_reflect.frag`, `post_tonemap.frag`, `cull_instances.comp`
 - **Frontend & HUD:** `fullscreen.vert`, `frontend.frag`, `hud.vert`, `hud.frag`

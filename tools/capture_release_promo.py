@@ -69,7 +69,7 @@ def record(args):
             encoder = subprocess.Popen(encode_command, stdin=subprocess.PIPE, stderr=enc_log)
             for n in range(frame_count):
                 path = frames / f"frame_{n:05d}.ppm"
-                data = wait_for_frame(path, simulator, timeout=600 if n == 0 else 90)
+                data = wait_for_frame(path, simulator, timeout=600 if n == 0 else (300 if n % 600 == 0 else 120))
                 encoder.stdin.write(data)
                 if n in still_frames:
                     Image.frombytes("RGB", (WIDTH, HEIGHT), data[len(HEADER):]).save(out / f"still-{n:04d}.png")
@@ -94,14 +94,29 @@ def record(args):
             if simulator.poll() is None:
                 simulator.terminate()
                 simulator.wait()
-            if encoder is not None and encoder.poll() is None:
-                encoder.terminate()
-                encoder.wait()
+            if encoder is not None:
+                try:
+                    if encoder.stdin and not encoder.stdin.closed:
+                        encoder.stdin.close()
+                except OSError:
+                    pass
+                if encoder.poll() is None:
+                    encoder.wait()
     log = scene_log.read_text(encoding="utf-8", errors="replace")
-    if args.clip in ("release_037", "northern_spain_10"):
-        wx_frames = sum(int(m.group(1)) for m in re.finditer(r"source=Dynamic climate .* frames=(\d+)", log))
+    if args.clip in ("release_037", "northern_spain_10", "aircraft_showcase"):
+        wx_pat = (
+            r"source=Dynamic climate .* frames=(\d+)"
+            if args.clip != "release_037"
+            else r"\[PROMO-WX-WINDOW\].*source=(?:Dynamic climate|Manual weather).*frames=(\d+)"
+        )
+        wx_frames = sum(int(m.group(1)) for m in re.finditer(wx_pat, log))
+        if args.clip == "release_037":
+            wx_frames += sum(
+                int(m.group(1))
+                for m in re.finditer(r"\[PROMO-TIMELAPSE\].*source=Dynamic climate.*\bx\s*(\d+)\)", log)
+            )
         if wx_frames != frame_count:
-            raise RuntimeError(f"Expected {frame_count} Dynamic weather frames in {scene_log}, got {wx_frames}")
+            raise RuntimeError(f"Expected {frame_count} attributed weather frames in {scene_log}, got {wx_frames}")
     print(f"Recorded {intermediate} with separate native stereo audio", flush=True)
 
 

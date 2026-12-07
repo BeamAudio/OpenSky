@@ -2217,10 +2217,11 @@ void RegionalAtmosphere::sync_local_refinement_boundary() {
 bool RegionalAtmosphere::advance_weather_with_refinement(
     float dt, const Vec3 &sun, const WeatherSnapshot &forcing,
     const std::atomic<bool> *stop_requested) {
-    const float step_limit = map_export_step_sec_ > 0.0f ? map_export_step_sec_ : 0.35f;
+    const float step_limit = map_export_step_sec_ > 0.0f ? map_export_step_sec_
+                           : (timelapse_step_sec_ > 0.0f ? 6.0f : 0.35f);
     if (!solver_.step(dt, sun, forcing, stop_requested, step_limit)) return false;
     if (stop_requested && stop_requested->load(std::memory_order_acquire)) return false;
-    if (step_limit > 0.35f || local_solver_.weather_grid_.empty()) return true;
+    if (map_export_step_sec_ > 0.35f || local_solver_.weather_grid_.empty()) return true;
     sync_local_refinement_boundary();
     return local_solver_.step(dt, sun, forcing, stop_requested, step_limit);
 }
@@ -3372,7 +3373,7 @@ void RegionalAtmosphere::update_field(const Vec3 &observer_sun, double sim_time_
         latch_weather();
         upload_field(sim_time_sec);
     }
-    if (!force && !dirty_ && (sim_time_sec - last_update_t_) < 0.25 && active_weather_init_) {
+    if (!force && !dirty_ && timelapse_step_sec_ <= 0.0f && (sim_time_sec - last_update_t_) < 0.25 && active_weather_init_) {
         upload_field(sim_time_sec);
         return;
     }
@@ -3539,10 +3540,16 @@ void RegionalAtmosphere::update_field(const Vec3 &observer_sun, double sim_time_
     }
 
     int steps = 0;
-    const int substeps = map_export_step_sec_ > 0.0f
-        ? std::max(1, static_cast<int>(std::lround(map_export_step_sec_ / kDemoSolveSubstepSec))) : 1;
-    const double solve_step = map_export_step_sec_ > 0.0f ? kDemoSolveSubstepSec : 0.25;
+    int substeps = 1;
+    double solve_step = 0.25;
     if (map_export_step_sec_ > 0.0f) {
+        substeps = std::max(1, static_cast<int>(std::lround(map_export_step_sec_ / kDemoSolveSubstepSec)));
+        solve_step = kDemoSolveSubstepSec;
+        steps = sim_time_sec > weather_model_time_ ? 1 : 0;
+        weather_model_time_ = sim_time_sec;
+    } else if (timelapse_step_sec_ > 0.0f) {
+        substeps = std::max(1, static_cast<int>(std::ceil(timelapse_step_sec_ / 6.0f)));
+        solve_step = static_cast<double>(timelapse_step_sec_) / static_cast<double>(substeps);
         steps = sim_time_sec > weather_model_time_ ? 1 : 0;
         weather_model_time_ = sim_time_sec;
     } else if (weather_model_time_ < 0.0) weather_model_time_ = sim_time_sec;

@@ -103,7 +103,7 @@ public:
     void cancel_road_stream();
     void set_anisotropy(int max_aniso);
 
-    // F3-only real-time 2048x2048 directional sun shadow map (zero cost on F1/F2).
+    // F2/F3 real-time directional sun shadow map (2048x2048 F2, 4096x4096 F3; zero cost on F1).
     void render_sun_shadow_map(
         double cam_east_m, double cam_north_m, double cam_alt_m,
         const Vec3 &cam_fwd_render, const AtmosphereState &atmo, int quality,
@@ -402,8 +402,9 @@ private:
     GLint u_bl1_atlas_mode_ = -1, u_bl1_material_end_ = -1;
     GLint u_bl1_vp_ = -1, u_bl1_cam_ = -1, u_bl1_sun_ = -1, u_bl1_cool_ = -1, u_bl1_warm_ = -1, u_bl1_hd_ = -1, u_bl1_alt_ = -1, u_bl1_is_ = -1, u_bl1_ie_ = -1, u_bl1_fs_ = -1, u_bl1_fe_ = -1;
 
-    // F3-only 2048x2048 real-time sun shadow map
+    // F2/F3 real-time directional sun shadow map
     GLuint sun_sh_fbo_ = 0, sun_sh_tex_ = 0;
+    int sun_sh_res_ = 0;
     GLuint sh_city_prog_ = 0, sh_bldg_prog_ = 0, sh_simple_prog_ = 0;
     GLint u_shc_vp_ = -1, u_shc_cam_ = -1, u_shc_roff_ = -1, u_shc_rscl_ = -1;
     GLint u_shb_vp_ = -1, u_shb_cam_ = -1;

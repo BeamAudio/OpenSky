@@ -29,7 +29,8 @@ public:
     void update_and_render(
         const Mat4 &vp,
         double cam_east_m, double cam_north_m, double cam_alt_m,
-        const AtmosphereState &atmo, float time_sec, int quality
+        const AtmosphereState &atmo, float time_sec, int quality,
+        Vec2 wind_en_mps = {0.0f, 0.0f}
     );
 
     int active_aircraft() const { return active_aircraft_; }
@@ -54,7 +55,7 @@ public:
 
 private:
     enum class MeshKind : int { GA = 0, Airliner = 1, Cargo = 2, Ferry = 3, Boat = 4, Count = 5 };
-    enum class AirPhase : uint8_t { Parked = 0, Takeoff, Climb, Cruise, Approach, Rollout };
+    enum class AirPhase : uint8_t { Parked = 0, Taxi, Takeoff, Climb, Cruise, Base, Approach, Rollout };
 
     struct MeshRange {
         uint32_t first_index = 0;
@@ -78,7 +79,8 @@ private:
         double dest_a_lat = 0.0, dest_a_lon = 0.0, dest_a_elev = 0.0;
         double dest_b_lat = 0.0, dest_b_lon = 0.0, dest_b_elev = 0.0;
         double park_lat = 0.0, park_lon = 0.0, park_elev = 0.0, park_hdg_deg = 0.0;
-        double app_lat = 0.0, app_lon = 0.0; // 4.5 km final approach fix aligned to destination runway
+        double app_lat = 0.0, app_lon = 0.0; // Final approach fix aligned to active wind runway
+        double base_lat = 0.0, base_lon = 0.0; // Base leg entry fix (~45-90 deg turn onto final)
         double cruise_alt_m = 2200.0;
         double cruise_spd_mps = 60.0;
         // Live kinematic state (lat/lon/alt_m)
@@ -151,10 +153,11 @@ private:
 
     std::vector<EntityGpu> gpu_batches_[static_cast<int>(MeshKind::Count)];
     std::vector<EntityGpu> gpu_flat_;
+    Vec2 last_wind_en_{0.0f, 0.0f};
     float prev_t_ = -1.0f;
     int active_aircraft_ = 0;
     int active_ships_ = 0;
-    static constexpr int MAX_ENTITIES = 256;
+    static constexpr int MAX_ENTITIES = 384;
 };
 
 } // namespace nsim

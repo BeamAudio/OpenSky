@@ -238,6 +238,7 @@ void LivingTraffic::build_meshes() {
     mb.add_box(-5.42f, 2.08f, -0.10f, 0.10f, 0.10f, 0.12f, 5.0f); // Left strobe
     mb.add_box( 5.42f, 2.08f, -0.10f, 0.10f, 0.10f, 0.12f, 5.0f); // Right strobe
     mb.add_box( 0.00f, 1.20f, -3.55f, 0.22f, 0.18f, 0.14f, 6.0f); // Nose landing light
+    mb.add_box( 0.00f, 1.36f, -3.66f, 1.88f, 1.88f, 0.06f, 8.0f); // Spinning prop blur disc
     end_mesh(MeshKind::GA);
 
     // 1. Twinjet Airliner (~35 m wingspan, A320/B737 scale, landing gear grounded at Y=0)
@@ -247,6 +248,8 @@ void LivingTraffic::build_meshes() {
     mb.add_bow(0.0f, 3.8f,  14.5f,  19.5f, 3.2f, 3.0f, 0.0f);
     mb.add_box(0.0f, 4.0f, -15.6f, 3.2f, 1.0f, 2.2f, 2.0f); // Cockpit windscreen
     mb.add_swept_wings(2.6f, -1.5f, 35.8f, 5.8f, 1.7f, 6.5f, 0.62f, 0.0f);
+    mb.add_box(-18.0f, 4.1f,  5.0f, 0.18f, 2.2f, 1.4f, 1.0f); // Left winglet
+    mb.add_box( 18.0f, 4.1f,  5.0f, 0.18f, 2.2f, 1.4f, 1.0f); // Right winglet
     mb.add_box(-5.8f, 1.6f, -3.2f, 2.1f, 2.1f, 4.4f, 1.0f); // Left turbofan
     mb.add_box( 5.8f, 1.6f, -3.2f, 2.1f, 2.1f, 4.4f, 1.0f); // Right turbofan
     mb.add_box(0.0f, 8.2f,  15.6f, 0.55f, 7.6f, 5.4f, 1.0f); // Swept airline tail
@@ -262,22 +265,29 @@ void LivingTraffic::build_meshes() {
     mb.add_box(-17.9f, 3.0f,  5.3f, 0.28f, 0.24f, 0.30f, 5.0f); // Left strobe
     mb.add_box( 17.9f, 3.0f,  5.3f, 0.28f, 0.24f, 0.30f, 5.0f); // Right strobe
     mb.add_box(  0.0f, 2.2f, -18.5f, 0.65f, 0.50f, 0.40f, 6.0f); // Nose landing light
+    // High-altitude twin condensation contrails (activated above ~4,800 m via part=9)
+    mb.add_box(-5.8f, 1.6f, 92.0f, 4.4f, 1.4f, 170.0f, 9.0f);
+    mb.add_box( 5.8f, 1.6f, 92.0f, 4.4f, 1.4f, 170.0f, 9.0f);
     end_mesh(MeshKind::Airliner);
 
     // 2. Container / Cargo Ship (~175 m long, sits at water surface Y = 0)
     begin_mesh(MeshKind::Cargo);
     mb.add_box(0.0f,  4.2f,   4.0f, 26.0f,  9.5f, 134.0f, 0.0f); // Main hull
     mb.add_bow(0.0f,  4.8f, -63.0f, -92.0f, 26.0f, 10.2f, 0.0f); // Pointed bow
-    mb.add_box(0.0f, 13.0f, -12.0f, 22.0f,  8.5f,  88.0f, 1.0f); // Stacked cargo containers
-    mb.add_box(0.0f, 18.0f,  50.0f, 22.0f, 18.0f,  16.0f, 0.0f); // Aft bridge tower
-    mb.add_box(0.0f, 23.5f,  43.0f, 20.0f,  3.0f,   4.0f, 2.0f); // Bridge windows
-    mb.add_box(0.0f, 27.5f,  54.0f,  5.5f,  6.5f,   7.5f, 1.0f); // Funnel
+    mb.add_box(0.0f,  9.5f, -66.0f, 24.0f,  2.2f,  8.0f, 1.0f);  // Forecastle breakwater
+    mb.add_box(0.0f, 12.8f, -42.0f, 21.5f,  7.8f, 24.0f, 1.0f);  // Forward TEU stack
+    mb.add_box(0.0f, 13.6f, -12.0f, 22.0f,  9.2f, 26.0f, 0.0f);  // Mid TEU stack (contrast bay)
+    mb.add_box(0.0f, 12.4f,  18.0f, 21.5f,  7.2f, 24.0f, 1.0f);  // Aft TEU stack
+    mb.add_box(0.0f, 18.0f,  50.0f, 22.0f, 18.0f, 16.0f, 0.0f);  // Aft bridge tower
+    mb.add_box(0.0f, 22.5f,  46.0f, 27.0f,  2.2f,  6.0f, 0.0f);  // Navigation bridge wings
+    mb.add_box(0.0f, 23.5f,  43.0f, 20.0f,  3.0f,  4.0f, 2.0f);  // Bridge windows
+    mb.add_box(0.0f, 27.5f,  54.0f,  5.5f,  6.5f,  7.5f, 1.0f);  // Funnel
     mb.add_box(-12.5f, 25.0f, 45.0f, 1.6f, 1.6f, 1.6f, 3.0f);    // Port red nav
     mb.add_box( 12.5f, 25.0f, 45.0f, 1.6f, 1.6f, 1.6f, 4.0f);    // Starboard green nav
     mb.add_box(  0.0f, 31.5f, 50.0f, 1.8f, 1.8f, 1.8f, 5.0f);    // Masthead white
     mb.add_box(  0.0f, 16.0f, 41.0f, 18.0f, 2.0f, 1.5f, 6.0f);   // Deck work lights
-    // Animated sea wake ribbon extending aft (+Z)
-    mb.add_box(0.0f, 0.35f, 132.0f, 32.0f, 0.20f, 140.0f, 7.0f);
+    mb.add_box(0.0f, 0.45f, -72.0f, 34.0f, 0.30f, 38.0f, 7.5f);  // Bow spray cushion
+    mb.add_box(0.0f, 0.35f, 136.0f, 38.0f, 0.20f, 155.0f, 7.0f); // Kelvin V-wake ribbon
     end_mesh(MeshKind::Cargo);
 
     // 3. Mediterranean Ferry (~140 m long, white/blue multi-deck Ro-Pax)
@@ -291,7 +301,8 @@ void LivingTraffic::build_meshes() {
     mb.add_box(-11.0f, 18.5f, -36.0f, 1.4f, 1.4f, 1.4f, 3.0f);
     mb.add_box( 11.0f, 18.5f, -36.0f, 1.4f, 1.4f, 1.4f, 4.0f);
     mb.add_box(  0.0f, 24.5f, -32.0f, 1.6f, 1.6f, 1.6f, 5.0f);
-    mb.add_box(0.0f, 0.35f, 108.0f, 28.0f, 0.20f, 120.0f, 7.0f);
+    mb.add_box(0.0f, 0.42f, -60.0f, 28.0f, 0.25f, 32.0f, 7.5f);  // Bow foam
+    mb.add_box(0.0f, 0.35f, 110.0f, 32.0f, 0.20f, 135.0f, 7.0f); // Kelvin wake
     end_mesh(MeshKind::Ferry);
 
     // 4. Coastal Yacht / Fishing Boat (~18 m long)
@@ -300,9 +311,9 @@ void LivingTraffic::build_meshes() {
     mb.add_bow(0.0f, 1.2f, -6.0f, -10.5f, 4.8f, 2.3f, 0.0f);
     mb.add_box(0.0f, 2.8f,  0.5f, 3.4f, 1.7f,  5.6f, 1.0f);
     mb.add_box(0.0f, 3.0f, -2.0f, 3.0f, 0.9f,  1.4f, 2.0f);
-    mb.add_box(0.0f, 5.8f,  0.8f, 0.35f, 4.6f, 0.35f, 0.0f);
-    mb.add_box(0.0f, 8.2f,  0.8f, 0.55f, 0.55f, 0.55f, 5.0f);
-    mb.add_box(0.0f, 0.20f, 16.0f, 6.2f, 0.14f, 22.0f, 7.0f);
+    mb.add_box(0.0f, 6.2f,  0.8f, 0.32f, 5.4f, 0.32f, 0.0f);
+    mb.add_box(0.0f, 9.0f,  0.8f, 0.55f, 0.55f, 0.55f, 5.0f);
+    mb.add_box(0.0f, 0.20f, 16.0f, 7.0f, 0.14f, 24.0f, 7.0f);
     end_mesh(MeshKind::Boat);
 
     glCreateVertexArrays(1, &vao_);
@@ -325,8 +336,8 @@ void LivingTraffic::init_air_fleet() {
     const auto &aps = pack_->airports();
     if (aps.size() < 2) return;
 
-    const int n_ga = std::min(22, std::max(8, static_cast<int>(aps.size()) / 2));
-    const int n_jet = 12;
+    const int n_ga = std::min(28, std::max(10, static_cast<int>(aps.size()) / 2));
+    const int n_jet = 16;
     air_agents_.reserve(static_cast<size_t>(n_ga + n_jet));
     for (int i = 0; i < n_ga + n_jet; ++i) {
         AirAgent a{};
@@ -360,15 +371,27 @@ void LivingTraffic::plan_air_flight(AirAgent &a, bool stagger_phase) {
         for (int i = 0; i < static_cast<int>(aps.size()); ++i) pool.push_back(i);
     }
 
-    int orig = (a.dest_ap >= 0 && std::find(pool.begin(), pool.end(), a.dest_ap) != pool.end())
-        ? a.dest_ap
-        : pool[next_rng(a.rng) % pool.size()];
+    // Bias ~50% of flights around the active region anchor so nearby airfields & VFR corridors stay lively.
+    int orig = -1;
+    if (a.dest_ap >= 0 && std::find(pool.begin(), pool.end(), a.dest_ap) != pool.end()) {
+        orig = a.dest_ap;
+    } else if (!stagger_phase || (next_rng(a.rng) & 1u) != 0u) {
+        std::vector<int> local_pool;
+        for (int idx : pool) {
+            if (nspain::haversine_m(aps[idx].lat, aps[idx].lon, pack_->anchor_lat(), pack_->anchor_lon()) <= 135000.0) {
+                local_pool.push_back(idx);
+            }
+        }
+        if (!local_pool.empty()) orig = local_pool[next_rng(a.rng) % local_pool.size()];
+    }
+    if (orig < 0) orig = pool[next_rng(a.rng) % pool.size()];
+
     int dest = orig;
-    for (int tries = 0; tries < 16; ++tries) {
+    for (int tries = 0; tries < 20; ++tries) {
         int cand = pool[next_rng(a.rng) % pool.size()];
         if (cand == orig) continue;
         double d_km = nspain::haversine_m(aps[orig].lat, aps[orig].lon, aps[cand].lat, aps[cand].lon) * 0.001;
-        if (a.is_airliner ? (d_km >= 35.0) : (d_km >= 12.0 && d_km <= 220.0)) { dest = cand; break; }
+        if (a.is_airliner ? (d_km >= 45.0) : (d_km >= 12.0 && d_km <= 200.0)) { dest = cand; break; }
         dest = cand;
     }
     if (dest == orig) dest = pool[(orig + 1) % pool.size()];
@@ -378,22 +401,43 @@ void LivingTraffic::plan_air_flight(AirAgent &a, bool stagger_phase) {
     const auto &ap0 = aps[orig];
     const auto &ap1 = aps[dest];
 
-    a.rwy_a_lat = ap0.rwy_lat_a; a.rwy_a_lon = ap0.rwy_lon_a; a.rwy_a_elev = pack_->sample_elevation(ap0.rwy_lat_a, ap0.rwy_lon_a);
-    a.rwy_b_lat = ap0.rwy_lat_b; a.rwy_b_lon = ap0.rwy_lon_b; a.rwy_b_elev = pack_->sample_elevation(ap0.rwy_lat_b, ap0.rwy_lon_b);
-    a.dest_a_lat = ap1.rwy_lat_a; a.dest_a_lon = ap1.rwy_lon_a; a.dest_a_elev = pack_->sample_elevation(ap1.rwy_lat_a, ap1.rwy_lon_a);
-    a.dest_b_lat = ap1.rwy_lat_b; a.dest_b_lon = ap1.rwy_lon_b; a.dest_b_elev = pack_->sample_elevation(ap1.rwy_lat_b, ap1.rwy_lon_b);
+    // Pick wind-aligned runway direction (aircraft depart & land into live surface wind).
+    auto align_rwy_into_wind = [&](double latA, double lonA, double latB, double lonB,
+                                   double &out_a_lat, double &out_a_lon, double &out_a_el,
+                                   double &out_b_lat, double &out_b_lon, double &out_b_el) {
+        double ml, mo;
+        nspain::meters_per_degree(0.5 * (latA + latB), ml, mo);
+        double de = (lonB - lonA) * mo, dn = (latB - latA) * ml;
+        // Take off from A -> B means air flows opposite (into headwind when dot(dir, wind) < 0).
+        if (de * last_wind_en_.x + dn * last_wind_en_.y > 0.0) {
+            std::swap(latA, latB);
+            std::swap(lonA, lonB);
+        }
+        out_a_lat = latA; out_a_lon = lonA; out_a_el = pack_->sample_elevation(latA, lonA);
+        out_b_lat = latB; out_b_lon = lonB; out_b_el = pack_->sample_elevation(latB, lonB);
+    };
+    align_rwy_into_wind(ap0.rwy_lat_a, ap0.rwy_lon_a, ap0.rwy_lat_b, ap0.rwy_lon_b,
+                        a.rwy_a_lat, a.rwy_a_lon, a.rwy_a_elev, a.rwy_b_lat, a.rwy_b_lon, a.rwy_b_elev);
+    align_rwy_into_wind(ap1.rwy_lat_a, ap1.rwy_lon_a, ap1.rwy_lat_b, ap1.rwy_lon_b,
+                        a.dest_a_lat, a.dest_a_lon, a.dest_a_elev, a.dest_b_lat, a.dest_b_lon, a.dest_b_elev);
 
-    // 4.5 km final approach fix aligned strictly with destination runway extended centerline.
+    // Final approach fix + perpendicular base-leg fix aligned to wind-active threshold.
     double mlat1, mlon1;
     nspain::meters_per_degree(a.dest_a_lat, mlat1, mlon1);
     double rde = (a.dest_b_lon - a.dest_a_lon) * mlon1;
     double rdn = (a.dest_b_lat - a.dest_a_lat) * mlat1;
     double rlen = std::max(100.0, std::hypot(rde, rdn));
-    double app_dist = a.is_airliner ? 7500.0 : 4200.0;
-    a.app_lat = a.dest_a_lat - (rdn / rlen) * app_dist / mlat1;
-    a.app_lon = a.dest_a_lon - (rde / rlen) * app_dist / mlon1;
+    double ue = rde / rlen, un = rdn / rlen;
+    double app_dist = a.is_airliner ? 7800.0 : 4200.0;
+    a.app_lat = a.dest_a_lat - un * app_dist / mlat1;
+    a.app_lon = a.dest_a_lon - ue * app_dist / mlon1;
+    double base_side = ((orig + dest) & 1) ? 1.0 : -1.0; // Left or right pattern entry toward incoming course
+    double cross_e = un * base_side, cross_n = -ue * base_side;
+    double leg_w = a.is_airliner ? 3800.0 : 2100.0;
+    a.base_lat = a.app_lat + (-un * 1800.0 + cross_n * leg_w) / mlat1;
+    a.base_lon = a.app_lon + (-ue * 1800.0 + cross_e * leg_w) / mlon1;
 
-    // Sample terrain along route to guarantee safe VFR/IFR terrain clearance.
+    // Sample terrain along route to guarantee VFR/IFR terrain clearance + hemispherical East/West cruising altitudes.
     double max_gnd = std::max(a.rwy_a_elev, a.dest_a_elev);
     for (int s = 1; s <= 7; ++s) {
         double t = static_cast<double>(s) / 8.0;
@@ -401,12 +445,15 @@ void LivingTraffic::plan_air_flight(AirAgent &a, bool stagger_phase) {
         double slo = ap0.lon + (ap1.lon - ap0.lon) * t;
         max_gnd = std::max(max_gnd, pack_->sample_elevation(sl, slo));
     }
+    const bool eastbound = (ap1.lon >= ap0.lon);
     if (a.is_airliner) {
-        a.cruise_alt_m = std::max(max_gnd + 1800.0, 3200.0 + rand01(a.rng) * 4200.0);
-        a.cruise_spd_mps = 145.0 + rand01(a.rng) * 55.0; // ~280-390 kt TAS
+        double base_fl = eastbound ? 5800.0 : 6400.0;
+        a.cruise_alt_m = std::max(max_gnd + 2200.0, base_fl + (next_rng(a.rng) % 4u) * 610.0);
+        a.cruise_spd_mps = 155.0 + rand01(a.rng) * 55.0; // ~300-410 kt TAS
     } else {
-        a.cruise_alt_m = std::max(max_gnd + 550.0, std::max(a.rwy_a_elev, a.dest_a_elev) + 650.0) + rand01(a.rng) * 550.0;
-        a.cruise_spd_mps = 52.0 + rand01(a.rng) * 16.0; // ~100-132 kt TAS
+        double hemi_bias = eastbound ? 150.0 : 450.0;
+        a.cruise_alt_m = std::max(max_gnd + 550.0, std::max(a.rwy_a_elev, a.dest_a_elev) + 750.0 + hemi_bias) + rand01(a.rng) * 550.0;
+        a.cruise_spd_mps = 52.0 + rand01(a.rng) * 18.0; // ~101-136 kt TAS
     }
 
     // Verified ramp stand (reserve stand #0 for player; give airliners >= 60 m clearance from GA ramp!).
@@ -424,31 +471,40 @@ void LivingTraffic::plan_air_flight(AirAgent &a, bool stagger_phase) {
         a.lat = a.park_lat; a.lon = a.park_lon; a.alt_m = a.park_elev;
         a.heading_rad = static_cast<float>(a.park_hdg_deg * DEG2RAD_D);
         a.pitch_rad = 0.0f; a.roll_rad = 0.0f; a.speed_mps = 0.0f;
-        a.phase_timer = 15.0f + rand01(a.rng) * 35.0f;
+        a.phase_timer = 12.0f + rand01(a.rng) * 28.0f;
         return;
     }
 
-    // Stagger initial fleet so airports, departures, cruise corridors & finals are all alive immediately.
+    // Stagger initial fleet so aprons, taxiways, departures, high-altitude jets, patterns & finals are alive immediately.
     float u = rand01(a.rng);
-    if (u < 0.14f) {
+    if (u < 0.12f) {
         a.phase = AirPhase::Parked;
         a.lat = a.park_lat; a.lon = a.park_lon; a.alt_m = a.park_elev;
         a.heading_rad = static_cast<float>(a.park_hdg_deg * DEG2RAD_D);
         a.speed_mps = 0.0f;
-        a.phase_timer = 4.0f + rand01(a.rng) * 20.0f;
+        a.phase_timer = 3.0f + rand01(a.rng) * 18.0f;
+    } else if (u < 0.20f) {
+        a.phase = AirPhase::Taxi;
+        double f = 0.25 + 0.55 * rand01(a.rng);
+        a.lat = a.park_lat + (a.rwy_a_lat - a.park_lat) * f;
+        a.lon = a.park_lon + (a.rwy_a_lon - a.park_lon) * f;
+        a.alt_m = pack_->sample_elevation(a.lat, a.lon);
+        a.heading_rad = bearing_rad(a.lat, a.lon, a.rwy_a_lat, a.rwy_a_lon);
+        a.speed_mps = a.is_airliner ? 7.5f : 5.5f;
+        a.phase_timer = 0.0f;
     } else if (u < 0.28f) {
         a.phase = AirPhase::Takeoff;
         a.lat = a.rwy_a_lat; a.lon = a.rwy_a_lon; a.alt_m = a.rwy_a_elev;
         a.heading_rad = bearing_rad(a.rwy_a_lat, a.rwy_a_lon, a.rwy_b_lat, a.rwy_b_lon);
         a.speed_mps = 8.0f;
         a.phase_timer = 0.0f;
-    } else if (u < 0.84f) {
+    } else if (u < 0.80f) {
         a.phase = AirPhase::Cruise;
         double frac = 0.08 + 0.82 * rand01(a.rng);
-        a.lat = a.rwy_b_lat + (a.app_lat - a.rwy_b_lat) * frac;
-        a.lon = a.rwy_b_lon + (a.app_lon - a.rwy_b_lon) * frac;
+        a.lat = a.rwy_b_lat + (a.base_lat - a.rwy_b_lat) * frac;
+        a.lon = a.rwy_b_lon + (a.base_lon - a.rwy_b_lon) * frac;
         a.alt_m = a.cruise_alt_m;
-        a.heading_rad = bearing_rad(a.lat, a.lon, a.app_lat, a.app_lon);
+        a.heading_rad = bearing_rad(a.lat, a.lon, a.base_lat, a.base_lon);
         a.speed_mps = static_cast<float>(a.cruise_spd_mps);
     } else {
         a.phase = AirPhase::Approach;
@@ -494,12 +550,33 @@ void LivingTraffic::step_air_agent(AirAgent &a, float dt) {
         a.pitch_rad = 0.0f;
         a.roll_rad = 0.0f;
         if (a.phase_timer <= 0.0f) {
+            a.phase = AirPhase::Taxi;
+            a.speed_mps = 1.5f;
+            a.phase_timer = 0.0f;
+        }
+        break;
+    case AirPhase::Taxi: {
+        float want_taxi = a.is_airliner ? 8.2f : 6.0f;
+        double d_thr = nspain::haversine_m(a.lat, a.lon, a.rwy_a_lat, a.rwy_a_lon);
+        if (d_thr < 28.0) want_taxi = 2.5f;
+        a.speed_mps += std::clamp(want_taxi - a.speed_mps, -2.5f * dt, 2.0f * dt);
+        float want_hdg = bearing_rad(a.lat, a.lon, a.rwy_a_lat, a.rwy_a_lon);
+        float err = wrap_angle(want_hdg - a.heading_rad);
+        a.heading_rad = wrap_angle(a.heading_rad + std::clamp(err, -0.35f * dt, 0.35f * dt));
+        advance_geo(a.speed_mps, a.heading_rad, dt);
+        a.alt_m = pack_->sample_elevation(a.lat, a.lon);
+        a.pitch_rad = 0.0f;
+        a.roll_rad = 0.0f;
+        a.phase_timer += dt;
+        if (d_thr < 16.0 || a.phase_timer > 75.0f) {
             a.phase = AirPhase::Takeoff;
             a.lat = a.rwy_a_lat; a.lon = a.rwy_a_lon; a.alt_m = a.rwy_a_elev;
             a.heading_rad = bearing_rad(a.rwy_a_lat, a.rwy_a_lon, a.rwy_b_lat, a.rwy_b_lon);
-            a.speed_mps = 2.0f;
+            a.speed_mps = 3.0f;
+            a.phase_timer = 0.0f;
         }
         break;
+    }
     case AirPhase::Takeoff: {
         a.speed_mps += (a.is_airliner ? 3.2f : 2.6f) * dt;
         advance_geo(a.speed_mps, a.heading_rad, dt);
@@ -515,7 +592,9 @@ void LivingTraffic::step_air_agent(AirAgent &a, float dt) {
     case AirPhase::Climb: {
         a.phase_timer += dt;
         a.speed_mps += std::clamp(climb_spd - a.speed_mps, -4.0f * dt, 4.0f * dt);
-        if (a.phase_timer > 6.0f) steer_toward(a.app_lat, a.app_lon, a.is_airliner ? 0.045f : 0.09f, dt);
+        if (a.phase_timer > 9.0f && (a.alt_m - a.rwy_a_elev) > 220.0) {
+            steer_toward(a.base_lat, a.base_lon, a.is_airliner ? 0.045f : 0.085f, dt);
+        }
         advance_geo(a.speed_mps, a.heading_rad, dt);
         a.alt_m += climb_vs * dt;
         a.pitch_rad += (0.12f - a.pitch_rad) * std::min(1.0f, dt * 3.0f);
@@ -527,35 +606,50 @@ void LivingTraffic::step_air_agent(AirAgent &a, float dt) {
     }
     case AirPhase::Cruise: {
         a.speed_mps += std::clamp(static_cast<float>(a.cruise_spd_mps) - a.speed_mps, -5.0f * dt, 5.0f * dt);
-        steer_toward(a.app_lat, a.app_lon, a.is_airliner ? 0.045f : 0.085f, dt);
+        steer_toward(a.base_lat, a.base_lon, a.is_airliner ? 0.045f : 0.085f, dt);
         advance_geo(a.speed_mps, a.heading_rad, dt);
-        double d_app = nspain::haversine_m(a.lat, a.lon, a.app_lat, a.app_lon);
-        double top_of_desc = a.is_airliner ? 22000.0 : 8500.0;
+        double d_base = nspain::haversine_m(a.lat, a.lon, a.base_lat, a.base_lon);
+        double top_of_desc = a.is_airliner ? 24000.0 : 9000.0;
         double target_alt = a.cruise_alt_m;
-        if (d_app < top_of_desc) {
-            double app_alt = a.dest_a_elev + (a.is_airliner ? 420.0 : 240.0);
-            double frac = std::clamp(d_app / top_of_desc, 0.0, 1.0);
+        double app_alt = a.dest_a_elev + (a.is_airliner ? 520.0 : 300.0);
+        if (d_base < top_of_desc) {
+            double frac = std::clamp(d_base / top_of_desc, 0.0, 1.0);
             target_alt = app_alt + (a.cruise_alt_m - app_alt) * frac;
         }
         double gnd = pack_->sample_elevation(a.lat, a.lon);
-        target_alt = std::max(target_alt, gnd + 240.0);
+        target_alt = std::max(target_alt, gnd + 260.0);
         double dz = std::clamp(target_alt - a.alt_m, -(a.is_airliner ? 9.5 : 4.5) * dt, (a.is_airliner ? 8.0 : 4.0) * dt);
         a.alt_m += dz;
         float want_pitch = static_cast<float>(std::atan2(dz / std::max(0.001f, dt), std::max(20.0f, a.speed_mps)));
         a.pitch_rad += (want_pitch - a.pitch_rad) * std::min(1.0f, dt * 3.0f);
-        if (d_app < (a.is_airliner ? 1200.0 : 650.0)) a.phase = AirPhase::Approach;
+        if (d_base < (a.is_airliner ? 1400.0 : 750.0)) a.phase = AirPhase::Base;
+        break;
+    }
+    case AirPhase::Base: {
+        float base_spd = a.is_airliner ? 88.0f : 42.0f;
+        a.speed_mps += std::clamp(base_spd - a.speed_mps, -5.0f * dt, 4.0f * dt);
+        steer_toward(a.app_lat, a.app_lon, a.is_airliner ? 0.055f : 0.11f, dt);
+        advance_geo(a.speed_mps, a.heading_rad, dt);
+        double d_app = nspain::haversine_m(a.lat, a.lon, a.app_lat, a.app_lon);
+        double app_alt = a.dest_a_elev + (a.is_airliner ? 420.0 : 240.0);
+        double dz = std::clamp(app_alt - a.alt_m, -7.5 * dt, 3.0 * dt);
+        a.alt_m = std::max(pack_->sample_elevation(a.lat, a.lon) + 120.0, a.alt_m + dz);
+        a.pitch_rad += (-0.03f - a.pitch_rad) * std::min(1.0f, dt * 3.0f);
+        if (d_app < (a.is_airliner ? 1100.0 : 600.0)) a.phase = AirPhase::Approach;
         break;
     }
     case AirPhase::Approach: {
-        float app_spd = a.is_airliner ? 72.0f : 35.0f;
+        float app_spd = a.is_airliner ? 72.0f : 34.0f;
         a.speed_mps += std::clamp(app_spd - a.speed_mps, -5.0f * dt, 4.0f * dt);
-        steer_toward(a.dest_a_lat, a.dest_a_lon, a.is_airliner ? 0.055f : 0.11f, dt);
+        steer_toward(a.dest_a_lat, a.dest_a_lon, a.is_airliner ? 0.055f : 0.12f, dt);
         advance_geo(a.speed_mps, a.heading_rad, dt);
         double d_thr = nspain::haversine_m(a.lat, a.lon, a.dest_a_lat, a.dest_a_lon);
         double gs_alt = a.dest_a_elev + d_thr * 0.055;
         double dz = std::clamp(gs_alt - a.alt_m, -8.5 * dt, 3.0 * dt);
         a.alt_m = std::max(a.dest_a_elev, a.alt_m + dz);
-        a.pitch_rad += (-0.045f - a.pitch_rad) * std::min(1.0f, dt * 3.0f);
+        // Gentle landing flare right over the runway threshold
+        float flare_p = (d_thr < 260.0) ? 0.055f : -0.045f;
+        a.pitch_rad += (flare_p - a.pitch_rad) * std::min(1.0f, dt * 4.0f);
         if (d_thr < 160.0) {
             a.phase = AirPhase::Rollout;
             a.heading_rad = bearing_rad(a.dest_a_lat, a.dest_a_lon, a.dest_b_lat, a.dest_b_lon);
@@ -585,39 +679,70 @@ void LivingTraffic::init_sea_graph_and_fleet() {
     deep_ports_.clear();
     ship_agents_.clear();
 
-    // Real Catalan Mediterranean ports, coastal fairways & offshore Balearic/Marseille/Valencia shipping lanes!
+    // Real Iberian ports, fairways & offshore TSS shipping lanes (Mediterranean + Biscay/Cantabrian + Atlantic Galicia):
     static const SeaNode kNodes[] = {
-        // 0..10: Real ports & harbor approaches (strictly over open port entrance water)
-        {"Port de Barcelona",       41.3180, 2.1850, true,  true }, // 0
-        {"Port Olimpic Barcelona",  41.3760, 2.2120, true,  false}, // 1
-        {"Badalona Marina",         41.4280, 2.2620, true,  false}, // 2
-        {"Mataro Port",             41.5220, 2.4620, true,  false}, // 3
-        {"Blanes Port",             41.6620, 2.8120, true,  false}, // 4
-        {"Palamos Commercial Port", 41.8340, 3.1380, true,  true }, // 5
-        {"Roses / Empuriabrava",    42.2420, 3.1750, true,  false}, // 6
-        {"Vilanova i la Geltru",    41.2020, 1.7450, true,  false}, // 7
-        {"Port de Tarragona",       41.0780, 1.2350, true,  true }, // 8
-        {"Cambrils Marina",         41.0480, 1.0720, true,  false}, // 9
-        {"Sant Carles / Ebro",      40.5950, 0.6500, true,  false}, // 10
-        // 11..21: Coastal shipping fairways & offshore Mediterranean lanes
-        {"BCN Sea Buoy",            41.2850, 2.2450, false, true }, // 11
-        {"BCN North Fairway",       41.4050, 2.3450, false, true }, // 12
-        {"Maresme Fairway",         41.5450, 2.6650, false, true }, // 13
-        {"Costa Brava South",       41.7200, 3.0400, false, true }, // 14
-        {"Costa Brava North",       41.9800, 3.2600, false, true }, // 15
-        {"Garraf Fairway",          41.1650, 1.8800, false, true }, // 16
-        {"Tarragona Sea Buoy",      41.0200, 1.3200, false, true }, // 17
-        {"Ebro Offshore Fairway",   40.6800, 0.9600, false, true }, // 18
-        {"Offshore Mallorca Lane",  40.9600, 2.3800, true,  true }, // 19 (Balearic corridor portal)
-        {"Offshore Marseille Lane", 41.8200, 3.3100, true,  true }, // 20 (NE Mediterranean portal)
-        {"Offshore Valencia Lane",  40.5600, 1.1800, true,  true }, // 21 (SW Mediterranean portal)
+        // 0..21: Catalonia Mediterranean coast & Balearic/Marseille/Valencia TSS lanes
+        {"Port de Barcelona",       41.3180,  2.1850, true,  true }, // 0
+        {"Port Olimpic Barcelona",  41.3760,  2.2120, true,  false}, // 1
+        {"Badalona Marina",         41.4280,  2.2620, true,  false}, // 2
+        {"Mataro Port",             41.5220,  2.4620, true,  false}, // 3
+        {"Blanes Port",             41.6620,  2.8120, true,  false}, // 4
+        {"Palamos Commercial Port", 41.8340,  3.1380, true,  true }, // 5
+        {"Roses / Empuriabrava",    42.2420,  3.1750, true,  false}, // 6
+        {"Vilanova i la Geltru",    41.2020,  1.7450, true,  false}, // 7
+        {"Port de Tarragona",       41.0780,  1.2350, true,  true }, // 8
+        {"Cambrils Marina",         41.0480,  1.0720, true,  false}, // 9
+        {"Sant Carles / Ebro",      40.5950,  0.6500, true,  false}, // 10
+        {"BCN Sea Buoy",            41.2850,  2.2450, false, true }, // 11
+        {"BCN North Fairway",       41.4050,  2.3450, false, true }, // 12
+        {"Maresme Fairway",         41.5450,  2.6650, false, true }, // 13
+        {"Costa Brava South",       41.7200,  3.0400, false, true }, // 14
+        {"Costa Brava North",       41.9800,  3.2600, false, true }, // 15
+        {"Garraf Fairway",          41.1650,  1.8800, false, true }, // 16
+        {"Tarragona Sea Buoy",      41.0200,  1.3200, false, true }, // 17
+        {"Ebro Offshore Fairway",   40.6800,  0.9600, false, true }, // 18
+        {"Offshore Mallorca Lane",  40.9600,  2.3800, true,  true }, // 19
+        {"Offshore Marseille Lane", 41.8200,  3.3100, true,  true }, // 20
+        {"Offshore Valencia Lane",  40.5600,  1.1800, true,  true }, // 21
+        {"Cap de Creus Outer",      42.3200,  3.3300, false, true }, // 22
+        {"Tossa / Sant Feliu Sea",  41.7650,  3.0650, true,  false}, // 23
+        // 24..33: Basque Coast & Cantabria / Asturias (Bay of Biscay)
+        {"Bilbao / Abra Sea Buoy",  43.3680, -3.0850, true,  true }, // 24
+        {"Bermeo Approach",         43.4350, -2.7050, true,  false}, // 25
+        {"Getaria Offshore",        43.3250, -2.1950, true,  false}, // 26
+        {"Pasaia / Donostia",       43.3520, -1.9250, true,  true }, // 27
+        {"Biscay East Fairway",     43.4650, -2.3500, false, true }, // 28
+        {"Santander Outer Bay",     43.4700, -3.7550, true,  true }, // 29
+        {"Cantabrian East Lane",    43.5150, -3.3800, false, true }, // 30
+        {"Llanes Offshore",         43.4500, -4.7450, true,  false}, // 31
+        {"Gijon / El Musel Sea",    43.5850, -5.6600, true,  true }, // 32
+        {"Cantabrian Central TSS",  43.5850, -4.6500, false, true }, // 33
+        // 34..43: Galicia Atlantic Coast & Rias Baixas
+        {"Ribadeo Offshore",        43.5850, -7.0350, true,  false}, // 34
+        {"Viveiro Approach",        43.7350, -7.6000, true,  false}, // 35
+        {"Ferrol / A Coruna Bay",   43.4100, -8.3600, true,  true }, // 36
+        {"Atlantic North TSS",      43.6200, -8.4500, false, true }, // 37
+        {"Ortegal Fairway",         43.8000, -7.8800, false, true }, // 38
+        {"Finisterre TSS",          42.9100, -9.3600, true,  true }, // 39
+        {"Arousa Entrance",         42.5350, -8.9250, true,  false}, // 40
+        {"Pontevedra / Marin",      42.4000, -8.7650, true,  false}, // 41
+        {"Port of Vigo Sea",        42.2400, -8.7800, true,  true }, // 42
+        {"Atlantic South Fairway",  42.4500, -9.1500, false, true }, // 43
+        {"Cabo Penas Offshore",     43.6900, -5.8500, false, true }, // 44
     };
     static const std::pair<int, int> kEdges[] = {
-        {0, 11}, {1, 11}, {1, 12}, {2, 12}, {3, 12}, {3, 13}, {4, 13}, {4, 14},
-        {5, 14}, {5, 15}, {6, 15}, {7, 16}, {8, 17}, {9, 17}, {10, 18},
+        // Catalonia Mediterranean
+        {0, 11}, {1, 11}, {1, 12}, {2, 12}, {3, 12}, {3, 13}, {4, 13}, {4, 14}, {23, 14}, {23, 5},
+        {5, 14}, {5, 15}, {6, 15}, {6, 22}, {15, 22}, {20, 22}, {7, 16}, {8, 17}, {9, 17}, {10, 18},
         {11, 12}, {12, 13}, {13, 14}, {14, 15}, {11, 16}, {16, 17}, {17, 18},
         {11, 19}, {17, 19}, {14, 20}, {15, 20}, {19, 20}, {17, 21}, {18, 21}, {19, 21},
-        {0, 1}, {1, 2}, {2, 3}, {7, 11}, {8, 9}
+        {0, 1}, {1, 2}, {2, 3}, {7, 11}, {8, 9},
+        // Biscay & Cantabria
+        {24, 30}, {24, 28}, {25, 28}, {26, 28}, {27, 28}, {29, 30}, {29, 33}, {31, 33}, {32, 33},
+        {30, 33}, {28, 30}, {25, 26}, {26, 27},
+        // Galicia & Biscay-to-Atlantic connection
+        {32, 44}, {44, 34}, {34, 35}, {35, 38}, {38, 37}, {36, 37}, {37, 39}, {39, 43},
+        {40, 43}, {41, 43}, {42, 43}, {40, 41}, {41, 42}
     };
 
     const int N = static_cast<int>(sizeof(kNodes) / sizeof(kNodes[0]));
@@ -644,38 +769,42 @@ void LivingTraffic::init_sea_graph_and_fleet() {
 
     for (auto [u, v] : kEdges) {
         if (!ok[u] || !ok[v]) continue;
-        // Verify edge midpoint is also open water (never cut across capes/headlands!).
-        double mlat = 0.5 * (sea_nodes_[u].lat + sea_nodes_[v].lat);
-        double mlon = 0.5 * (sea_nodes_[u].lon + sea_nodes_[v].lon);
-        if (pack_->sample_elevation(mlat, mlon) > 2.0) continue;
+        // Verify edge quarters & midpoint are also open water so long legs never clip headlands.
+        bool clear_sea = true;
+        for (double t : {0.25, 0.50, 0.75}) {
+            double mlat = sea_nodes_[u].lat + (sea_nodes_[v].lat - sea_nodes_[u].lat) * t;
+            double mlon = sea_nodes_[u].lon + (sea_nodes_[v].lon - sea_nodes_[u].lon) * t;
+            if (pack_->sample_elevation(mlat, mlon) > 2.0) { clear_sea = false; break; }
+        }
+        if (!clear_sea) continue;
         float dist = static_cast<float>(nspain::haversine_m(sea_nodes_[u].lat, sea_nodes_[u].lon, sea_nodes_[v].lat, sea_nodes_[v].lon));
         sea_adj_[u].push_back({v, dist});
         sea_adj_[v].push_back({u, dist});
     }
 
-    // Spawn 30 individual vessels (8 container/cargo ships, 6 ferries, 16 coastal yachts/fishing boats).
-    const int n_ships = 30;
+    // Spawn 48 individual vessels distributed across loaded coastal packs.
+    const int n_ships = 48;
     ship_agents_.reserve(n_ships);
     for (int i = 0; i < n_ships; ++i) {
         ShipAgent s{};
         s.rng = static_cast<uint32_t>(i + 101) * 2246822519u ^ 0x3C6EF372u;
-        if (i < 8 && deep_ports_.size() >= 2) {
+        if (i < 13 && deep_ports_.size() >= 2) {
             s.kind = MeshKind::Cargo;
-            s.cruise_spd_mps = 7.2f + rand01(s.rng) * 2.1f; // ~14-18 kt
+            s.cruise_spd_mps = 7.2f + rand01(s.rng) * 2.2f; // ~14-18 kt
             s.scale = 0.85f + rand01(s.rng) * 0.35f;
             s.lane_offset_m = 220.0f;
             s.livery = static_cast<float>(2 + (i % 5));
-        } else if (i < 14 && deep_ports_.size() >= 2) {
+        } else if (i < 22 && deep_ports_.size() >= 2) {
             s.kind = MeshKind::Ferry;
-            s.cruise_spd_mps = 10.2f + rand01(s.rng) * 1.8f; // ~20-23 kt
+            s.cruise_spd_mps = 10.2f + rand01(s.rng) * 2.0f; // ~20-24 kt
             s.scale = 0.90f + rand01(s.rng) * 0.22f;
             s.lane_offset_m = 180.0f;
             s.livery = (i % 2 == 0) ? 4.0f : 7.0f;
         } else {
             s.kind = MeshKind::Boat;
-            s.cruise_spd_mps = 4.2f + rand01(s.rng) * 2.8f; // ~8-14 kt
+            s.cruise_spd_mps = 4.2f + rand01(s.rng) * 3.0f; // ~8-14 kt
             s.scale = 0.85f + rand01(s.rng) * 0.45f;
-            s.lane_offset_m = 90.0f;
+            s.lane_offset_m = 95.0f;
             s.livery = static_cast<float>(i % 8);
         }
         s.beacon_phase = rand01(s.rng);
@@ -691,14 +820,8 @@ bool LivingTraffic::plan_ship_route(ShipAgent &s, int forced_orig, bool stagger_
 
     const int N = static_cast<int>(sea_nodes_.size());
     int orig = (forced_orig >= 0) ? forced_orig : ports[next_rng(s.rng) % ports.size()];
-    int dest = orig;
-    for (int tries = 0; tries < 12; ++tries) {
-        int cand = ports[next_rng(s.rng) % ports.size()];
-        if (cand != orig) { dest = cand; break; }
-    }
-    if (dest == orig) return false;
 
-    // Dijkstra shortest path over the real maritime shipping-lane graph.
+    // Dijkstra across connected ocean basin from orig, then pick a reachable port (Mediterranean stays Med, Atlantic stays Atlantic).
     std::vector<float> dist(N, 1e30f);
     std::vector<int> prev(N, -1);
     using QN = std::pair<float, int>;
@@ -709,9 +832,7 @@ bool LivingTraffic::plan_ship_route(ShipAgent &s, int forced_orig, bool stagger_
         auto [d, u] = pq.top();
         pq.pop();
         if (d > dist[u]) continue;
-        if (u == dest) break;
         for (auto [v, w] : sea_adj_[u]) {
-            // Slight random tie-break so vessels use varied lanes cleanly.
             if (d + w < dist[v]) {
                 dist[v] = d + w;
                 prev[v] = u;
@@ -719,7 +840,17 @@ bool LivingTraffic::plan_ship_route(ShipAgent &s, int forced_orig, bool stagger_
             }
         }
     }
-    if (prev[dest] < 0) return false;
+    std::vector<int> reachable;
+    for (int cand : ports) {
+        if (cand != orig && prev[cand] >= 0) reachable.push_back(cand);
+    }
+    if (reachable.empty()) {
+        for (int cand : active_ports_) {
+            if (cand != orig && prev[cand] >= 0) reachable.push_back(cand);
+        }
+    }
+    if (reachable.empty()) return false;
+    int dest = reachable[next_rng(s.rng) % reachable.size()];
 
     s.route.clear();
     for (int cur = dest; cur >= 0; cur = prev[cur]) s.route.push_back(cur);
@@ -812,9 +943,11 @@ void LivingTraffic::refresh_nearby_parked_ga(double cam_lat, double cam_lon) {
 void LivingTraffic::update_and_render(
     const Mat4 &vp,
     double cam_east_m, double cam_north_m, double cam_alt_m,
-    const AtmosphereState &atmo, float time_sec, int quality
+    const AtmosphereState &atmo, float time_sec, int quality,
+    Vec2 wind_en_mps
 ) {
     if (!pack_ || !prog_ || !vao_) return;
+    last_wind_en_ = wind_en_mps;
     const float dt = (prev_t_ >= 0.0f) ? std::clamp(time_sec - prev_t_, 0.0f, 0.12f) : 0.016f;
     prev_t_ = time_sec;
 
@@ -824,8 +957,8 @@ void LivingTraffic::update_and_render(
 
     for (auto &b : gpu_batches_) b.clear();
 
-    const double max_air_d = (quality == 0) ? 20000.0 : (quality >= 4 ? 56000.0 : 42000.0);
-    const double max_sea_d = (quality == 0) ? 16000.0 : (quality >= 4 ? 48000.0 : 34000.0);
+    const double max_air_d = (quality == 0) ? 24000.0 : (quality >= 4 ? 64000.0 : 48000.0);
+    const double max_sea_d = (quality == 0) ? 18000.0 : (quality >= 4 ? 54000.0 : 38000.0);
 
     int drawn_air = 0, drawn_sea = 0;
     for (auto &a : air_agents_) {
@@ -844,8 +977,12 @@ void LivingTraffic::update_and_render(
         g.pr_scale[3] = a.livery;
         g.lights[0] = a.beacon_phase;
         g.lights[1] = (a.phase == AirPhase::Parked) ? 0.0f : 1.0f;
-        g.lights[2] = (a.phase == AirPhase::Takeoff || a.phase == AirPhase::Approach || a.phase == AirPhase::Rollout) ? 1.0f : 0.0f;
-        g.lights[3] = 0.0f;
+        g.lights[2] = (a.phase == AirPhase::Taxi || a.phase == AirPhase::Takeoff ||
+                       a.phase == AirPhase::Approach || a.phase == AirPhase::Rollout) ? 1.0f : 0.0f;
+        // Propeller spin speed for GA / high-altitude jet contrail opacity >= 4,800 m
+        g.lights[3] = a.is_airliner
+            ? std::clamp((static_cast<float>(a.alt_m) - 4800.0f) / 1400.0f, 0.0f, 1.0f)
+            : ((a.phase == AirPhase::Parked) ? 0.0f : std::clamp(a.speed_mps / 45.0f, 0.25f, 1.0f));
         gpu_batches_[static_cast<int>(a.is_airliner ? MeshKind::Airliner : MeshKind::GA)].push_back(g);
         ++drawn_air;
     }
@@ -879,8 +1016,8 @@ void LivingTraffic::update_and_render(
         g.pos_yaw[1] = static_cast<float>(s.water_elev_m);
         g.pos_yaw[2] = static_cast<float>(n);
         g.pos_yaw[3] = s.heading_rad;
-        g.pr_scale[0] = 0.0f;
-        g.pr_scale[1] = 0.015f * std::sin(time_sec * 0.9f + s.beacon_phase * 6.28f); // Subtle ocean swell roll
+        g.pr_scale[0] = 0.008f * std::sin(time_sec * 1.15f + s.beacon_phase * 4.3f); // Gentle ocean bow pitch
+        g.pr_scale[1] = 0.016f * std::sin(time_sec * 0.85f + s.beacon_phase * 6.28f); // Subtle ocean swell roll
         g.pr_scale[2] = s.scale;
         g.pr_scale[3] = s.livery;
         g.lights[0] = s.beacon_phase;

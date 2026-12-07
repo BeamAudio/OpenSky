@@ -432,7 +432,7 @@ void main() {
     float w_dist = 0.0, w_sum = 0.0;
 
     // 1. Rain shafts & valley radiation fog below cloud base (visible across F1/F2/F3 even from dry air!).
-    float max_rain_dist = (u_shaft_quality >= 2) ? 28000.0 : (u_shaft_quality == 1 ? 24000.0 : 18000.0);
+    float max_rain_dist = (u_shaft_quality >= 2) ? 16000.0 : (u_shaft_quality == 1 ? 15000.0 : 14000.0);
     float rain_end = min(max_ray_t, max_rain_dist);
     if (u_cam_alt_m < u_cloud_base_m && vy > 0.002) {
         rain_end = min(rain_end, intersect_shell_above(u_cloud_base_m - u_cam_alt_m, vy));
@@ -450,12 +450,13 @@ void main() {
         vec3 snow_col = mix(u_haze_cool * 0.86, u_cloud_lit * 1.00, 0.58);
         vec3 precip_light = mix(rain_col, snow_col, u_wx_fx.y) + vec3(0.45, 0.58, 0.82) * (u_wx_fx.z * 0.55);
         vec3 fog_light = mix(u_haze_cool * 0.82, u_cloud_lit * 0.90, 0.48) + u_haze_warm * (sun_scatter * 0.22);
-        int rain_steps = (u_shaft_quality >= 2) ? 16 : (u_shaft_quality == 1 ? 10 : 6);
+        int rain_steps = (u_shaft_quality >= 2) ? 20 : (u_shaft_quality == 1 ? 12 : 6);
         float inv_rs = 1.0 / float(rain_steps);
-        for (int i = 0; i < 16; ++i) {
+        for (int i = 0; i < 20; ++i) {
             if (i >= rain_steps || trans < 0.04) break;
             float a = float(i) * inv_rs, b = float(i + 1) * inv_rs;
-            float t = mix(a * a, b * b, sub_jitter) * rain_end;
+            float jit_u = mix(0.5, sub_jitter, (u_shaft_quality >= 1) ? 0.35 : 0.75);
+            float t = mix(a * a, b * b, jit_u) * rain_end;
             float alt = u_cam_alt_m + vy * t + (1.0 - vy * vy) * t * t / (2.0 * R_EARTH);
             float seg_len = rain_end * (b * b - a * a);
             float sig_r = 0.0;
@@ -470,7 +471,9 @@ void main() {
                 float min_t = (do_vfog && sig_f > sig_r) ? 0.10 : 0.22;
                 float next_trans = max(min_t, trans * (1.0 - alpha));
                 float w = max(0.0, trans - next_trans);
-                vec3 col = (precip_light * sig_r + fog_light * sig_f) / sig_tot;
+                vec3 storm_slate = mix(u_cloud_shadow * 0.48, u_haze_cool * 0.42, 0.36) + u_cloud_lit * (sun_scatter * 0.24 + virga_rim * 0.06);
+                vec3 deep_rain_col = mix(precip_light, storm_slate, 0.55 * smoothstep(0.00035, 0.0012, sig_r) * (1.0 - u_wx_fx.y));
+                vec3 col = (deep_rain_col * sig_r + fog_light * sig_f) / sig_tot;
                 accum += col * w;
                 w_dist += t * w;
                 w_sum += w;
@@ -542,7 +545,7 @@ void main() {
                     }
                 }
                 float aerosol = exp(-agl / 1850.0) * (1.0 - smoothstep(0.0, 80.0, t) * 0.4);
-                float ext = (u_shaft_quality >= 2) ? 0.000018 : (u_shaft_quality == 1 ? 0.000015 : 0.000012);
+                float ext = (u_shaft_quality >= 2) ? 0.000028 : (u_shaft_quality == 1 ? 0.000018 : 0.000012);
                 beam_acc += sun_t * aerosol * seg_len * ext;
             }
             float shaft_w = clamp(beam_acc, 0.0, 0.42) * trans;

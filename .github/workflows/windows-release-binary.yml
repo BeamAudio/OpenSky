@@ -1,0 +1,53 @@
+name: Build Windows release binary
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref to build
+        required: true
+        default: prerelease/0.3.7
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Set up MinGW-w64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-ninja
+
+      - name: Configure and build
+        shell: msys2 {0}
+        run: |
+          cmake -S . -B build-windows -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOPENSKY_PLAYER_PACKAGE=ON \
+            -DOPENSKY_PORTABLE=ON
+          cmake --build build-windows --target OpenSky --parallel 4
+          sim_engine/OpenSky.exe --list-aircraft
+
+      - name: Upload Windows runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: opensky-windows-release-binary
+          path: |
+            sim_engine/OpenSky.exe
+            sim_engine/libJSBSim.dll
+            sim_engine/libstdc++-6.dll
+            sim_engine/libgcc_s_seh-1.dll
+            sim_engine/libwinpthread-1.dll
+          if-no-files-found: error

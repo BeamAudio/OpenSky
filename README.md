@@ -52,11 +52,12 @@ Launch any installed aircraft directly:
 
 ### Graphics Tiers (`F1` Balanced / `F2` High / `F3` Ultra)
 - **`F1 Balanced` (iGPU baseline — AMD Radeon Renoir gate):** Adaptive internal scene scale (`36–100%`), native-resolution cockpit panel rendering, 10-TOD baked valley shadows/AO, forward heading terrain-ahead CDLOD prefetch (`L7–L9` PNOA Z20–14), and no full-res depth copies or foliage shadow maps. Measured uncapped on **AMD Radeon Graphics (`radeonsi, renoir`, `1920×1080`)**:
-  - `pyrenees`: **75.8 FPS mean** (`13.19 ms`, `p95 = 17.29 ms`)
-  - `zaragoza`: **82.3 FPS mean** (`12.15 ms`, `p95 = 16.71 ms`)
-  - `mediano`: **88.6 FPS mean** (`11.29 ms`, `p95 = 16.88 ms`)
-  - `stress_350kt`: **101.0 FPS mean** (`9.90 ms`, `p95 = 12.98 ms`)
-  - Thermal telemetry during profiling: **93.5 °C package peak** (accepted release exception).
+  - `pyrenees`: **72.2 FPS mean** (`13.85 ms`, `p95 = 17.01 ms`)
+  - `zaragoza`: **67.2 FPS mean** (`14.88 ms`, `p95 = 18.06 ms`)
+  - `mediano`: **77.5 FPS mean** (`12.90 ms`, `p95 = 15.48 ms`)
+  - `stress_350kt`: **80.7 FPS mean** (`12.39 ms`, `p95 = 14.72 ms`)
+  - Thermal telemetry during profiling: **93.0 °C package peak**.
+- **Nearby terrain warmup:** Startup and region transitions queue a camera-centered L1–L6 hierarchy while the full-view root page loads, shortening the synchronous terrain wait and letting local detail continue streaming in the background.
 - **`F2 High` & `F3 Ultra` (Dedicated GPUs & showcase):** Genuine higher-tier 3D assets, real multi-species trees and canopies, Basílica del Pilar & Zaragoza landmarks, dual-scale triplanar mountain rock PBR albedo + normal + crevice AO, 8-state FFT wave water, aircraft exterior/interior SSR, GPU-instanced 3D ground cover (grass, ferns, scrub, scree) with road/runway/building exclusion, close-range `L10` terrain with parallax occlusion and height-lerped biome surfaces, real-time 3D tree sun shadows with F3 contact shadows, and hardware ray-tracing paths where exposed (`graceful fallback otherwise`).
 
 ---

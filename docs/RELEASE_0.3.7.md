@@ -30,18 +30,19 @@
 ### Smoother Streaming & Vegetation Residency
 - **Pause-safe transition timing & imagery-only crossfades** (`async_streamer.*`): `transition_time_` drives smooth arrival fades and `Z<=15` → `Z>=16` imagery refinement crossfades without stall skips.
 - **Vegetation residency & canopy matching** (`airfield_vegetation.*`, `airfield_trees.*`, `trees_3d.*`): smooth distance-decay capping, batch residency fades, and PNOA-matched canopy coloration.
+- **Faster nearby terrain warmup** (`async_streamer.*`, `sim_app.cpp`): startup and region changes queue a camera-centered L1–L6 hierarchy while the root horizon page loads, and the synchronous root upload window is capped at 0.5 seconds so nearby detail streams in without the former multi-second pause.
 
 ## Performance Verification (AMD Radeon Renoir)
 
 ### Balanced (`F1`) — Fullscreen Release Gate (`--quick-profile --graphics-profile balanced --uncapped-profile`)
 | Route | Mean FPS | Mean Frame Time | p95 Frame Time | Region Boundary |
 |-------|----------|-----------------|----------------|-----------------|
-| `pyrenees` | **65.7 FPS** | 15.23 ms | 19.95 ms | no |
-| `zaragoza` | **72.9 FPS** | 13.73 ms | 16.11 ms | no |
-| `mediano` | **77.2 FPS** | 12.96 ms | 15.60 ms | no |
-| `stress_350kt` | **81.7 FPS** | 12.24 ms | 14.63 ms | no |
+| `pyrenees` | **72.2 FPS** | 13.85 ms | 17.01 ms | no |
+| `zaragoza` | **67.2 FPS** | 14.88 ms | 18.06 ms | no |
+| `mediano` | **77.5 FPS** | 12.90 ms | 15.48 ms | no |
+| `stress_350kt` | **80.7 FPS** | 12.39 ms | 14.72 ms | no |
 
-The core simulator averaged at least 60 FPS on all four Renoir fullscreen routes. The P2002 averaged 67.9 FPS with a p95 of 19.34 ms on the Pyrenees route, which stayed within one region. The core benchmark peaked at 93.8 °C at the CPU package and 93.0 °C at the GPU edge.
+The clean portable `0.3.7` release binary averaged at least 60 FPS on all four Renoir fullscreen routes. The P2002 averaged 67.9 FPS with a p95 of 19.34 ms on the Pyrenees route, which stayed within one region. This rerun peaked at 93.0 °C package temperature.
 
 ## Downloads
 

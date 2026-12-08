@@ -952,7 +952,7 @@ if (as.walking) {
     audio_.update_state(as);
 }
 
-int SimApp::run(const AppConfig &cfg) {
+int SimApp::run(const AppConfig &cfg, const std::string &aircraft_load_error) {
     cfg_ = cfg;
 const std::string root = ".";
 std::vector<std::string> packs_dirs;
@@ -1226,6 +1226,7 @@ audio_.init(interactive && !cfg_.no_audio);
 if ((interactive || !cfg_.airport_qa_dir.empty() || !cfg_.world_qa_png.empty() || !cfg_.weather_map_timelapse_dir.empty() || !cfg_.promo_clip.empty()) &&
     !frontend_.init(pack_, root + "/sim_engine/shaders", root + "/game/assets", profile_file_,
                    aircraft_package, legacy_profile_file_)) return 1;
+if (interactive) frontend_.set_aircraft_choices(aircraft_catalog.packages, aircraft_load_error);
 show_loading("OpenSky VFR - Starting Up", "Initializing flight & atmosphere...", 0.25f);
 if (!cfg_.autotest_dir.empty() || !cfg_.topdown_dir.empty() || !cfg_.airport_qa_dir.empty() || cfg_.quick_profile || !cfg_.replay_flight_path.empty()) {
     ac_hud_.state().menu_open = false;
@@ -1370,6 +1371,12 @@ while (!win_.should_close()) {
                     }
                     prepare_airfield(*airport);
                 }
+            }
+            break;
+        case GameFrontend::Request::SelectAircraft:
+            if (!frontend_.active_flight() && !frontend_.walking() && !route_play_.active) {
+                next_aircraft_ = frontend_.requested_aircraft();
+                win_.request_close();
             }
             break;
         case GameFrontend::Request::Editor:

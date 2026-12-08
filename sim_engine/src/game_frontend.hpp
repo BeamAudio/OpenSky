@@ -24,7 +24,7 @@ public:
     using Location = AircraftLocation;
     using FlightLogEntry = FleetFlightLogEntry;
     using PassportStamp = FleetPassportStamp;
-    enum class Request { None, Walk, Board, Park, Editor, WatchReplay, Quit };
+    enum class Request { None, Walk, Board, Park, SelectAircraft, Editor, WatchReplay, Quit };
     enum class ReplayAction { None, TogglePlay, Speed05, Speed1, Speed2, Speed4, Back10, Fwd10, SwitchView, Exit };
 
     ~GameFrontend();
@@ -34,6 +34,8 @@ public:
     void draw_menu(AircraftAndHud &aircraft, SkyAndClouds &sky, const PlatformWindow &win,
                    bool preparing_airfield, int &time_of_day,
                    RegionalAtmosphere *reg_atmo = nullptr, double sim_time_sec = 0.0);
+    void set_aircraft_choices(const std::vector<AircraftPackage> &choices, const std::string &load_error);
+    const std::string &requested_aircraft() const { return requested_aircraft_; }
     void focus_weather(const Vec4 &geo);
     void focus_map(const AirportInfo &airport) { focus_airport(airport, 48.0f); }
     void set_demo_view(int page_idx, double lat, double lon, float zoom, const std::string &selected_ap = "", bool show_weather = true);
@@ -85,6 +87,7 @@ private:
     using RoutePoint = FleetRoutePoint;
     void draw_world(AircraftAndHud &aircraft, const PlatformWindow &win,
                     RegionalAtmosphere *reg_atmo, double sim_time_sec);
+    void draw_aircraft_picker(AircraftAndHud &aircraft, const PlatformWindow &win);
     void draw_logbook(AircraftAndHud &aircraft);
     void draw_settings(AircraftAndHud &aircraft, int &time_of_day, RegionalAtmosphere *reg_atmo);
     void draw_controls(AircraftAndHud &aircraft);
@@ -134,6 +137,11 @@ private:
     std::string selected_place_id_;
     bool show_places_ = false;
     AircraftSession session_;
+    const std::vector<AircraftPackage> *aircraft_choices_ = nullptr;
+    size_t aircraft_choice_ = 0;
+    bool aircraft_picker_open_ = false;
+    std::string requested_aircraft_;
+    std::string aircraft_load_error_;
     int model_history_page_ = 0;
     bool show_outlook_ = false;
     bool wind_overlay_ = true;

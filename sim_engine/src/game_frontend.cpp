@@ -118,8 +118,12 @@ bool GameFrontend::init(const PackReader &pack, const std::string &shader_root, 
                         const std::filesystem::path &legacy_profile_file) {
     pack_ = &pack;
     if (!profile_file.empty()) {
-        first_flight_state_file_ = profile_file.parent_path() / "first_flight.ini";
+        const auto previous_tutorial = profile_file.parent_path() / "first_flight.ini";
+        first_flight_state_file_ = legacy_profile_file.empty() ? previous_tutorial
+            : legacy_profile_file.parent_path() / "first_flight.ini";
         std::ifstream tutorial_state(first_flight_state_file_);
+        if (!tutorial_state && previous_tutorial != first_flight_state_file_)
+            tutorial_state.open(previous_tutorial);
         std::string key;
         int value = 0;
         while (tutorial_state >> key >> value) {
@@ -230,6 +234,11 @@ bool GameFrontend::is_full_service_airport(const std::string &id) const {
 const GameFrontend::PassportStamp *GameFrontend::find_stamp(const std::string &id) const {
     for (const auto &s : session_.profile().passport_) if (s.airport_id == id) return &s;
     return nullptr;
+}
+
+void GameFrontend::set_aircraft_choices(const std::vector<AircraftPackage> &choices, const std::string &load_error) {
+    aircraft_choices_ = &choices;
+    aircraft_load_error_ = load_error;
 }
 
 GameFrontend::Request GameFrontend::take_request() {
@@ -527,7 +536,7 @@ void GameFrontend::draw_menu(AircraftAndHud &aircraft, SkyAndClouds &sky, const 
     aircraft.hud_line({77, 41}, {97, 41}, 1.2f, {.77f, .86f, .80f});
     label(aircraft, 124, 18, 25, "OPENSKY");
     label(aircraft, 126, 48, 12, "VFR  /  FREE ROAM", true);
-    const bool menu_enabled = !first_flight_open_;
+    const bool menu_enabled = !first_flight_open_ && !aircraft_picker_open_;
     if (button(aircraft, {380, 17, 130, 48}, "World", menu_enabled, page_ == Page::World)) page_ = Page::World;
     if (button(aircraft, {520, 17, 152, 48}, "Logbook", menu_enabled, page_ == Page::Logbook)) page_ = Page::Logbook;
     if (button(aircraft, {682, 17, 140, 48}, "Settings", menu_enabled, page_ == Page::Settings)) page_ = Page::Settings;
@@ -557,6 +566,8 @@ void GameFrontend::draw_menu(AircraftAndHud &aircraft, SkyAndClouds &sky, const 
 #endif
     if (first_flight_open_) {
         draw_first_flight_tutorial(aircraft);
+    } else if (aircraft_picker_open_) {
+        draw_aircraft_picker(aircraft, win);
     } else if (preparing_airfield) {
         panel(aircraft, {640, 444, 640, 164});
         label(aircraft, 668, 474, 36, "Preparing the airfield");
@@ -566,9 +577,38 @@ void GameFrontend::draw_menu(AircraftAndHud &aircraft, SkyAndClouds &sky, const 
     else if (page_ == Page::Settings) draw_settings(aircraft, time_of_day, reg_atmo);
     else if (page_ == Page::Controls) draw_controls(aircraft);
     else draw_credits(aircraft);
-    draw_update_banner(aircraft, 1260, 105, false);
+    if (!aircraft_picker_open_) draw_update_banner(aircraft, 1260, 105, false);
     glViewport(0, 0, w, h);
     aircraft.flush_hud(w, h, font_);
+}
+
+void GameFrontend::draw_aircraft_picker(AircraftAndHud &ui, const PlatformWindow &win) {
+    const auto &choices = *aircraft_choices_;
+    panel(ui, {600, 276, 720, 440});
+    if (win.key_pressed(KEY_LEFT) || button(ui, {643, 510, 140, 50}, "Previous"))
+        aircraft_choice_ = (aircraft_choice_ + choices.size() - 1) % choices.size();
+    if (win.key_pressed(KEY_RIGHT) || button(ui, {1137, 510, 140, 50}, "Next"))
+        aircraft_choice_ = (aircraft_choice_ + 1) % choices.size();
+    const auto &choice = choices[aircraft_choice_];
+    const bool can_load = choice.id != ui.aircraft_.id;
+
+    label(ui, 643, 310, 35, "Choose aircraft");
+    label(ui, 643, 362, 18, "Load an installed aircraft at its own saved parking spot.", true);
+    label(ui, 643, 428, 28, choice.name.c_str());
+    const std::string detail = choice.registration + (can_load ? "" : "  |  Currently loaded");
+    label(ui, 643, 469, 17, detail.c_str(), true);
+    char position[64];
+    std::snprintf(position, sizeof(position), "%zu of %zu", aircraft_choice_ + 1, choices.size());
+    label(ui, 915, 523, 19, position, true);
+
+    if (button(ui, {643, 626, 154, 49}, "Back") || win.key_pressed(KEY_ESC)) {
+        aircraft_picker_open_ = false;
+    } else if (button(ui, {1077, 626, 200, 49}, "Load aircraft", can_load, true) ||
+               (can_load && win.key_pressed(KEY_ENTER))) {
+        requested_aircraft_ = choice.id;
+        aircraft_picker_open_ = false;
+        request_ = Request::SelectAircraft;
+    }
 }
 
 void GameFrontend::finish_first_flight_tutorial() {
@@ -607,7 +647,7 @@ void GameFrontend::draw_first_flight_tutorial(AircraftAndHud &ui) {
         {"OpenSky is a Spain-based free-roam VFR simulator.",
          "Aragón and Catalunya ship as the baseline world.",
          "The World Editor can add compatible regions worldwide.",
-         "Your OpenSky 172S starts at Castejon de Sos (ES-0205)."},
+         "Your first flight starts at Castejon de Sos (ES-0205)."},
         {"Drag the globe and use + or - to zoom. Select an airfield or",
          "landmark, then add airfields to a route if you want a plan.",
          "Browsing, selecting and route planning never move the aircraft.", ""},
@@ -974,7 +1014,7 @@ void GameFrontend::draw_world(AircraftAndHud &ui, const PlatformWindow &win,
         ui.hud_rect(x, 930, 12, 12, r, g, b, 1.0f);
         label(ui, x + 20, 930, 14, text, true);
     };
-    legend_item(98, .96f, .68f, .57f, "YOUR 172S");
+    legend_item(98, .96f, .68f, .57f, "YOUR AIRCRAFT");
     legend_item(260, .32f, .92f, .42f, "VISITED");
     legend_item(383, .40f, .82f, .57f, "AIRFIELD");
     legend_item(525, .98f, .70f, .33f, "PLANNED ROUTE");
@@ -1004,8 +1044,19 @@ void GameFrontend::draw_world(AircraftAndHud &ui, const PlatformWindow &win,
                   (session_.profile().care_.chocks_on || session_.profile().care_.tie_downs_on || session_.profile().care_.pitot_cover_on) ? "Secured outside" : "Ready to roll",
                   session_.profile().care_.oil_hours >= 10.0 ? "  |  Oil change due" : "");
     label(ui, 1318, 363, 15, line, true);
-    if (button(ui, {1318, 389, 512, 42}, "Walk to aircraft  |  Walkaround", parked && !session_.flight_active_, true))
+    const bool can_switch = aircraft_choices_ && aircraft_choices_->size() > 1 && !session_.flight_active_;
+    if (button(ui, {1318, 389, can_switch ? 306 : 512, 42}, "Walk to aircraft  |  Walkaround",
+               parked && !session_.flight_active_, true))
         request_ = Request::Walk;
+    if (can_switch && button(ui, {1636, 389, 194, 42}, "Change aircraft")) {
+        const auto &choices = *aircraft_choices_;
+        const auto current = std::find_if(choices.begin(), choices.end(), [&](const AircraftPackage &entry) {
+            return entry.id == ui.aircraft_.id;
+        });
+        aircraft_choice_ = current == choices.end() ? 0 : static_cast<size_t>(current - choices.begin());
+        aircraft_picker_open_ = true;
+        aircraft_load_error_.clear();
+    }
 
     // Middle-right: Airfields or landmarks, with a live local weather briefing for selected airfields.
     panel(ui, {1292,455,564,296});
@@ -1216,17 +1267,18 @@ void GameFrontend::draw_world(AircraftAndHud &ui, const PlatformWindow &win,
     }
     const auto &save_error = session_.profile_error();
     if (!session_.flight_active_ && !save_error.empty()) label(ui, 67, 200, 16, save_error.c_str());
+    else if (!aircraft_load_error_.empty()) label(ui, 67, 200, 16, aircraft_load_error_.c_str());
     else if (!status_.empty()) label(ui, 67, 200, 16, status_.c_str());
 }
 
 void GameFrontend::draw_logbook(AircraftAndHud &ui) {
     label(ui, 64, 111, 44, "Logbook & Passport");
-    label(ui, 66, 166, 21, "Your OpenSky 172S maintenance ledger, flight log, and airfield stamps.", true);
+    label(ui, 66, 166, 21, "Maintenance ledger, flight log, and airfield stamps for this aircraft.", true);
 
     char line[192];
     // Left panel: Aircraft Maintenance Status + Flight Logbook
     panel(ui, {64, 225, 930, 800});
-    label(ui, 92, 250, 26, "Aircraft Care & Maintenance (EC-VFR)");
+    label(ui, 92, 250, 26, "Aircraft Care & Maintenance");
     std::snprintf(line, sizeof(line), "Engine Time: %.1f hr   |   Landings: %d   |   Best Touchdown: %s",
                   session_.profile().hours_, session_.profile().total_landings_,
                   session_.profile().best_landing_fpm_ < 9000.0 ? "" : "none yet");
@@ -1534,7 +1586,7 @@ void GameFrontend::draw_loading_screen(AircraftAndHud &ui, int win_w, int win_h,
 
 void GameFrontend::draw_controls(AircraftAndHud &ui) {
     label(ui, 64, 111, 44, "Controls");
-    label(ui, 66, 169, 20, "Walk around your 172S to inspect & service it, start up at parking, and taxi to the runway.", true);
+    label(ui, 66, 169, 20, "Inspect and service your aircraft, start up at parking, and taxi to the runway.", true);
     panel(ui, {64, 220, 846, 760});
     panel(ui, {942, 220, 914, 760});
     label(ui, 90, 245, 28, "Walkaround & Engine Care");
@@ -1673,7 +1725,7 @@ void GameFrontend::draw_walk(AircraftAndHud &ui, const PlatformWindow &win,
     // Top-right (when walking outside): Live Walkaround Checklist strip
     if (!inspecting_) {
         panel(ui, {1360, 28, 532, 232});
-        label(ui, 1384, 44, 20, "Walkaround Checklist (EC-VFR)");
+        label(ui, 1384, 44, 20, "Walkaround Checklist");
         std::snprintf(line, sizeof(line), "[%c] Nose: Oil %.1f qt (%.1f hr)  Prop %.0f%%",
                       (walk_checked_[0] && session_.profile().care_.oil_quarts >= 5.5) ? 'x' : ' ',
                       session_.profile().care_.oil_quarts, session_.profile().care_.oil_hours, (1.0 - session_.profile().care_.prop_nicks) * 100.0);
@@ -1732,7 +1784,7 @@ void GameFrontend::draw_walk(AircraftAndHud &ui, const PlatformWindow &win,
             label(ui, 566, 976, 17, line);
             label(ui, 566, 1004, 15, "WASD Walk around aircraft   /   Drag or arrows Look   /   Esc World", true);
         } else {
-            std::snprintf(line, sizeof(line), "OpenSky 172S (EC-VFR)   |   %.0f m", distance);
+            std::snprintf(line, sizeof(line), "%s   |   %.0f m", ui.aircraft_.name.c_str(), distance);
             label(ui, 566, 940, 22, line);
             label(ui, 566, 982, 17, "WASD Walk toward aircraft   /   Shift Run   /   Drag or arrows Look   /   Esc World", true);
         }
@@ -1741,7 +1793,7 @@ void GameFrontend::draw_walk(AircraftAndHud &ui, const PlatformWindow &win,
     } else {
         // 6-Station Spatial Walkaround & Servicing Clipboard
         panel(ui, {1160, 145, 720, 795});
-        label(ui, 1188, 168, 28, "OpenSky 172S Walkaround");
+        label(ui, 1188, 168, 28, ui.aircraft_.name.c_str());
         label(ui, 1188, 206, 16, full_svc
             ? "Home / Regional Hangar - full servicing available (all free)"
             : "Remote Strip - Field Kit only (major overhaul/swap at Castejon, LECI, LEHC, LEZG)", true);

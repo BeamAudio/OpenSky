@@ -58,7 +58,8 @@ struct RoutePlaybackUiState {
 
 class SimApp {
 public:
-    int run(const AppConfig &cfg);
+    int run(const AppConfig &cfg, const std::string &aircraft_load_error = {});
+    const std::string &next_aircraft() const { return next_aircraft_; }
 
 private:
     // Lifecycle & core frame helpers (sim_app.cpp)
@@ -176,6 +177,7 @@ private:
     std::vector<uint64_t> airfield_pages_;
     int active_aniso_ = 8;
     std::filesystem::path profile_file_;
+    std::string next_aircraft_;
     bool prev_audio_grounded_ = true;
     uint32_t audio_td_seq_ = 0;
     double prev_walk_lat_ = 0.0;

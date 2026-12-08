@@ -1,6 +1,6 @@
 # OpenSky VFR
 
-> **Free, open-source VFR free-roam flight sandbox (`0.3.7`) for Linux and Windows** — built with C++20, OpenGL 4.6, dynamically linked JSBSim `1.3.4` (`120 Hz`), a self-contained 8-level Iberian weather solver, and real-time CDLOD + IGN PNOA terrain streaming.
+> **Free, open-source VFR free-roam flight sandbox (`0.3.7.1`) for Linux and Windows** — built with C++20, OpenGL 4.6, dynamically linked JSBSim `1.3.4` (`120 Hz`), a self-contained 8-level Iberian weather solver, and real-time CDLOD + IGN PNOA terrain streaming.
 
 [![OpenSky](https://beamaudio.github.io/OpenSky/assets/images/ultra-picos-de-europa.webp)](https://beamaudio.github.io/OpenSky/assets/images/ultra-picos-de-europa.webp)
 
@@ -19,13 +19,13 @@ OpenSky models single-aircraft ownership across Northern Spain and the Pyrenees:
 
 ---
 
-## Release Architecture (`0.3.7` + Independent Add-ons)
+## Release Architecture (`0.3.7.1` + Independent Add-ons)
 
 Core simulator builds, aircraft packs, and optional regional scenery packs release on independent schedules so updating the simulator never overwrites add-ons:
 
 | Channel | Current Version | Contents & Path |
 |---|---|---|
-| **Core Simulator** | **`0.3.7`** | `OpenSky` runtime (`sim_engine`), bundled **OpenSky 172S** (`game/aircraft/c172s/`), Iberian `R0` weather domain (`game/assets/weather/iberia_etopo60.png`), and the bundled **Aragón** baseline (`es_aragon_pyrenees`). |
+| **Core Simulator** | **`0.3.7.1`** | `OpenSky` runtime (`sim_engine`), bundled **OpenSky 172S** (`game/aircraft/c172s/`), Iberian `R0` weather domain (`game/assets/weather/iberia_etopo60.png`), and the bundled **Aragón** baseline (`es_aragon_pyrenees`). |
 | **Aircraft Add-on** | **`P2002 Sierra 0.2.0-beta`** | Low-wing two-seat cruiser (`format = 2`, `rotax_912_uls_v1`, `min_sim_version = 0.3.7`, fixed-pitch prop, 14 V bus, bubble-canopy optical rain glass with no wiper, cobalt/copper PBR livery, and centered `AvionicsStack` moving-map GPS, COM/NAV, KAP-140 2-axis AP & XPDR). Installs to `~/.config/opensky-vfr/aircraft/p2002_sierra/` (Linux) or `%APPDATA%\opensky-vfr\aircraft\p2002_sierra\` (Windows). |
 | **Regional Terrain Packs** | **`Catalan 1.0` · `Northern Spain 1.0`** | Optional `.nspack` + city/relief/vegetation sidecars (Catalunya Pyrenees & Coast; Galicia, Asturias, Cantabria, País Vasco, Navarra). Installs to `~/.local/share/opensky-vfr/packs/` (Linux) or `%LOCALAPPDATA%\opensky-vfr\packs\` (Windows) without replacing Aragón. |
 

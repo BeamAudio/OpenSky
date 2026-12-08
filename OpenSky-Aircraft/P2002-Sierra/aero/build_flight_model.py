@@ -96,7 +96,12 @@ def make_airframe(root):
     location(metrics, (2.30, -.245, 1.65), "EYEPOINT")
     location(metrics, CG, "VRP")
     mass = add(root, "mass_balance")
-    values(mass, [("ixx", 355, "KG*M2"), ("iyy", 495, "KG*M2"), ("izz", 770, "KG*M2"),
+    # Dimension-scaled from the validated 172S inertias (948/1346/1967 slug*ft2
+    # at 1043 kg, 11.0 m span, 8.28 m length): scale by the 600 kg mass ratio and
+    # by (8.6/11.0)^2 for roll and (6.6/8.28)^2 for pitch/yaw. The previous
+    # 355/495/770 values were far below any light-aircraft radius of gyration
+    # and made the airframe respond several times faster than the 172S.
+    values(mass, [("ixx", 455, "KG*M2"), ("iyy", 720, "KG*M2"), ("izz", 975, "KG*M2"),
                   ("ixz", 18, "KG*M2"), ("emptywt", 331, "KG")])
     # The POH loading arms use an aircraft-specific offset datum. Preserve
     # the published differences between the empty, fuel, seats and baggage arms.
@@ -110,9 +115,13 @@ def make_airframe(root):
         location(entry, point)
     gear = add(root, "ground_reactions")
     for name, kind, xyz, spring, damping, brakes, steer in (
+        # Main springs are matched to the ~80% of the weight carried just aft of
+        # the CG. At 2150 lb/ft the struts compressed 8 cm more than the nose
+        # strut and parked the aircraft 1.3 deg nose-high; 2750 restores a
+        # level stance without changing the nose gear.
         ("NOSE", "BOGEY", (.65, 0, 0), 1550, 195, "NONE", 22),
-        ("LEFT_MAIN", "BOGEY", (2.27, -.925, 0), 2150, 285, "LEFT", 0),
-        ("RIGHT_MAIN", "BOGEY", (2.27, .925, 0), 2150, 285, "RIGHT", 0),
+        ("LEFT_MAIN", "BOGEY", (2.27, -.925, 0), 2750, 320, "LEFT", 0),
+        ("RIGHT_MAIN", "BOGEY", (2.27, .925, 0), 2750, 320, "RIGHT", 0),
         ("LEFT_TIP", "STRUCTURE", (2.64, -4.25, 1.38), 870, 140, "NONE", 0),
         ("RIGHT_TIP", "STRUCTURE", (2.64, 4.25, 1.38), 870, 140, "NONE", 0),
         ("TAIL", "STRUCTURE", (6.2, 0, 1.00), 680, 120, "NONE", 0),
@@ -141,8 +150,12 @@ def make_airframe(root):
     values(command, [("input", "fcs/elevator-cmd-norm"), ("input", "fcs/pitch-trim-cmd-norm")])
     values(add(command, "clipto"), [("min", -1), ("max", 1)])
     add(command, "output", "sierra/stabilator-command")
+    # The stabilator drives the whole horizontal tail, so its travel is much
+    # smaller than a hinged elevator's. The earlier -23/+17 deg range gave
+    # ~25 deg of pitch change from 20% stick in two seconds; -16/+12 keeps
+    # full-stick authority while restoring a flyable gradient.
     for name, source, output, low, high in (
-        ("Stabilator", "sierra/stabilator-command", "elevator", -23, 17),
+        ("Stabilator", "sierra/stabilator-command", "elevator", -16, 12),
         ("Left aileron", "fcs/aileron-cmd-norm", "left-aileron", -19, 20),
         ("Right aileron", "-fcs/aileron-cmd-norm", "right-aileron", -19, 20),
         ("Rudder", "fcs/rudder-cmd-norm", "rudder", -25, 25),

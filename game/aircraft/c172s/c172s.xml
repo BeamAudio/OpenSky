@@ -91,6 +91,10 @@
       <brake_group>NONE</brake_group>
       <retractable>0</retractable>
     </contact>
+    <!-- Main struts carry ~85% of the weight only a foot aft of the CG, so the
+         upstream 1900 lb/ft springs compressed twice as far as the nose strut
+         and parked the aircraft 3.6 deg nose-high (nose wheel off the ground).
+         3600 lb/ft with matching damping settles it at ~1 deg. -->
     <contact name="LEFT_MAIN" type="BOGEY">
       <location unit="IN">
         <x>53.6</x>
@@ -100,8 +104,8 @@
       <static_friction>1</static_friction>
       <dynamic_friction>0.75</dynamic_friction>
       <rolling_friction>0.015</rolling_friction>
-      <spring_coeff unit="LBS/FT">1900</spring_coeff>
-      <damping_coeff unit="LBS/FT/SEC">320</damping_coeff>
+      <spring_coeff unit="LBS/FT">3600</spring_coeff>
+      <damping_coeff unit="LBS/FT/SEC">440</damping_coeff>
       <max_steer unit="DEG">0</max_steer>
       <brake_group>LEFT</brake_group>
       <retractable>0</retractable>
@@ -115,8 +119,8 @@
       <static_friction>1</static_friction>
       <dynamic_friction>0.75</dynamic_friction>
       <rolling_friction>0.015</rolling_friction>
-      <spring_coeff unit="LBS/FT">1900</spring_coeff>
-      <damping_coeff unit="LBS/FT/SEC">320</damping_coeff>
+      <spring_coeff unit="LBS/FT">3600</spring_coeff>
+      <damping_coeff unit="LBS/FT/SEC">440</damping_coeff>
       <max_steer unit="DEG">0</max_steer>
       <brake_group>RIGHT</brake_group>
       <retractable>0</retractable>

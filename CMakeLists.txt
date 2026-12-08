@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.18)
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/sim_engine/src/opensky_version.hpp" _opensky_version_line
      REGEX "OPENSKY_VERSION_STRING")
-string(REGEX MATCH "\"([0-9]+\\.[0-9]+\\.[0-9]+)\"" _opensky_version_match "${_opensky_version_line}")
+string(REGEX MATCH "\"([0-9]+\\.[0-9]+\\.[0-9]+(\\.[0-9]+)?)\"" _opensky_version_match "${_opensky_version_line}")
 if(NOT _opensky_version_match)
     message(FATAL_ERROR "Could not read OPENSKY_VERSION_STRING from sim_engine/src/opensky_version.hpp")
 endif()

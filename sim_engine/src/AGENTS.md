@@ -15,7 +15,7 @@
 
 ## Strict Invariants
 
-1. **Single source of version truth:** `opensky_version.hpp` MUST keep `OPENSKY_VERSION_STRING` as strict `"X.Y.Z"` (no `-rc` or `-pre` suffix) so root `CMakeLists.txt` parses it cleanly.
+1. **Single source of version truth:** `opensky_version.hpp` MUST keep `OPENSKY_VERSION_STRING` as numeric `"X.Y.Z"` or `"X.Y.Z.W"` (no `-rc` or `-pre` suffix) so root `CMakeLists.txt` parses it cleanly.
 2. **Clock & physics isolation:** Never advance simulation time or JSBSim from render callbacks. `SimulationClock` clamps per-frame wall delta to 50 ms and releases whole 120 Hz steps.
 3. **Immutable world frames & generation tokens:** Terrain and weather workers must operate on immutable `PackReader::WorldFrame` snapshots and stamp results with generation tokens; `main.cpp` must reject stale results across region transitions.
 4. **Atomic & backward-compatible persistence:** `fleet_profile.*` must validate before writing atomically via temp file + replace, retain v1–v4 readers, and never overwrite unreadable saves. Only `AircraftSession` may update the saved base after a clear-of-runway park succeeds.

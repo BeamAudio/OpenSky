@@ -58,8 +58,8 @@ The Windows x64 archive includes the core simulator, Aragón baseline, JSBSim an
 ### Checksums (SHA-256)
 Full asset digests are also published as `SHA256SUMS.txt` in the [v0.3.7 release assets](https://github.com/BeamAudio/OpenSky/releases/tag/v0.3.7).
 ```text
-d4e14aa4d227e079e5ed481d28214bf2f711c22171ac2a3b352da0fceb30b4aa  opensky-vfr_0.3.7_amd64.deb
-94107cc6aa3a431802d9acaddbd132bad5425633d4ef257df3a02f3ac5ace503  OpenSky-0.3.7-win64.zip
+9ce769b6d833bf96c80801178004d5369de0508442d7c4e208b9edcc34ff5f4a  opensky-vfr_0.3.7_amd64.deb
+8b6a8a63c92ca7bc3aedbce82fd92fdd671067cb64fe735cef66942998fb4ad0  OpenSky-0.3.7-win64.zip
 71d7257e912950969f56938e8e8985e70dd4758f9dd1aca2ad75acbf1ed6111f  OpenSky-0.3.7-promo.mp4
 ```
 

@@ -137,6 +137,10 @@ void AudioEngine::SynthState::render_stereo(const AudioState &st, int16_t *out, 
     const float target_gain = audible ? std::clamp(st.master_volume, 0.0f, 1.0f) : 0.0f;
     const float target_rpm = st.engine_running ? std::clamp(st.rpm, 350.0f, 3200.0f)
                                                : (st.starter_cranking ? 190.0f : 0.0f);
+    const float crank_source_rpm = st.crank_rpm > 100.0f ? st.crank_rpm : st.rpm;
+    const float target_crank_rpm = (st.engine_running || st.starter_cranking)
+        ? std::clamp(crank_source_rpm, 100.0f, 6500.0f) : 0.0f;
+    const float target_starter = st.starter_cranking && !st.engine_running ? 1.0f : 0.0f;
     const float target_thr = std::clamp(st.throttle, 0.0f, 1.0f);
     const float target_ias = std::clamp(st.ias_kt, 0.0f, 220.0f);
     const float target_wind = std::clamp(st.wind_speed_mps, 0.0f, 40.0f);
@@ -201,9 +205,12 @@ void AudioEngine::SynthState::render_stereo(const AudioState &st, int16_t *out, 
     const float slew = 1.0f - std::exp(-kInvSr * 18.0f);
     const float spatial_slew = 1.0f - std::exp(-kInvSr * 26.0f);
     const float gain_slew = 1.0f - std::exp(-kInvSr * 35.0f);
+    const float starter_slew = 1.0f - std::exp(-kInvSr * (target_starter > sm_starter ? 2.8f : 7.0f));
 
     for (unsigned int i = 0; i < frames; ++i) {
         sm_rpm += (target_rpm - sm_rpm) * slew;
+        sm_crank_rpm += (target_crank_rpm - sm_crank_rpm) * slew;
+        sm_starter += (target_starter - sm_starter) * starter_slew;
         sm_thr += (target_thr - sm_thr) * slew;
         sm_ias += (target_ias - sm_ias) * slew;
         sm_wind += (target_wind - sm_wind) * slew;
@@ -227,7 +234,8 @@ void AudioEngine::SynthState::render_stereo(const AudioState &st, int16_t *out, 
         const float n_l = 0.65f * w_noise + 0.76f * w_side;
         const float n_r = 0.65f * w_noise - 0.76f * w_side;
 
-        // 1. Flat-4 360 4-cylinder 4-stroke piston engine + 2-blade fixed-pitch propeller (with Doppler + air absorption).
+        // 1. Piston firing and propeller blade-pass voices. The Rotax profile runs its crankshaft
+        // separately from the geared propeller; direct-drive aircraft retain their original pitch.
         float eng = 0.0f;
         if (sm_rpm > 20.0f) {
             if (st.sputtering) {
@@ -240,26 +248,38 @@ void AudioEngine::SynthState::render_stereo(const AudioState &st, int16_t *out, 
                 sputter_gain += (1.0f - sputter_gain) * (kInvSr * 25.0f);
             }
 
-            // 4-stroke 4-cyl fires twice per crankshaft rev; external Doppler shifts frequency naturally.
-            const double f_fire = static_cast<double>(sm_rpm) * (2.0 / 60.0) * static_cast<double>(sm_doppler);
+            // A 4-stroke four-cylinder engine fires twice per crankshaft revolution.
+            const float crank_rpm = st.geared_rotax ? sm_crank_rpm : sm_rpm;
+            const double f_fire = static_cast<double>(crank_rpm) * (2.0 / 60.0) * static_cast<double>(sm_doppler);
             phase_fire = wrap_phase(phase_fire + f_fire * kInvSr);
-            phase_sub = wrap_phase(phase_sub + 0.5 * f_fire * kInvSr);
+            phase_sub = wrap_phase(phase_sub + static_cast<double>(crank_rpm) * (1.0 / 60.0) * sm_doppler * kInvSr);
+            phase_prop = wrap_phase(phase_prop + static_cast<double>(sm_rpm) * (2.0 / 60.0) * sm_doppler * kInvSr);
 
             const double p1 = phase_fire * kTwoPi;
             const double ps = phase_sub * kTwoPi;
             const float load = 0.35f + 0.65f * sm_thr;
             const float rpm01 = std::clamp((sm_rpm - 500.0f) / 2100.0f, 0.0f, 1.2f);
+            const float crank01 = std::clamp((crank_rpm - 900.0f) / 5000.0f, 0.0f, 1.2f);
 
-            // Harmonic stack: crankshaft thump + exhaust firing harmonics + prop blade buzz.
             float raw = 0.26f * std::sin(ps)
                       + 0.44f * std::sin(p1)
                       + (0.28f + 0.14f * load) * std::sin(2.0 * p1 + 0.4)
                       + (0.16f + 0.10f * load) * std::sin(3.0 * p1 + 1.1)
                       + 0.10f * load * std::sin(4.0 * p1 + 0.2)
                       + 0.06f * rpm01 * std::sin(6.0 * p1);
+            if (st.geared_rotax) {
+                const double pp = phase_prop * kTwoPi;
+                const float prop_voice = (0.17f + 0.06f * load) * static_cast<float>(std::sin(pp))
+                    + 0.075f * load * static_cast<float>(std::sin(2.0 * pp + 0.55))
+                    + 0.035f * rpm01 * static_cast<float>(std::sin(3.0 * pp + 0.2));
+                raw = raw * 0.78f + prop_voice;
+            }
 
-            const float idle_chug = 1.0f + (1.0f - std::clamp(rpm01, 0.0f, 1.0f)) * 0.25f * static_cast<float>(std::sin(ps));
-            const float prop_chop = (0.04f + 0.16f * rpm01 * load) * (0.55f + 0.45f * static_cast<float>(std::sin(p1))) * w_noise;
+            const float idle_chug = 1.0f + (1.0f - std::clamp(st.geared_rotax ? crank01 : rpm01, 0.0f, 1.0f))
+                * (st.geared_rotax ? 0.18f : 0.25f) * static_cast<float>(std::sin(ps));
+            const float prop_mod = static_cast<float>(std::sin((st.geared_rotax ? phase_prop : phase_fire) * kTwoPi));
+            const float prop_chop = (0.04f + (st.geared_rotax ? 0.11f : 0.16f) * rpm01 * load)
+                                  * (0.55f + 0.45f * prop_mod) * w_noise;
             raw = std::tanh(raw * (1.25f + 0.85f * load)) * idle_chug + prop_chop;
 
             // Warm cabin muffling inside vs atmospheric distance air absorption outside.
@@ -267,19 +287,21 @@ void AudioEngine::SynthState::render_stereo(const AudioState &st, int16_t *out, 
             const float cabin_cut = 980.0f + 480.0f * rpm01;
             const float cutoff = cabin_cut + (air_cut - cabin_cut) * (1.0f - sm_cabin);
             lp_engine += (raw - lp_engine) * one_pole_alpha(cutoff);
-            const float eng_amp = (0.14f + 0.28f * rpm01 + 0.10f * load) * sputter_gain;
+            const float eng_amp = (0.14f + 0.28f * rpm01 + 0.10f * load)
+                * (st.geared_rotax ? 0.88f : 1.0f) * sputter_gain;
             eng = lp_engine * eng_amp;
         }
 
         // 2. 24V Electric Starter Motor cranking + cylinder compression pulses.
-        if (st.starter_cranking && !st.engine_running) {
+        if (sm_starter > 0.001f) {
             phase_starter = wrap_phase(phase_starter + 410.0 * kInvSr);
-            phase_comp = wrap_phase(phase_comp + 3.4 * kInvSr);
+            const double comp_hz = std::clamp(static_cast<double>(sm_crank_rpm) * (2.0 / 60.0), 2.5, 28.0);
+            phase_comp = wrap_phase(phase_comp + comp_hz * kInvSr);
             const float comp = 0.65f + 0.35f * static_cast<float>(std::sin(phase_comp * kTwoPi));
             const float whine = 0.60f * static_cast<float>(std::sin(phase_starter * kTwoPi))
                               + 0.35f * static_cast<float>(std::sin(phase_starter * 2.0 * kTwoPi))
                               + 0.12f * w_noise;
-            eng += whine * comp * 0.16f;
+            eng += whine * comp * 0.16f * sm_starter;
         }
 
         // Binaural spatialization for player engine/prop (cockpit head-tracked OR 3D exterior sphere) + cabin early reflection.
@@ -457,7 +479,7 @@ bool AudioEngine::open_alsa() {
     }
     pcm_ = hwo;
     win_event_ = evt;
-    std::printf("[AUDIO] Procedural C172S audio engine active (%u Hz stereo via Windows waveOut)\n", kSampleRate);
+    std::printf("[AUDIO] Procedural flight audio active (%u Hz stereo via Windows waveOut)\n", kSampleRate);
     return true;
 #else
     alsa_lib_ = dlopen("libasound.so.2", RTLD_LAZY);
@@ -473,7 +495,7 @@ bool AudioEngine::open_alsa() {
             if (g_alsa.set_params(handle, kSndPcmFormatS16Le, kSndPcmAccessRwInterleaved,
                                   2, kSampleRate, 1, 42000) == 0) {
                 pcm_ = handle;
-                std::printf("[AUDIO] Procedural C172S audio engine active (%u Hz stereo via ALSA '%s')\n",
+                std::printf("[AUDIO] Procedural flight audio active (%u Hz stereo via ALSA '%s')\n",
                             kSampleRate, dev);
                 return true;
             }
@@ -643,6 +665,48 @@ bool AudioEngine::run_selftest() {
     if (!(rms_idle > 0.01 && rms_takeoff > rms_idle && rms_takeoff < 0.99 && rms_muted < 0.002)) {
         std::fprintf(stderr, "[FAIL] AudioEngine selftest rms idle=%.4f takeoff=%.4f muted=%.4f\n",
                      rms_idle, rms_takeoff, rms_muted);
+        return false;
+    }
+
+    // A Rotax 912 at 5,400 crank RPM and a 2,400 RPM prop has distinct 180 Hz
+    // firing and 80 Hz two-blade passage tones. A direct-drive piston has no 180 Hz
+    // firing component at the same prop speed.
+    auto tone_amplitude = [&](AudioState tone, double frequency_hz) {
+        SynthState tone_synth;
+        std::array<int16_t, kPeriodFrames * 2> tone_buf{};
+        for (int warm = 0; warm < 56; ++warm)
+            tone_synth.render_stereo(tone, tone_buf.data(), kPeriodFrames);
+        double cos_sum = 0.0, sin_sum = 0.0;
+        constexpr unsigned int kMeasureFrames = kSampleRate / 4;
+        unsigned int measured = 0;
+        while (measured < kMeasureFrames) {
+            const unsigned int frames = std::min(kPeriodFrames, kMeasureFrames - measured);
+            tone_synth.render_stereo(tone, tone_buf.data(), frames);
+            for (unsigned int i = 0; i < frames; ++i) {
+                const double sample = (static_cast<double>(tone_buf[i * 2]) + tone_buf[i * 2 + 1]) / 65536.0;
+                const double phase = kTwoPi * frequency_hz * (measured + i) / kSampleRate;
+                cos_sum += sample * std::cos(phase);
+                sin_sum += sample * std::sin(phase);
+            }
+            measured += frames;
+        }
+        return 2.0 * std::hypot(cos_sum, sin_sum) / kMeasureFrames;
+    };
+    AudioState rotax{};
+    rotax.paused = false;
+    rotax.engine_running = true;
+    rotax.geared_rotax = true;
+    rotax.rpm = 2400.0f;
+    rotax.crank_rpm = 5400.0f;
+    rotax.throttle = 0.65f;
+    AudioState direct = rotax;
+    direct.geared_rotax = false;
+    const double rotax_blade_hz = tone_amplitude(rotax, 80.0);
+    const double rotax_fire_hz = tone_amplitude(rotax, 180.0);
+    const double direct_180_hz = tone_amplitude(direct, 180.0);
+    if (!(rotax_blade_hz > 0.01 && rotax_fire_hz > direct_180_hz * 2.0)) {
+        std::fprintf(stderr, "[FAIL] AudioEngine Rotax pitch check blade=%.4f fire=%.4f direct180=%.4f\n",
+                     rotax_blade_hz, rotax_fire_hz, direct_180_hz);
         return false;
     }
 

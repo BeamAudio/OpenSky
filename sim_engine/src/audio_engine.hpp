@@ -11,6 +11,7 @@ namespace nsim {
 
 struct AudioState {
     float rpm = 0.0f;
+    float crank_rpm = 0.0f;
     float throttle = 0.0f;
     float ias_kt = 0.0f;
     float ground_speed_mps = 0.0f;
@@ -40,6 +41,7 @@ struct AudioState {
     bool traffic_is_airliner = false;
     float master_volume = 0.72f;
     bool engine_running = false;
+    bool geared_rotax = false;
     bool starter_cranking = false;
     bool sputtering = false;
     bool on_ground = true;
@@ -85,6 +87,7 @@ private:
 
         double phase_fire = 0.0;
         double phase_sub = 0.0;
+        double phase_prop = 0.0;
         double phase_starter = 0.0;
         double phase_comp = 0.0;
         double phase_stall = 0.0;
@@ -96,6 +99,8 @@ private:
         double phase_tr_sub = 0.0;
 
         float sm_rpm = 0.0f;
+        float sm_crank_rpm = 0.0f;
+        float sm_starter = 0.0f;
         float sm_thr = 0.0f;
         float sm_ias = 0.0f;
         float sm_wind = 0.0f;

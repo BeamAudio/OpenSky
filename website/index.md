@@ -93,22 +93,6 @@ permalink: /
         <p>Santander, San Sebastián, Picos de Europa, Rías Baixas, and Segovia.</p>
       </figcaption>
     </figure>
-    {% for v in site.data.github_releases.videos %}
-      {% if v.name contains 'weather_release' or v.name contains 'regional_scenery' or (v.name contains 'OpenSky-' and v.name contains '-promo.mp4') %}
-      {% unless v.name contains 'OpenSky-0.3.7-promo' or v.name contains 'OpenSky-Aircraft-p2002_sierra-0.2.0-beta-promo' or v.name contains 'OpenSky-Terrain-1.0-northern-spain-promo' %}
-      <figure class="reel">
-        <video controls playsinline preload="none" width="1080" height="1920">
-          <source src="{{ v.url }}" type="video/mp4">
-        </video>
-        <figcaption>
-          <span class="tag">9:16 · 60 FPS</span>
-          <h3>{{ v.name | remove: '.mp4' | replace: '-', ' ' | replace: '_', ' ' }}</h3>
-          <p>{{ v.title }} · {{ v.published_at }}</p>
-        </figcaption>
-      </figure>
-      {% endunless %}
-      {% endif %}
-    {% endfor %}
   </div>
 </section>
 

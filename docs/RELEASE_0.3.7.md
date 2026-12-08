@@ -54,13 +54,13 @@ The clean portable `0.3.7` release binary averaged at least 60 FPS on all four R
   ```
 
 ### Windows x64
-The Windows x64 archive includes the core simulator, Aragón baseline, JSBSim and the required MinGW-w64 runtime DLLs. [Download OpenSky-0.3.7-win64.zip (1.57 GiB)](https://github.com/BeamAudio/OpenSky/releases/download/v0.3.7/OpenSky-0.3.7-win64.zip).
+The Windows x64 archive includes the core simulator, Aragón baseline, JSBSim and the required MinGW-w64 runtime DLLs. [Download OpenSky-0.3.7-win64.zip (1.56 GiB)](https://github.com/BeamAudio/OpenSky/releases/download/v0.3.7/OpenSky-0.3.7-win64.zip).
 
 ### Checksums (SHA-256)
 Full asset digests are also published as `SHA256SUMS.txt` in the [v0.3.7 release assets](https://github.com/BeamAudio/OpenSky/releases/tag/v0.3.7).
 ```text
-9ce769b6d833bf96c80801178004d5369de0508442d7c4e208b9edcc34ff5f4a  opensky-vfr_0.3.7_amd64.deb
-8b6a8a63c92ca7bc3aedbce82fd92fdd671067cb64fe735cef66942998fb4ad0  OpenSky-0.3.7-win64.zip
+856ccfc7b0fbc75af8c6cd51d058b4872e7a43f0f98d11d088ee24112a726d25  opensky-vfr_0.3.7_amd64.deb
+6c69fec03fdf145bf94a973321dfe9e3751ab53c43da4e7dab8d940c7ecc15ae  OpenSky-0.3.7-win64.zip
 71d7257e912950969f56938e8e8985e70dd4758f9dd1aca2ad75acbf1ed6111f  OpenSky-0.3.7-promo.mp4
 ```
 

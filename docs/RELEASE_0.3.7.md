@@ -33,32 +33,33 @@
 
 ## Performance Verification (AMD Radeon Renoir)
 
-### Balanced (`F1`) — Mandatory Release Gate (`--quick-profile --graphics-profile balanced --uncapped-profile`)
+### Balanced (`F1`) — Fullscreen Release Gate (`--quick-profile --graphics-profile balanced --uncapped-profile`)
 | Route | Mean FPS | Mean Frame Time | p95 Frame Time | Region Boundary |
 |-------|----------|-----------------|----------------|-----------------|
-| `pyrenees` | **75.8 FPS** | 13.19 ms | 17.29 ms | no |
-| `zaragoza` | **82.3 FPS** | 12.15 ms | 16.71 ms | no |
-| `mediano` | **88.6 FPS** | 11.29 ms | 16.88 ms | no |
-| `stress_350kt` | **101.0 FPS** | 9.90 ms | 12.98 ms | no |
+| `pyrenees` | **65.7 FPS** | 15.23 ms | 19.95 ms | no |
+| `zaragoza` | **72.9 FPS** | 13.73 ms | 16.11 ms | no |
+| `mediano` | **77.2 FPS** | 12.96 ms | 15.60 ms | no |
+| `stress_350kt` | **81.7 FPS** | 12.24 ms | 14.63 ms | no |
 
-All four benchmark routes sustain `>= 60 FPS` mean on the packaged Renoir iGPU; package thermal peak **93.5 °C** (accepted release exception).
+The core simulator averaged at least 60 FPS on all four Renoir fullscreen routes. The P2002 averaged 67.9 FPS with a p95 of 19.34 ms on the Pyrenees route, which stayed within one region. The core benchmark peaked at 93.8 °C at the CPU package and 93.0 °C at the GPU edge.
 
 ## Downloads
 
 ### Linux (`x86_64` Debian / Ubuntu `.deb`)
-- **Core simulator + Aragón baseline**: [opensky-vfr_0.3.7_amd64.deb](https://github.com/BeamAudio/OpenSky/releases/download/v0.3.7/opensky-vfr_0.3.7_amd64.deb) (`1.51 GiB`, built with `tools/package_deb.py --version 0.3.7 --pack-version 1.0`)
+- **Core simulator + Aragón baseline**: [opensky-vfr_0.3.7_amd64.deb](https://github.com/BeamAudio/OpenSky/releases/download/v0.3.7/opensky-vfr_0.3.7_amd64.deb) (`1.53 GiB`, portable Linux build)
 - Standalone regional scenery (`1.0_all.deb`) and aircraft (`OpenSky-Aircraft-p2002_sierra-0.2.0-beta.zip`) channels ship independently. Install locally with:
   ```bash
   sudo apt install ./dist/opensky-vfr_0.3.7_amd64.deb
   ```
 
 ### Windows x64
-Native Windows archives (`OpenSky-0.3.7-win64.zip`) are built on a native Windows host via `tools/package_windows.py` (`x86_64` MSYS2/MinGW toolchain + `libJSBSim.dll`).
+The Windows x64 archive includes the core simulator, Aragón baseline, JSBSim and the required MinGW-w64 runtime DLLs. [Download OpenSky-0.3.7-win64.zip (1.57 GiB)](https://github.com/BeamAudio/OpenSky/releases/download/v0.3.7/OpenSky-0.3.7-win64.zip).
 
 ### Checksums (SHA-256)
 Full asset digests are also published as `SHA256SUMS.txt` in the [v0.3.7 release assets](https://github.com/BeamAudio/OpenSky/releases/tag/v0.3.7).
 ```text
-dbf53283ae732964a82b61fd27ffbbf69108645c98401022ba51df7a8a7f62da  opensky-vfr_0.3.7_amd64.deb
+d4e14aa4d227e079e5ed481d28214bf2f711c22171ac2a3b352da0fceb30b4aa  opensky-vfr_0.3.7_amd64.deb
+94107cc6aa3a431802d9acaddbd132bad5425633d4ef257df3a02f3ac5ace503  OpenSky-0.3.7-win64.zip
 71d7257e912950969f56938e8e8985e70dd4758f9dd1aca2ad75acbf1ed6111f  OpenSky-0.3.7-promo.mp4
 ```
 

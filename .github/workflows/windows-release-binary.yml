@@ -1,6 +1,9 @@
 name: Build Windows release binary
 
 on:
+  push:
+    branches:
+      - prerelease/0.3.7
   workflow_dispatch:
     inputs:
       ref:

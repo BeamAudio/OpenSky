@@ -554,7 +554,7 @@ bool world_check(PackReader &pack, bool gpu, bool full_outlook) {
         }
         if (!pack.reanchor_to(target->lat, target->lon)) return false;
         if (gpu) {
-            stream.invalidate_all_and_prewarm(check_sun);
+            stream.invalidate_all_and_prewarm(check_sun, target->lat, target->lon);
             stream.pump_gpu_uploads(0.0f, 16, 20.0);
             if (stream.find_resident(streamed, 0.0f) >= 0) return false;
         }

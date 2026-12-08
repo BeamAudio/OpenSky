@@ -405,29 +405,46 @@ void AsyncTerrainStreamer::worker_loop(int index) {
     }
 }
 
-void AsyncTerrainStreamer::prewarm_coarse(const Vec3 &sun_dir) {
+void AsyncTerrainStreamer::prewarm_coarse(const Vec3 &sun_dir, double lat_deg, double lon_deg) {
     set_sun_direction(sun_dir);
-    static constexpr float kCoarsePrio[3] = {50000.0f, 20000.0f, 5000.0f};
-    for (int lod = 0; lod <= 2; lod++) {
-        int n = 1 << lod;
-        for (int y = 0; y < n; y++) {
-            for (int x = 0; x < n; x++) {
-                QuadKey qk{static_cast<uint8_t>(lod), static_cast<uint16_t>(x), static_cast<uint16_t>(y)};
-                request_page(qk.pack(), kCoarsePrio[lod]);
+    // The pinned root covers the full view. Let CDLOD request only the visible
+    // child pages while this small camera-centered hierarchy warms in parallel.
+    const uint64_t root = QuadKey{0, 0, 0}.pack();
+    request_page(root, 50000.0f);
+    std::shared_ptr<const PackReader::WorldFrame> frame;
+    {
+        std::lock_guard<std::mutex> lk(req_mtx_);
+        frame = world_frame_;
+    }
+    if (frame) {
+        const double east = (lon_deg - frame->anchor_lon) * frame->metres_lon;
+        const double north = (lat_deg - frame->anchor_lat) * frame->metres_lat;
+        for (int lod = 1; lod <= 6; ++lod) {
+            const int count = 1 << lod;
+            const double tile_span = WORLD_SPAN_M / static_cast<double>(count);
+            const int qx = std::clamp(static_cast<int>(std::floor((east + WORLD_SPAN_M * 0.5) / tile_span)), 0, count - 1);
+            const int qy = std::clamp(static_cast<int>(std::floor((north + WORLD_SPAN_M * 0.5) / tile_span)), 0, count - 1);
+            const int parent_x = qx >> 1;
+            const int parent_y = qy >> 1;
+            const float priority = 9000.0f - static_cast<float>(lod - 1) * 250.0f;
+            for (int ci = 0; ci < 4; ++ci) {
+                const uint16_t child_x = static_cast<uint16_t>(parent_x * 2 + (ci & 1));
+                const uint16_t child_y = static_cast<uint16_t>(parent_y * 2 + (ci >> 1));
+                request_page(QuadKey{static_cast<uint8_t>(lod), child_x, child_y}.pack(), priority);
             }
         }
     }
-    // The pinned root already covers the whole view. Stream the child
-    // pages behind it while the player enters the scene.
-    const uint64_t root = QuadKey{0, 0, 0}.pack();
+
+    // Give the root a short opportunistic head start, rather than waiting up to
+    // three seconds for twenty-one global coarse pages on every startup/jump.
     sync_flushing_.store(true, std::memory_order_relaxed);
-    double deadline = PlatformWindow::now_sec() + 3.0;
+    const double deadline = PlatformWindow::now_sec() + 0.5;
     while (!key_to_slot_.contains(root) && PlatformWindow::now_sec() < deadline) {
-        pump_gpu_uploads(-10.0f, NUM_STAGING, 20.0);
+        pump_gpu_uploads(-10.0f, 1, 1.0);
         if (key_to_slot_.contains(root)) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    pump_gpu_uploads(-10.0f, NUM_STAGING, 20.0);
+    pump_gpu_uploads(-10.0f, 1, 1.0);
     glFlush();
     sync_flushing_.store(false, std::memory_order_relaxed);
 }
@@ -566,7 +583,7 @@ void AsyncTerrainStreamer::clear_pending_requests() {
     }
 }
 
-void AsyncTerrainStreamer::invalidate_all_and_prewarm(const Vec3 &sun_dir) {
+void AsyncTerrainStreamer::invalidate_all_and_prewarm(const Vec3 &sun_dir, double lat_deg, double lon_deg) {
     {
         std::lock_guard<std::mutex> lk(req_mtx_);
         const uint64_t next_gen = gen_seq_.fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -595,7 +612,7 @@ void AsyncTerrainStreamer::invalidate_all_and_prewarm(const Vec3 &sun_dir) {
         free_slots_.clear();
         for (int i = 0; i < page_capacity_; ++i) free_slots_.push_back(i);
     }
-    prewarm_coarse(sun_dir);
+    prewarm_coarse(sun_dir, lat_deg, lon_deg);
 }
 
 void AsyncTerrainStreamer::begin_async_transition(

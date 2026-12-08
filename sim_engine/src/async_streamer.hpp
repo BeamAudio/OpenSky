@@ -81,8 +81,8 @@ public:
               int page_capacity = MAX_PAGES);
     void shutdown();
 
-    // Warm the pinned horizon page before first render and queue coarse children in the background.
-    void prewarm_coarse(const Vec3 &sun_dir);
+    // Warm the pinned horizon and a small camera-centered hierarchy before the first frame.
+    void prewarm_coarse(const Vec3 &sun_dir, double lat_deg, double lon_deg);
     // Synchronously flush high-priority pages around a teleport target (used by --autotest & Tab jump)
     void flush_pending_sync(int max_pages_to_drain = 160, double timeout_sec = 2.5);
     // Re-queue currently active resident pages in-place when user jumps time of day (zero blank flash!)
@@ -93,7 +93,7 @@ public:
     // Drop queued pages left behind after a QA teleport; resident pages remain available.
     void clear_pending_requests();
     // Clear all resident pages and prewarm coarse root pages cleanly when jumping across regions!
-    void invalidate_all_and_prewarm(const Vec3 &sun_dir);
+    void invalidate_all_and_prewarm(const Vec3 &sun_dir, double lat_deg, double lon_deg);
     void begin_async_transition(std::shared_ptr<const PackReader::WorldFrame> next_frame,
                                 const Vec3 &sun_dir,
                                 double lat_deg, double lon_deg,

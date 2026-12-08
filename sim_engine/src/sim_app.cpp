@@ -66,7 +66,7 @@ if (next_frame) {
     vegetation_.invalidate();
     ground_veg_.invalidate();
     if (loading_title) show_loading(loading_title, "Streaming coarse terrain & IGN PNOA...", 0.50f);
-    streamer_.invalidate_all_and_prewarm(sky_clouds_.atmo().sun_dir);
+    streamer_.invalidate_all_and_prewarm(sky_clouds_.atmo().sun_dir, lat, lon);
     if (loading_title) show_loading(loading_title, "Loading local buildings, roads & traffic...", 0.78f);
     objects_.on_reanchor();
     living_traffic_.on_reanchor();
@@ -1255,8 +1255,8 @@ const WeatherSnapshot *baked0 = reg_atmo_.has_weather() ? &reg_atmo_.weather() :
 const auto spawn_sun = simulation_sun(initial_time, spawn.lat_deg, spawn.lon_deg, tod_slot_);
 sky_clouds_.update_solar_and_weather(spawn.ground_m, tod_slot_, 0.0, initial_time, spawn_sun,
                                   1.0f, wx_advance_, baked0, nullptr, nullptr, reg_atmo_.model_source());
-show_loading("OpenSky VFR - Starting Up", "Streaming coarse terrain horizon...", 0.55f);
-streamer_.prewarm_coarse(sky_clouds_.atmo().sun_dir);
+show_loading("OpenSky VFR - Starting Up", "Warming nearby terrain...", 0.82f);
+streamer_.prewarm_coarse(sky_clouds_.atmo().sun_dir, spawn.lat_deg, spawn.lon_deg);
 show_loading("OpenSky VFR - Starting Up", "Ready for flight.", 1.0f);
 last_stream_sun_ = sky_clouds_.atmo().sun_dir;
 profiler_.startup_stage("terrain_coarse_prewarm");
